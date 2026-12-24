@@ -4,7 +4,7 @@
 
 'use strict'
 
-const WB_VERSION = '0.3.0'
+const WB_VERSION = '0.4.0'
 const WB_FORWARD_LISTENER = 'WorkBuddy models'
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675

@@ -92,6 +92,10 @@ export function loadPlugin(options = {}) {
           const res = await fetcher(args[0], args[1] || {})
           return Object.assign({ handle: 'up-' + requests.length }, res, { body: undefined, handle: res.handle || 'up-' + requests.length })
         }
+        case 'network.start':
+          requests.push({ url: args[0], init: args[1] || {}, start: true })
+          if (options.start) return await options.start(args[0], args[1] || {})
+          throw new Error('network.start requires a fixture')
         case 'network.read': {
           if (options.read) return await options.read(args[0])
           if (options.chunks && options.chunks[args[0]]) {
@@ -119,12 +123,15 @@ export function loadPlugin(options = {}) {
         }
         case 'network.write':
           writes.push({ handle: args[0], data: args[1] })
+          if (options.write) return await options.write(args[0], args[1])
           return null
         case 'network.finish':
           finishes.push({ handle: args[0], options: args[1] })
+          if (options.finish) return await options.finish(args[0], args[1])
           return null
         case 'network.close':
           closed.push(args[0])
+          if (options.close) return await options.close(args[0])
           return null
         case 'providers.register':
           providerMap.set(args[0].id, clone(args[0]))

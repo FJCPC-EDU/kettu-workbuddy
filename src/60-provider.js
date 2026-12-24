@@ -70,11 +70,19 @@ async function wbReadSettings() {
 }
 
 function wbStaticProviderModels(site) {
-  return site.models.map((row) => {
-    const model = { id: row[0], name: row[1], contextWindow: row[2] }
-    if (row[3]) model.maxOutputTokens = row[3]
-    return model
-  })
+  const rows = site.models.map((row) =>
+    wbCatalogRow({
+      id: row[0],
+      name: row[1],
+      contextWindow: row[2],
+      maxOutputTokens: row[3] || 0,
+      rate: null,
+      desc: '',
+      isNew: false,
+      promos: [],
+    }),
+  )
+  return wbFinishCatalog(rows)
 }
 
 /** The relay base URL for a build, or '' when the listener is not up. */
@@ -141,8 +149,12 @@ async function wbSyncProviders(opts) {
       continue
     }
     const usable = accounts.filter((a) => a.site === siteId && !a.expired)
-    // Model catalogue: refresh when asked, when missing, or when a day old and an account is signed in.
-    let catalog = record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length ? record.catalog : null
+    // Model catalogue: refresh when asked, when missing, when older than a day with an
+    // account signed in, or when a stored catalogue predates the metadata columns.
+    let catalog =
+      record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length && record.catalog.models.every((m) => m && m.dev !== undefined)
+        ? record.catalog
+        : null
     const stale = !catalog || now - (catalog.at || 0) > WB_CATALOG_TTL_MS
     let catalogError = ''
     if (usable.length && (options.refreshCatalog || stale)) {
@@ -165,7 +177,8 @@ async function wbSyncProviders(opts) {
         : wbStaticProviderModels(site)
       : []
     const selection = settings.models[siteId]
-    let chosen = selection === null ? available : available.filter((m) => selection.indexOf(m.id) >= 0)
+    const picked = selection === null ? available : available.filter((m) => selection.indexOf(m.id) >= 0)
+    let chosen = picked.map(wbProviderModelOf)
     let placeholder = ''
     if (!usable.length) {
       chosen = wbPlaceholderModels('login')
@@ -199,7 +212,7 @@ async function wbSyncProviders(opts) {
         source: placeholder ? '' : catalog && catalog.models && catalog.models.length ? 'catalog' : 'static',
         placeholder: placeholder,
         hasAccounts: usable.length > 0,
-        available: available.map((m) => ({ id: m.id, name: m.name || m.id })),
+        available: available,
         selected: selection,
         catalogAt: catalog ? catalog.at || 0 : 0,
         catalog: catalog,
@@ -212,7 +225,7 @@ async function wbSyncProviders(opts) {
         registered: false,
         baseUrl: baseUrl,
         updatedAt: now,
-        available: available.map((m) => ({ id: m.id, name: m.name || m.id })),
+        available: available,
         hasAccounts: usable.length > 0,
         lastError: message,
         needsRelayOrigin: /private network|network\.custom|url setting|not among the domains/i.test(message),
@@ -241,6 +254,8 @@ async function wbEnsureProviders(refreshCatalog) {
       const hasAccounts = accounts ? accounts.some((a) => a.site === siteId && !a.expired) : false
       if (record && !!record.hasAccounts !== hasAccounts) need = true
       if (hasAccounts && record && record.registered && Date.now() - (record.catalogAt || 0) > WB_CATALOG_TTL_MS) need = true
+      // A selection saved before the catalogue carried developer/rate metadata is rebuilt once.
+      if (record && Array.isArray(record.available) && record.available.some((m) => m && m.dev === undefined)) need = true
       // A failed registration (e.g. relay_origin not confirmed yet) is retried on the next
       // settings change, login, account change or explicit "sync" — not on every background tick.
     }
@@ -254,7 +269,8 @@ async function wbEnsureProviders(refreshCatalog) {
   }
 }
 
-function wbProviderPublic(state, settings) {
+function wbProviderPublic(state, settings, now) {
+  const at = now === undefined ? Date.now() : now
   const out = {}
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
@@ -270,7 +286,7 @@ function wbProviderPublic(state, settings) {
       placeholder: record.placeholder || '',
       hasAccounts: !!record.hasAccounts,
       models: Number(record.models) || 0,
-      available: Array.isArray(record.available) ? record.available : [],
+      available: Array.isArray(record.available) ? record.available.map((row) => wbModelOption(row, at)).filter(Boolean) : [],
       selected: record.selected === null || record.selected === undefined ? null : record.selected,
       source: record.source || '',
       catalogAt: Number(record.catalogAt) || 0,

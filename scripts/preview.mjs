@@ -10,11 +10,13 @@ const uiDir = join(root, 'sh.kettu', 'ui')
 const port = Number(process.env.PORT || 4183)
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' }
 const themes = JSON.parse(readFileSync(join(root, 'scripts', 'theme-tokens.json'), 'utf8'))
+const demoModels = JSON.parse(readFileSync(join(root, 'scripts', 'demo-models.json'), 'utf8'))
+const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const snapshot = {
-  version: '0.3.0',
+  version: '0.4.0',
   now,
   busy: false,
   accounts: [
@@ -57,7 +59,7 @@ const snapshot = {
   relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
   forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, reports: 12, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
   providers: {
-    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: 2, available: [{ id: 'glm-5.3', name: 'GLM-5.3' }, { id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash' }, { id: 'hy3', name: 'Hy3' }], selected: ['glm-5.3', 'deepseek-v4.1-flash'], source: 'catalog', catalogAt: now - 7200000, updatedAt: now - 7200000, lastError: '', needsRelayOrigin: false },
+    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, selected: demoSelected, source: 'catalog', catalogAt: now - 7200000, updatedAt: now - 7200000, lastError: '', needsRelayOrigin: false },
     'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], selected: null, source: '', catalogAt: 0, updatedAt: now - 7200000, lastError: '', needsRelayOrigin: false },
   },
   settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true },

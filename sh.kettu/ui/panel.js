@@ -97,13 +97,44 @@ const STR = {
     syncCatalog: '同步模型目录',
     providerLimit: '转发方式：插件在本机开一个 OpenAI 兼容接口，Kettu 的模型供应商指向它。你向这个模型发消息时，插件用已登录账号的令牌把请求包装成官方客户端的请求再发到 WorkBuddy，并原样转发回答。',
     providerModelsNote: '模型列表优先使用已登录账号读取的 /v3/config 目录，读取失败时使用内置列表。',
-    modelPickTitle: '勾选要让 Kettu 看到的模型',
-    modelPickHint: '只把勾选的模型写入 Kettu；至少保留一个，或点「全部」恢复全部模型。',
-    modelAll: '全部',
+    modelPickTitle: '选择要让 Kettu 看到的模型',
+    modelPickHint: '点选模型即可切换是否写入 Kettu；按模型开发商分组，可搜索和筛选。',
+    modelSearchPh: '搜索模型名称或 ID…',
+    modelSearchClear: '清除搜索',
+    modelFilterAll: '全部',
+    modelFilterSelected: '仅所选',
+    modelFilterNewest: '每系最新',
+    modelFilterFree: '仅免费',
+    modelAll: '全选',
     modelNone: '全不选',
+    modelCollapse: '收起列表',
+    modelExpand: '展开列表',
+    modelEmpty: '没有匹配的模型',
+    modelClearFilters: '清除筛选',
+    modelCount: '已选 {n} / {total}',
+    modelCountNone: '未选择模型',
+    modelNonePicked: '未选模型（Kettu 只看到占位模型）',
+    modelTagNew: '新',
+    modelTagPromo: '限时',
+    modelFree: '免费',
+    context: '上下文',
     modelSaved: '模型选择已保存',
-    modelSelectNone: '未勾选任何模型（Kettu 将只看到占位模型）',
-    modelLoginFirst: '登录账号后这里会列出该版本的全部模型，可自行勾选。',
+    modelSelectNone: '未选择任何模型（Kettu 将只看到占位模型）',
+    modelLoginFirst: '登录账号后这里会列出该版本的全部模型，可点选。',
+    devNames: {
+      deepseek: 'DeepSeek',
+      qwen: 'Qwen',
+      moonshot: '月之暗面',
+      zhipu: '智谱',
+      minimax: 'MiniMax',
+      xiaomi: '小米',
+      stepfun: '阶跃星辰',
+      openai: 'OpenAI',
+      google: 'Google',
+      xai: 'xAI',
+      anthropic: 'Anthropic',
+      other: '其他',
+    },
     needConfirmTitle: '还需一次性确认本机转发地址',
     needConfirmBody: 'Kettu 要求由你确认本机地址才允许供应商访问插件监听。请打开插件页（市场 → WorkBuddy → 设置），「本机模型转发地址」已预填为 {origin}，直接点一次保存即可；保存后会自动注入。',
     relayRunning: '本机转发已启动：{origin}',
@@ -236,13 +267,44 @@ const STR = {
     syncCatalog: 'Sync catalogue',
     providerLimit: 'How it works: the plugin runs an OpenAI-compatible loopback relay and Kettu\'s WorkBuddy provider points at it. Chats to that model are wrapped as the official desktop client\'s request and relayed to WorkBuddy.',
     providerModelsNote: 'The model list comes from a signed-in account\'s /v3/config catalogue when available, else from the built-in list.',
-    modelPickTitle: 'Tick the models Kettu should see',
-    modelPickHint: 'Only ticked models are written to Kettu. Keep at least one ticked, or use All to restore every model.',
-    modelAll: 'All',
-    modelNone: 'None',
+    modelPickTitle: 'Choose the models Kettu should see',
+    modelPickHint: 'Click a model to toggle whether it is written to Kettu; grouped by developer, with search and filters.',
+    modelSearchPh: 'Search model name or ID…',
+    modelSearchClear: 'Clear search',
+    modelFilterAll: 'All',
+    modelFilterSelected: 'Selected',
+    modelFilterNewest: 'Latest per vendor',
+    modelFilterFree: 'Free only',
+    modelAll: 'Select all',
+    modelNone: 'Select none',
+    modelCollapse: 'Collapse list',
+    modelExpand: 'Expand list',
+    modelEmpty: 'No matching models',
+    modelClearFilters: 'Clear filters',
+    modelCount: '{n} / {total} selected',
+    modelCountNone: 'No model selected',
+    modelNonePicked: 'No model selected (Kettu only sees a placeholder model)',
+    modelTagNew: 'New',
+    modelTagPromo: 'Limited',
+    modelFree: 'Free',
+    context: 'Context',
     modelSaved: 'Model selection saved',
-    modelSelectNone: 'No model ticked (Kettu only sees a placeholder model)',
-    modelLoginFirst: 'After you sign in, every model of this build appears here for you to tick.',
+    modelSelectNone: 'No model selected (Kettu only sees a placeholder model)',
+    modelLoginFirst: 'After you sign in, every model of this build appears here to pick.',
+    devNames: {
+      deepseek: 'DeepSeek',
+      qwen: 'Qwen',
+      moonshot: 'Moonshot AI',
+      zhipu: 'Zhipu AI',
+      minimax: 'MiniMax',
+      xiaomi: 'Xiaomi',
+      stepfun: 'StepFun',
+      openai: 'OpenAI',
+      google: 'Google',
+      xai: 'xAI',
+      anthropic: 'Anthropic',
+      other: 'Other',
+    },
     needConfirmTitle: 'One-time loopback address confirmation left',
     needConfirmBody: 'Kettu asks you to confirm the loopback address before the provider may reach the plugin listener. Open the plugin page (Marketplace → WorkBuddy → settings): "Loopback model relay origin" is prefilled with {origin}; just click Save once and the providers are injected.',
     relayRunning: 'Loopback relay is running at {origin}',
@@ -304,6 +366,9 @@ const ICONS = {
   checkCircle: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.6 2.6L16 9.5"/>',
   alert: '<path d="M12 4 3 20h18z"/><path d="M12 10v4.5M12 17.2v.1"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  chevronUp: '<path d="m6 15 6-6 6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 }
 
@@ -321,6 +386,9 @@ const state = {
   savingPrefs: false,
   savingModels: false,
   rendering: false,
+  modelQuery: {},
+  modelFilter: {},
+  modelCollapsed: {},
 }
 
 const lang = () => ((kettu.locale || 'zh-CN').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
@@ -908,6 +976,312 @@ function needsRelayConfirm(snap) {
   return Object.keys(providers).some((k) => providers[k].enabled && providers[k].needsRelayOrigin)
 }
 
+// ---- model picker: grouped by developer, click-to-toggle pills --------------
+
+const DEV_ORDER = ['deepseek', 'qwen', 'moonshot', 'zhipu', 'minimax', 'xiaomi', 'stepfun', 'openai', 'google', 'xai', 'anthropic', 'other']
+
+function devLabel(dev) {
+  const names = STR[lang()].devNames || STR.zh.devNames
+  return names[dev] || names.other
+}
+
+function trimNum(n) {
+  return String(Math.round(Number(n) * 100) / 100)
+}
+
+function fmtRate(n) {
+  return trimNum(n) + '×'
+}
+
+function fmtCtx(n) {
+  if (!(n > 0)) return ''
+  if (n >= 1000000) return trimNum(n / 1000000) + 'M'
+  if (n >= 1000) return trimNum(n / 1000) + 'K'
+  return String(Math.round(n))
+}
+
+/** Ids currently written to Kettu: `selected === null` means every available model. */
+function modelSelSet(p) {
+  const all = (p.available || []).map((m) => m.id)
+  if (p.selected === null || p.selected === undefined) return new Set(all)
+  const saved = new Set(Array.isArray(p.selected) ? p.selected : [])
+  return new Set(all.filter((id) => saved.has(id)))
+}
+
+/** Version number in a model id ("kimi-k3.2-flash" → 3.2), for the "latest per vendor" filter. */
+function modelVersion(m) {
+  const hit = /(?:^|[^0-9])v?(\d+)(?:\.(\d+))?/i.exec(String(m.id || ''))
+  if (!hit) return null
+  return Number(hit[1]) + (hit[2] ? Number('0.' + hit[2]) : 0)
+}
+
+function newestModelIds(models) {
+  const best = {}
+  const versions = {}
+  for (const m of models) {
+    const v = modelVersion(m)
+    versions[m.id] = v
+    const dev = m.dev || 'other'
+    if (v !== null && (best[dev] === undefined || v > best[dev])) best[dev] = v
+  }
+  const out = new Set()
+  for (const m of models) {
+    const dev = m.dev || 'other'
+    if (best[dev] !== undefined && versions[m.id] === best[dev]) out.add(m.id)
+  }
+  return out
+}
+
+function modelMatches(m, query) {
+  if (!query) return true
+  return [m.id, m.name, m.title, m.sub, m.desc, m.dev, devLabel(m.dev || 'other')].some(
+    (x) => String(x || '').toLowerCase().indexOf(query) >= 0,
+  )
+}
+
+function toggleModel(siteId, p, id) {
+  if (state.savingModels) return
+  const all = (p.available || []).map((m) => m.id)
+  const sel = modelSelSet(p)
+  if (sel.has(id)) sel.delete(id)
+  else sel.add(id)
+  const ids = all.filter((x) => sel.has(x))
+  state.savingModels = true
+  post({ type: 'models.save', site: siteId, ids: ids.length === all.length ? null : ids })
+  render()
+}
+
+function modelPill(siteId, p, m, sel) {
+  const on = sel.has(m.id)
+  const kids = []
+  if (on) kids.push(el('span', { class: 'mp-check', 'aria-hidden': 'true' }, icon('check', 12)))
+  kids.push(el('span', { class: 'mp-name', text: m.title || m.name || m.id }))
+  if (m.sub) kids.push(el('span', { class: 'mp-sub', text: m.sub }))
+  const tags = Array.isArray(m.tags) ? m.tags : []
+  if (tags.indexOf('new') >= 0) kids.push(el('span', { class: 'mp-tag new', text: t('modelTagNew') }))
+  if (m.free) kids.push(el('span', { class: 'mp-rate free', text: t('modelFree') }))
+  else if (typeof m.rate === 'number') kids.push(el('span', { class: 'mp-rate', text: fmtRate(m.rate) }))
+  if (tags.indexOf('promo') >= 0) kids.push(el('span', { class: 'mp-tag promo', text: t('modelTagPromo') }))
+  if (m.contextWindow > 0) kids.push(el('span', { class: 'mp-ctx', text: fmtCtx(m.contextWindow) }))
+  const btn = el(
+    'button',
+    {
+      class: 'mp-pill' + (on ? ' on' : ''),
+      type: 'button',
+      'aria-pressed': on ? 'true' : 'false',
+      disabled: state.savingModels,
+      on: {
+        click: () => toggleModel(siteId, p, m.id),
+      },
+    },
+    kids,
+  )
+  const tip = []
+  const meta = []
+  if (m.free) meta.push(t('modelFree'))
+  else if (typeof m.rate === 'number') meta.push(fmtRate(m.rate))
+  if (m.contextWindow > 0) meta.push(t('context') + ' ' + fmtCtx(m.contextWindow))
+  if (meta.length) tip.push(meta.join(' · '))
+  tip.push((m.title || m.name || m.id) + ' · ' + m.id)
+  if (m.promoNote) tip.push(m.promoNote)
+  if (m.desc) tip.push(m.desc)
+  btn.title = tip.join('\n')
+  return btn
+}
+
+function renderModelGroups(siteId, p, filter, query, sel) {
+  const models = p.available || []
+  const newest = filter === 'newest' ? newestModelIds(models) : null
+  const shown = models.filter((m) => {
+    if (filter === 'selected' && !sel.has(m.id)) return false
+    if (filter === 'free' && !m.free) return false
+    if (filter === 'newest' && !newest.has(m.id)) return false
+    return modelMatches(m, query)
+  })
+  const wrap = el('div', { class: 'mp-list' })
+  if (!shown.length) {
+    wrap.append(
+      el(
+        'div',
+        { class: 'mp-empty' },
+        el('span', { text: t('modelEmpty') }),
+        el('button', {
+          class: 'btn small ghost',
+          type: 'button',
+          on: {
+            click: () => {
+              state.modelQuery[siteId] = ''
+              state.modelFilter[siteId] = 'all'
+              repaintPicker(siteId)
+            },
+          },
+        }, el('span', { text: t('modelClearFilters') })),
+      ),
+    )
+    return wrap
+  }
+  const groups = new Map()
+  for (const m of shown) {
+    const dev = m.dev || 'other'
+    if (!groups.has(dev)) groups.set(dev, [])
+    groups.get(dev).push(m)
+  }
+  const order = DEV_ORDER.slice()
+  for (const dev of groups.keys()) if (order.indexOf(dev) < 0) order.push(dev)
+  for (const dev of order) {
+    const list = groups.get(dev)
+    if (!list || !list.length) continue
+    const pills = el('div', { class: 'mp-pills' })
+    for (const m of list) pills.append(modelPill(siteId, p, m, sel))
+    wrap.append(el('div', { class: 'mp-group' }, el('div', { class: 'mp-dev', text: devLabel(dev) }), pills))
+  }
+  return wrap
+}
+
+function renderModelPicker(siteId, p) {
+  const models = p.available || []
+  const sel = modelSelSet(p)
+  const picked = sel.size
+  const total = models.length
+  const filter = state.modelFilter[siteId] || 'all'
+  const query = String(state.modelQuery[siteId] || '').trim().toLowerCase()
+  const collapsed = !!state.modelCollapsed[siteId]
+  const wrap = el('div', { class: 'mp' })
+  wrap.append(
+    el(
+      'div',
+      { class: 'mp-head' },
+      el('strong', { text: t('modelPickTitle') }),
+      el('span', { class: 'mp-count', text: picked ? t('modelCount', { n: picked, total: total }) : t('modelCountNone') }),
+    ),
+    el('p', { class: 'hint mp-hint', text: t('modelPickHint') }),
+  )
+  if (collapsed) {
+    const chosen = models.filter((m) => sel.has(m.id))
+    wrap.append(el('div', { class: 'mp-collapsed', text: picked ? chosen.map((m) => m.title || m.name || m.id).join('、') : t('modelNonePicked') }))
+  } else {
+    const input = el('input', {
+      class: 'mp-search-input',
+      type: 'text',
+      placeholder: t('modelSearchPh'),
+      'aria-label': t('modelSearchPh'),
+      autocomplete: 'off',
+      spellcheck: 'false',
+      value: state.modelQuery[siteId] || '',
+    })
+    const listHost = el('div', { class: 'mp-list-host' })
+    const clearBtn = el('button', {
+      class: 'mp-search-clear',
+      type: 'button',
+      'aria-label': t('modelSearchClear'),
+      title: t('modelSearchClear'),
+      hidden: !input.value,
+    }, icon('x', 13))
+    const paintList = () => {
+      listHost.replaceChildren(renderModelGroups(siteId, p, filter, String(state.modelQuery[siteId] || '').trim().toLowerCase(), sel))
+    }
+    clearBtn.addEventListener('click', () => {
+      state.modelQuery[siteId] = ''
+      input.value = ''
+      clearBtn.hidden = true
+      paintList()
+      input.focus()
+    })
+    input.addEventListener('input', () => {
+      state.modelQuery[siteId] = input.value
+      clearBtn.hidden = !input.value
+      paintList()
+    })
+    wrap.append(el('div', { class: 'mp-search' }, icon('search', 15), input, clearBtn))
+
+    const filters = el('div', { class: 'mp-filters', role: 'tablist' })
+    for (const [id, key] of [['all', 'modelFilterAll'], ['selected', 'modelFilterSelected'], ['newest', 'modelFilterNewest'], ['free', 'modelFilterFree']]) {
+      filters.append(
+        el(
+          'button',
+          {
+            class: 'mp-tab' + (filter === id ? ' active' : ''),
+            type: 'button',
+            role: 'tab',
+            'aria-selected': filter === id ? 'true' : 'false',
+            on: {
+              click: () => {
+                state.modelFilter[siteId] = id
+                repaintPicker(siteId)
+              },
+            },
+          },
+          el('span', { text: t(key) }),
+        ),
+      )
+    }
+    wrap.append(filters)
+
+    wrap.append(
+      el(
+        'div',
+        { class: 'mp-actions' },
+        el('button', {
+          class: 'btn small',
+          type: 'button',
+          disabled: state.savingModels || picked === total,
+          on: {
+            click: () => {
+              state.savingModels = true
+              post({ type: 'models.save', site: siteId, ids: null })
+              render()
+            },
+          },
+        }, el('span', { text: t('modelAll') })),
+        el('button', {
+          class: 'btn small',
+          type: 'button',
+          disabled: state.savingModels || picked === 0,
+          on: {
+            click: () => {
+              state.savingModels = true
+              post({ type: 'models.save', site: siteId, ids: [] })
+              render()
+            },
+          },
+        }, el('span', { text: t('modelNone') })),
+      ),
+    )
+    wrap.append(listHost)
+    paintList()
+  }
+  wrap.append(
+    el(
+      'button',
+      {
+        class: 'mp-collapse',
+        type: 'button',
+        'aria-expanded': collapsed ? 'false' : 'true',
+        on: {
+          click: () => {
+            state.modelCollapsed[siteId] = !collapsed
+            repaintPicker(siteId)
+          },
+        },
+      },
+      el('span', { text: collapsed ? t('modelExpand') : t('modelCollapse') }),
+      icon(collapsed ? 'chevronDown' : 'chevronUp', 14),
+    ),
+  )
+  return wrap
+}
+
+function repaintPicker(siteId) {
+  const snap = state.snap
+  const p = snap && snap.providers ? snap.providers[siteId] : null
+  const host = document.querySelector('.mp-slot[data-site="' + siteId + '"]')
+  if (!host || !p) {
+    render()
+    return
+  }
+  host.replaceChildren(renderModelPicker(siteId, p))
+}
+
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
@@ -971,57 +1345,7 @@ function renderProvider(panel) {
     } else if (!p.hasAccounts) {
       card.append(el('p', { class: 'hint', text: t('modelLoginFirst') }))
     } else if (p.available && p.available.length) {
-      const selected = Array.isArray(p.selected) ? p.selected : p.available.map((m) => m.id)
-      const chosen = new Set(selected)
-      card.append(el('div', { class: 'model-pick-head' }, el('strong', { text: t('modelPickTitle') })))
-      card.append(el('p', { class: 'hint', text: t('modelPickHint') }))
-      const rows = el('div', { class: 'model-list' })
-      for (const m of p.available) {
-        const box = el('input', { type: 'checkbox', checked: chosen.has(m.id), disabled: state.savingModels })
-        box.addEventListener('change', () => {
-          const next = new Set(chosen)
-          if (box.checked) next.add(m.id)
-          else next.delete(m.id)
-          const ids = p.available.filter((x) => next.has(x.id)).map((x) => x.id)
-          state.savingModels = true
-          post({ type: 'models.save', site: siteId, ids: ids.length === p.available.length ? null : ids })
-          render()
-        })
-        const label = el('label', { class: 'model-row' }, box, el('span', { class: 'model-id', text: m.id }), m.name && m.name !== m.id ? el('span', { class: 'model-name', text: m.name }) : null)
-        rows.append(label)
-      }
-      card.append(rows)
-      if (!chosen.size) card.append(el('p', { class: 'hint', text: t('modelSelectNone') }))
-      card.append(
-        el(
-          'div',
-          { class: 'btn-row model-actions' },
-          el('button', {
-            class: 'btn small',
-            type: 'button',
-            disabled: state.savingModels || selected.length === p.available.length,
-            on: {
-              click: () => {
-                state.savingModels = true
-                post({ type: 'models.save', site: siteId, ids: null })
-                render()
-              },
-            },
-          }, el('span', { text: t('modelAll') })),
-          el('button', {
-            class: 'btn small ghost',
-            type: 'button',
-            disabled: state.savingModels || selected.length === 0,
-            on: {
-              click: () => {
-                state.savingModels = true
-                post({ type: 'models.save', site: siteId, ids: [] })
-                render()
-              },
-            },
-          }, el('span', { text: t('modelNone') })),
-        ),
-      )
+      card.append(el('div', { class: 'mp-slot', 'data-site': siteId }, renderModelPicker(siteId, p)))
     }
     kids.push(card)
   }

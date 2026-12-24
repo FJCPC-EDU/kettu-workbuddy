@@ -129,6 +129,72 @@ test('without a running relay the providers are not injected and the error names
   assert.ok(snap.data.providers.workbuddy.lastError.includes('本机转发'))
 })
 
+test('the panel gets developer, rate, context and live 新 / 限时 / 免费 badges from /v3/config', async () => {
+  const account = makeAccount()
+  const richConfig = {
+    agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'step-5', 'space-bunny'] }],
+    models: [
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', credits: 'x0.11', maxInputTokens: 1000000, maxOutputTokens: 128000, descriptionZh: 'DeepSeek 旗舰' },
+      { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', credits: 'x0.10', maxInputTokens: 1000000 },
+      { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.00', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
+      { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', credits: 'x0.03', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
+      { id: 'hy4std', name: 'Hy4', credits: 'x0.29', maxInputTokens: 960000 },
+      { id: 'fast-model', name: '快速', credits: 'x0.15', maxInputTokens: 300000 },
+      { id: 'step-5', name: 'Step-5', credits: 'x0.40', maxInputTokens: 1000000 },
+      { id: 'space-bunny', name: 'Space-Bunny', credits: 'x0.08', maxInputTokens: 1000000 },
+    ],
+    modelPromotions: [
+      { badge: { label: '夜间折扣' }, enabled: true, kind: 'discount', modelIds: ['deepseek-v4.1-flash'], hover: { textZh: '非高峰期积分5折' }, schedule: { daily: [{ start: '0:00', end: '23:59' }] } },
+      { badge: { label: '限时免费' }, enabled: true, kind: 'discount', modelIds: ['step-5'], discount: { factor: 0, discountedCredits: '0x' }, schedule: { validFrom: '2020-01-01T00:00:00+08:00', validUntil: '2099-01-01T00:00:00+08:00' } },
+      { badge: { label: '限时折扣' }, enabled: true, kind: 'discount', modelIds: ['space-bunny'], discount: { factor: 0.5 }, schedule: { validFrom: '2020-01-01T00:00:00+08:00', validUntil: '2020-02-01T00:00:00+08:00' } },
+    ],
+  }
+  const plugin = loadPlugin({
+    storage: storageWithAccounts([account]),
+    fetch: async (url) => (pathOf(url) === '/v3/config' ? apiResponse(richConfig) : apiResponse({})),
+  })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  const byId = Object.fromEntries(snap.data.providers.workbuddy.available.map((m) => [m.id, m]))
+  const ds = byId['deepseek-v4.1-flash']
+  assert.equal(ds.dev, 'deepseek')
+  assert.equal(ds.title, 'DeepSeek V4.1 Flash')
+  assert.equal(ds.sub, '')
+  assert.equal(ds.rate, 0.11)
+  assert.equal(ds.free, false)
+  assert.deepEqual(ds.tags, ['promo'])
+  assert.ok(ds.promoNote.includes('5折'))
+  assert.equal(ds.contextWindow, 1000000)
+  // Curated "new" for Kimi K3.2 Flash, config tag for Hy4.1 flash.
+  assert.deepEqual(byId['kimi-k3.2-flash'].tags, ['new'])
+  assert.equal(byId['kimi-k3.2-flash'].title, 'Kimi K3.2 Flash')
+  assert.equal(byId['kimi-k3.2-flash'].rate, 0.1)
+  // Zero credits is free; a duplicate name gets "(PAID)" instead of a sub id.
+  assert.equal(byId['hy4.1-flash'].free, true)
+  assert.deepEqual(byId['hy4.1-flash'].tags, ['new'])
+  assert.equal(byId['hy4.1-flash-paid'].title, 'Hy4.1 flash (PAID)')
+  assert.equal(byId['hy4.1-flash-paid'].sub, '')
+  assert.equal(byId['hy4.1-flash-paid'].free, false)
+  // Names that do not spell their id carry the id as a muted sub label.
+  assert.equal(byId.hy4std.title, 'Hy4')
+  assert.equal(byId.hy4std.sub, 'hy4std')
+  assert.equal(byId['fast-model'].title, '快速')
+  assert.equal(byId['fast-model'].sub, 'fast-model')
+  assert.equal(byId['fast-model'].dev, 'other')
+  // A dated-free promotion makes a priced model free; an expired one adds no badge.
+  assert.equal(byId['step-5'].free, true)
+  assert.deepEqual(byId['step-5'].tags, [])
+  assert.equal(byId['space-bunny'].free, false)
+  assert.deepEqual(byId['space-bunny'].tags, [])
+  // Kettu still receives the minimal model shape (no panel metadata leaks into providers.json).
+  assert.deepEqual(plugin.providers.get('cn').models.find((m) => m.id === 'deepseek-v4.1-flash'), {
+    id: 'deepseek-v4.1-flash',
+    name: 'DeepSeek-V4.1-Flash',
+    contextWindow: 1000000,
+    maxOutputTokens: 128000,
+  })
+})
+
 test('provider.sync refreshes the model catalogue on demand', async () => {
   let catalog = ['glm-5.3']
   const fetch = async (url) => {

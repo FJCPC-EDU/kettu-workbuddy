@@ -2,12 +2,12 @@
 
 # kettu-workbuddy
 
-把 **WorkBuddy**（腾讯 WorkBuddy 国内版，`copilot.tencent.com`）与 **WorkBuddy AI**（国际版，`www.workbuddy.ai`）接入 Kettu 的插件。版本 0.3.0 · [更新日志](./CHANGELOG.md) · 仓库 <https://github.com/FJCPC-EDU/kettu-workbuddy>
+把 **WorkBuddy**（腾讯 WorkBuddy 国内版，`copilot.tencent.com`）与 **WorkBuddy AI**（国际版，`www.workbuddy.ai`）接入 Kettu 的插件。版本 0.4.0 · [更新日志](./CHANGELOG.md) · 仓库 <https://github.com/FJCPC-EDU/kettu-workbuddy>
 
 - **多账号登录与续期**：在面板里选择国内版 / 国际版添加账号，浏览器里完成 Official 登录页后自动收取令牌；可以同时登录多个账号（个人、团队 / 企业、两个版本），令牌到期前自动续期。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
 - **成长任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后两者默认关闭）。
-- **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入模型目录，可在面板里勾选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
+- **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入模型目录，可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
 - **自己的面板**：左侧栏有 **WorkBuddy** 页面（`sidebar.page`，使用 WorkBuddy 鲸鱼 logo），会话右侧边栏的「Plugins」里有 **WorkBuddy** 面板（`pane: true`）；两者是同一个面板，含「账号 / 任务 / 模型 / 设置 / 记录」五个页签。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」。
 
 登录与签到流程参考 [magpie-community/plugins · packages/workbuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)。
@@ -90,9 +90,9 @@
 
 **安装即注入**：插件启动就在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 `57675`，密钥稳定保存在 `listeners.json`），并通过 `providers.register` 把「WorkBuddy (国内版)」和「WorkBuddy AI (国际版)」注入 Kettu 的模型供应商，指向 `http://127.0.0.1:57675/<secret>/v1/cn` 或 `/v1/intl`。还没登录时每个版本先挂一个占位模型 `workbuddy-login`（显示名「请先在 WorkBuddy 面板登录」），Kettu 里已经能看到该供应商。
 
-**登录后写入模型目录**：登录账号（或移除最后一个账号）后自动刷新：读取该版本 `/v3/config` 的模型目录（读取失败回退内置列表），按面板里的勾选写入供应商的实际模型；再次登录 / 切换账号也会重新同步。一个版本没有任何可用账号时回到占位模型。
+**登录后写入模型目录**：登录账号（或移除最后一个账号）后自动刷新：读取该版本 `/v3/config` 的模型目录（读取失败回退内置列表），按面板里的选择写入供应商的实际模型；再次登录 / 切换账号也会重新同步。一个版本没有任何可用账号时回到占位模型。
 
-**在面板勾选模型（模型筛选）**：面板 →「模型」页列出每个版本的全部模型（id + 名称），勾选要让 Kettu 看到的模型，立即保存并更新供应商；「全部」恢复全部，「全不选」时写入占位模型 `workbuddy-no-model`（Kettu 要求供应商至少有一个模型）。勾选结果存在插件存储的 `prefs.models` 里。
+**在面板点选模型（模型选择）**：面板 →「模型」页列出每个版本的全部模型，样式对齐 WorkBuddy 的模型选择页——按模型开发商分组（DeepSeek / Qwen / 月之暗面 / 智谱 / MiniMax / 小米 / 阶跃星辰 / 其他），每个模型是一颗胶囊按钮，点击即切换是否写入 Kettu（选中带 ✓），名称旁显示倍率（如 `0.11×`，来自 `/v3/config` 的 `credits`）、上下文（`1M`）以及 `新` / `限时` / `免费` 标记（`限时` 由 `modelPromotions` 的当前时段判断，`免费` 为倍率 0 或限免）。顶部有搜索框（名称 / ID / 说明）、筛选页签（全部 / 仅所选 / 每系最新 / 仅免费）、全选 / 全不选，底部可「收起列表」只看已选模型；选择存在插件存储的 `prefs.models` 里，`[]` 时写入占位模型 `workbuddy-no-model`。
 
 **首次启用（Kettu 要求的一次确认）**：Kettu 的 host 规则（`provider-additions.ts` → `addedServer(…, customOrigins)`、`plugins-store.ts` 的 `customOrigins()`）规定：插件注册的模型供应商若 `baseUrl` 是本机回环地址，只允许指向**用户在插件设置里保存过的 `url` 类型设置**里的 origin；而 url 设置没有 `change_settings` 行（`PLUGIN_SETTING_ROWS.url = null`），脚本沙箱也没有写设置的调用——所以这一步无法由插件或助手代劳，也做不到"零点击"。插件已把这一步压到最小：唯一保留的插件页设置 **本机模型转发地址**（`relay_origin`，url）**已预填** `http://127.0.0.1:57675`（与固定端口一致），不需要输入或复制地址；Kettu 的输入框只有在文本改变时才保存，所以打开插件页（市场 → WorkBuddy）后，在地址末尾加一个 `/`（或任意改一下）再按回车，保存后插件立刻自动注入，之后不再需要。未确认前面板「模型」页会显示黄色提示与准确地址；如果 57675 端口被占用，监听改用空闲端口，面板会提示实际地址，把那个地址填进去即可。
 
@@ -102,6 +102,8 @@
 2. 用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装（见下）；
 3. 转发到 `https://copilot.tencent.com/v2/chat/completions`（国内版）或 `https://www.workbuddy.ai/v2/chat/completions`（国际版）；
 4. 把回答原样转发回客户端（流式逐段转发，或聚合成一个 `chat.completion` JSON），并按官方插件的 `reportEvents` 在回答读完后向 `/v2/report` 补发活跃事件（国际版）。
+
+转发生命周期修复（正式重载后最小真实验证通过）：连接异常不自动重发聊天；上游响应头等待超过 25 秒时返回带阶段信息的 504。响应开始后，流式错误通过 SSE 的 `error` 对象返回，非流式错误返回 JSON 的 `error` 对象（此时 HTTP 响应头已经是 200，调用方仍须检查错误对象）。`stream:false` 提前开始 JSON 响应，再在后台聚合 SSE，客户端最终仍收到一个 JSON 对象。客户端断开时关闭上游，回答完成后才发活跃上报。请求最多 4 MB（UTF-8），超限返回 413；较大的工具历史分块上传。诊断与验证边界见 [502 EOF 诊断记录](docs/502-eof-diagnosis.md)。
 
 **请求包装与 Magpie 官方 WorkBuddy 插件对齐**（`src/35-forward.js` 移植自 `magpie-community/plugins/packages/workbuddy/index.mjs`）：
 - 请求头：`sign()` + `chatHeaders()` + OpenAI SDK `X-Stainless-*` + 会话 / 轮次 / 消息 ID（`idFor` 由本机稳定盐派生，同一个用户发送的多步工具调用共用 conversation 和 turn）。
@@ -136,7 +138,7 @@
 | 设置 | 旅行后自动开 Buddy 盲盒 `buddyAuto` | 关 | 消耗成长能量 |
 | 设置 | 系统通知 `notify` | 开 | 签到 / 任务完成、需要重新登录时通知 |
 | 设置 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
-| 模型 | 每个版本的模型勾选 `models[site]` | 全部（`null`） | 只把勾选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
+| 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
 
 插件页只剩一个设置：**本机模型转发地址** `relay_origin`（url，默认已预填 `http://127.0.0.1:57675`）。它供 Kettu 的 `network.custom` 放行本机回环供应商地址，由 Kettu 的安全设计要求用户点一次保存（脚本与助手无权修改 url 设置）；端口固定所以地址不变，保存一次即可。
 
@@ -171,7 +173,7 @@
 ## 已知限制与待真号实测
 
 - **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、运营活动任务（`/v2/as/conversations/` App 对话）、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）。
-- 请求包装与真号实测：`src/35-forward.js` 按 Magpie 官方插件的请求头、请求体、稳定 ID、上报与重试流程移植，但本插件只用模拟上游验证，尚未用真实 WorkBuddy 账号跑过流式对话；如真号仍拒绝，把面板「记录」里的错误提示发我以便按上游响应微调。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
+- 请求包装与真号实测：2026-12-24 父会话正式重载后，使用已登录国内版账号完成了修复实例的 `glm-5.3-flash` 流式、非流式及官方 Claude → OpenAI 协议桥接工具历史请求，均成功；源码生成内容、构建与安装脚本 SHA-256 一致。历史 502 EOF 尚未原样复现，具体触发原因仍未确认；较大请求、慢回答、断开路径及国际版仍未进行修复后真实验证，不能据最小探测宣称全部场景已恢复。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
 - 定时与「今天」统一使用北京时间（未提供自定义时区）。
 - Kettu 自定义页面无法用 `confirm()`，移除账号采用按钮二次确认；面板同时适配宽（侧栏页面）与窄（会话侧边栏）两种宽度。
@@ -182,7 +184,7 @@
 
 ```sh
 npm run build        # src/*.js → sh.kettu/main.js（单文件脚本）
-npm test             # build + node --test test/*.test.mjs（62 个离线测试，含官方插件对齐与上架信息校验）
+npm test             # build + node --test test/*.test.mjs（75 个离线测试，含生命周期、官方插件对齐与上架信息校验）
 npm run validate     # 校验 manifest、权限、视图、图标、大小等打包规则
 npm run icon         # assets/icon.svg → assets/icon.png（需要 Edge 或 Chrome）
 npm run screenshots  # 用预览面板渲染 .kettu/screenshots/*.png（需要 Edge 或 Chrome）
@@ -205,7 +207,7 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  35-forward.js         模型转发：请求包装、流式转发、400 重试、/v2/report 上报
  40-api.js             签到、积分、连登、模型目录
  50-tasks.js           任务引擎（成长任务、补领、旅行、福利等）
- 60-provider.js        偏好 prefs 与模型供应商注入（安装占位 → 登录后目录 → 勾选过滤）
+ 60-provider.js        偏好 prefs 与模型供应商注入（安装占位 → 登录后目录 → 点选过滤）
  65-jobs.js            后台任务与每分钟调度
  70-panel.js           面板快照与 ui.message 协议
  80-main.js            视图 / 动作 / 事件接线与 4 个智能体工具

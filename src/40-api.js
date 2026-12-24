@@ -212,33 +212,293 @@ async function wbFetchStreak(account) {
   return streak
 }
 
-/** Reads the signed-in account's product config and returns the CLI agent's models for Kettu's provider. */
-function wbCatalogFromConfig(cfg) {
+// ---- model catalogue metadata -----------------------------------------------
+// /v3/config carries each model's credit multiplier (`credits: "x0.11"`), context,
+// description, `tags: ["badge:new:..."]` and a `modelPromotions` list with daily or
+// dated schedules. Rows keep that metadata so the panel can group models by developer
+// and show live badges (新 / 限时 / 免费) the way WorkBuddy's own picker does.
+
+// "x0.11", "0.50x", "0.34 credits", "0" are rates; "" (Auto) floats with the task.
+// WorkBuddy's own picker also marks a few recent models as new when its config has no tag yet.
+const WB_NEW_MODEL_IDS = ['kimi-k3.2-flash']
+
+function wbCreditsRate(credits) {
+  const s = String(credits === undefined || credits === null ? '' : credits)
+    .trim()
+    .toLowerCase()
+    .replace(/\s+credits?$/, '')
+    .replace(/^x+|x+$/g, '')
+  if (s === '') return null
+  const n = Number(s)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+/** Developer key of a model, from its id or display name. */
+function wbDevOf(id, name) {
+  const s = (String(id || '') + ' ' + String(name || '')).toLowerCase()
+  if (/deepseek/.test(s)) return 'deepseek'
+  if (/qwen/.test(s)) return 'qwen'
+  if (/kimi|moonshot/.test(s)) return 'moonshot'
+  if (/\bglm|zhipu|chatglm/.test(s)) return 'zhipu'
+  if (/minimax/.test(s)) return 'minimax'
+  if (/mimo|xiaomi/.test(s)) return 'xiaomi'
+  if (/\bstep[- .]?\d|stepfun/.test(s)) return 'stepfun'
+  if (/^gpt|openai|\bo[134]\b/.test(s)) return 'openai'
+  if (/gemini/.test(s)) return 'google'
+  if (/grok/.test(s)) return 'xai'
+  if (/claude/.test(s)) return 'anthropic'
+  return 'other'
+}
+
+function wbNormKey(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+}
+
+/** Friendly display title: "DeepSeek-V4.1-Flash" → "DeepSeek V4.1 Flash", "GLM-5.4" stays. */
+function wbPrettyModelName(name, id) {
+  let s = String(name || id || '')
+  if (/^deepseek/i.test(s) || /^kimi/i.test(s) || /^qwen/i.test(s) || /^step[- ]/i.test(s)) s = s.replace(/-/g, ' ')
+  else if (/^space[- ]?bunny$/i.test(s)) s = 'Space Bunny'
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+function wbHhmm(raw) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw || '').trim())
+  if (!m) return ''
+  const h = Number(m[1])
+  const mi = Number(m[2])
+  return h <= 23 && mi <= 59 ? wbPad2(h) + ':' + wbPad2(mi) : ''
+}
+
+function wbMinutesOf(clock) {
+  const m = /^(\d{2}):(\d{2})$/.exec(String(clock || ''))
+  return m ? Number(m[1]) * 60 + Number(m[2]) : -1
+}
+
+function wbPromoHours(daily) {
+  const parts = []
+  for (const range of Array.isArray(daily) ? daily : []) {
+    if (!range) continue
+    const start = wbHhmm(range.start)
+    const end = wbHhmm(range.end)
+    if (start && end) parts.push(start + '–' + end)
+  }
+  return parts.join('、')
+}
+
+/** True when a promotion schedule (dated range + Beijing daily windows) covers `now`. */
+function wbPromoScheduleLive(schedule, now) {
+  const at = now === undefined ? Date.now() : now
+  const sched = schedule && typeof schedule === 'object' ? schedule : {}
+  const from = sched.validFrom ? Date.parse(sched.validFrom) : NaN
+  const until = sched.validUntil ? Date.parse(sched.validUntil) : NaN
+  if (Number.isFinite(from) && at < from) return false
+  if (Number.isFinite(until) && at >= until) return false
+  const daily = Array.isArray(sched.daily) ? sched.daily : []
+  if (!daily.length) return true
+  const d = new Date(at + WB_BJ_MS)
+  const clock = d.getUTCHours() * 60 + d.getUTCMinutes()
+  for (const range of daily) {
+    if (!range) continue
+    const start = wbMinutesOf(wbHhmm(range.start))
+    const end = wbMinutesOf(wbHhmm(range.end))
+    if (start < 0 || end < 0) continue
+    if (start <= end ? clock >= start && clock <= end : clock >= start || clock <= end) return true
+  }
+  return false
+}
+
+/** Promotion records of /v3/config keyed by model id (raw, schedules intact). */
+function wbModelPromos(cfg) {
+  const byModel = {}
+  const list = Array.isArray(cfg && cfg.modelPromotions) ? cfg.modelPromotions : []
+  for (const p of list) {
+    if (!p || typeof p !== 'object' || p.enabled === false) continue
+    const ids = Array.isArray(p.modelIds) ? p.modelIds : []
+    if (!ids.length) continue
+    const discount = p.discount && typeof p.discount === 'object' ? p.discount : null
+    const factor = discount && discount.factor !== undefined && discount.factor !== null ? Number(discount.factor) : null
+    const discounted = discount ? wbCreditsRate(discount.discountedCredits) : null
+    const promo = {
+      label: p.badge ? String(p.badge.label || p.badge.labelEn || '') : '',
+      labelEn: p.badge ? String(p.badge.labelEn || '') : '',
+      note: p.hover ? String(p.hover.textZh || p.hover.textEn || '').slice(0, 240) : '',
+      noteEn: p.hover ? String(p.hover.textEn || '').slice(0, 240) : '',
+      factor: factor !== null && Number.isFinite(factor) ? factor : null,
+      discounted: discounted,
+      schedule: p.schedule && typeof p.schedule === 'object' ? { validFrom: p.schedule.validFrom, validUntil: p.schedule.validUntil, daily: p.schedule.daily } : null,
+    }
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id) continue
+      if (!byModel[id]) byModel[id] = []
+      byModel[id].push(promo)
+    }
+  }
+  return byModel
+}
+
+/** The promotion in effect at `now` that really discounts (not a badge-only reminder). */
+function wbLivePromoOf(promos, now) {
+  let best = null
+  for (const p of Array.isArray(promos) ? promos : []) {
+    if (!wbPromoScheduleLive(p.schedule, now)) continue
+    const told = p.factor === null && p.discounted === null ? /(\d+(?:\.\d+)?)\s*折/.exec(p.note || '') : null
+    const noteFactor = told ? Math.min(1, Math.max(0, Number(told[1]) / 10)) : null
+    const free = p.factor === 0 || p.discounted === 0
+    const discounting = p.factor !== null || p.discounted !== null || noteFactor !== null
+    if (!discounting) continue
+    const entry = {
+      label: p.label || '',
+      labelEn: p.labelEn || '',
+      note: p.note || '',
+      noteEn: p.noteEn || '',
+      free: free,
+      factor: p.factor !== null ? p.factor : noteFactor,
+      hours: wbPromoHours(p.schedule && p.schedule.daily),
+      until: p.schedule && p.schedule.validUntil ? Date.parse(p.schedule.validUntil) || 0 : 0,
+    }
+    const better =
+      !best ||
+      (entry.free && !best.free) ||
+      (entry.factor !== null && best.factor === null)
+    if (better) best = entry
+  }
+  return best
+}
+
+function wbCatalogRow(raw) {
+  const id = String(raw.id || '')
+  const name = String(raw.name || id)
+  const row = {
+    id: id,
+    name: name,
+    title: wbPrettyModelName(name, id),
+    sub: '',
+    dev: wbDevOf(id, name),
+    rate: typeof raw.rate === 'number' && Number.isFinite(raw.rate) ? raw.rate : null,
+    contextWindow: Number(raw.contextWindow) || 0,
+    desc: raw.desc ? String(raw.desc).slice(0, 280) : '',
+    isNew: !!raw.isNew,
+    promos: Array.isArray(raw.promos) ? raw.promos : [],
+  }
+  if (Number(raw.maxOutputTokens) > 0) row.maxOutputTokens = Number(raw.maxOutputTokens)
+  if (raw.reasoning) row.reasoning = true
+  return row
+}
+
+/** Tidy display titles: duplicate names get "(SUFFIX)" and opaque names carry their id. */
+function wbFinishCatalog(rows) {
+  const byTitle = {}
+  for (const row of rows) {
+    const key = row.title.toLowerCase()
+    if (!byTitle[key]) byTitle[key] = []
+    byTitle[key].push(row)
+  }
+  const suffixed = []
+  for (const key of Object.keys(byTitle)) {
+    const group = byTitle[key]
+    if (group.length < 2) continue
+    let base = null
+    for (const row of group) {
+      if (group.every((other) => other === row || other.id.indexOf(row.id + '-') === 0)) {
+        base = row
+        break
+      }
+    }
+    if (!base) base = group[0]
+    for (const row of group) {
+      if (row === base) continue
+      if (row.id.indexOf(base.id + '-') === 0) {
+        row.title = base.title + ' (' + row.id.slice(base.id.length + 1).replace(/[-_]+/g, ' ').toUpperCase() + ')'
+        row.sub = ''
+        suffixed.push(row.id)
+      }
+    }
+  }
+  for (const row of rows) {
+    if (suffixed.indexOf(row.id) >= 0) continue
+    // "Hy4" / hy4std, "极致" / deep-model, "Kimi K3" / kimi-k3-1: show the id when the title does not name it.
+    if (wbNormKey(row.title).indexOf(wbNormKey(row.id)) < 0) row.sub = row.id
+  }
+  return rows
+}
+
+/** Reads the signed-in account's product config and returns its CLI models with metadata. */
+function wbCatalogFromConfig(cfg, opts) {
+  const options = opts || {}
+  const en = options.lang === 'en'
   const agents = Array.isArray(cfg && cfg.agents) ? cfg.agents : []
   const cli = agents.find((a) => a && a.name === 'cli')
   const ids = cli && Array.isArray(cli.models) ? cli.models.filter((x) => typeof x === 'string' && x) : []
   const details = Array.isArray(cfg && cfg.models) ? cfg.models : []
-  const out = []
+  const promos = wbModelPromos(cfg)
+  const rows = []
   for (const id of ids) {
-    if (out.some((m) => m.id === id)) continue
+    if (rows.some((m) => m.id === id)) continue
     const d = details.find((m) => m && m.id === id) || {}
-    const row = { id: id }
-    if (d.name) row.name = String(d.name).slice(0, 120)
+    const tags = Array.isArray(d.tags) ? d.tags : []
     const ctx = Number(d.maxInputTokens)
-    if (ctx > 0 && ctx <= 100000000) row.contextWindow = ctx
     const maxOut = Number(d.maxOutputTokens)
-    if (maxOut > 0 && maxOut <= 100000000) row.maxOutputTokens = maxOut
-    if (d.reasoning) row.reasoning = true
-    out.push(row)
-    if (out.length >= 80) break
+    rows.push(
+      wbCatalogRow({
+        id: id,
+        name: d.name || id,
+        rate: wbCreditsRate(d.credits),
+        contextWindow: ctx > 0 && ctx <= 100000000 ? ctx : 0,
+        maxOutputTokens: maxOut > 0 && maxOut <= 100000000 ? maxOut : 0,
+        reasoning: !!d.reasoning,
+        desc: en ? d.descriptionEn || d.descriptionZh || '' : d.descriptionZh || d.descriptionEn || '',
+        isNew: tags.some((t) => typeof t === 'string' && t.indexOf('badge:new') === 0) || WB_NEW_MODEL_IDS.indexOf(id) >= 0,
+        promos: promos[id] || [],
+      }),
+    )
+    if (rows.length >= 80) break
   }
+  return wbFinishCatalog(rows)
+}
+
+/** Panel view of one catalogue row at `now`: live 新 / 限时 / 免费 badges and the tooltip note. */
+function wbModelOption(row, now) {
+  if (!row || typeof row !== 'object') return null
+  if (row.dev === undefined) return { id: String(row.id || ''), name: String(row.name || row.id || ''), title: String(row.title || row.name || row.id || ''), sub: '', dev: wbDevOf(row.id, row.name), rate: null, free: false, contextWindow: Number(row.contextWindow) || 0, desc: '', isNew: false, tags: [], promo: null, promoNote: '' }
+  const promo = wbLivePromoOf(row.promos, now)
+  const rate = typeof row.rate === 'number' ? row.rate : null
+  const free = rate === 0 || !!(promo && promo.free)
+  const tags = []
+  if (row.isNew) tags.push('new')
+  if (promo && !free) tags.push('promo')
+  return {
+    id: row.id,
+    name: row.name || row.id,
+    title: row.title || row.name || row.id,
+    sub: row.sub || '',
+    dev: row.dev || 'other',
+    rate: rate,
+    free: free,
+    contextWindow: Number(row.contextWindow) || 0,
+    desc: row.desc || '',
+    isNew: !!row.isNew,
+    tags: tags,
+    promo: promo ? { label: promo.label, note: promo.note, hours: promo.hours, free: promo.free, factor: promo.factor } : null,
+    promoNote: promo ? [promo.label, promo.note].filter(Boolean).join('：') + (promo.hours ? '（' + promo.hours + '）' : '') : '',
+  }
+}
+
+// The id/name/context shape Kettu's provider `models` field takes.
+function wbProviderModelOf(row) {
+  const out = { id: row.id, name: row.name || row.id }
+  if (row.contextWindow > 0) out.contextWindow = row.contextWindow
+  if (row.maxOutputTokens > 0) out.maxOutputTokens = row.maxOutputTokens
+  if (row.reasoning) out.reasoning = true
   return out
 }
 
 async function wbModelCatalog(account) {
   const site = wbSite(account.site)
   const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
-  return wbCatalogFromConfig(cfg)
+  return wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
 }
 
 /** What to send to /v2/report when a channel names the client that reports (see wbChannel). */

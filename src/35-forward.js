@@ -1,14 +1,16 @@
 // kettu-workbuddy — the WorkBuddy request pipeline, ported from
 // magpie-community/plugins packages/workbuddy/index.mjs (MIT).
 // Every request the client sends through the local relay is shaped exactly the
-// way WorkBuddy's own desktop CLI sends it: headers, gzip body, stable
+// way WorkBuddy's own desktop CLI sends it: headers, stable
 // conversation/turn IDs, FLAGGED channel checks, growth events, tool schema
 // fitting, and post-reply /v2/report activity reporting.
 
 'use strict'
 
 const WB_FORWARD_LISTENER_NAME = 'WorkBuddy models'
-const WB_FORWARD_MAX_BODY = 190 * 1024
+const WB_FORWARD_MAX_BODY = 4 * 1024 * 1024
+const WB_FORWARD_PART = 64 * 1024
+const WB_FORWARD_DEADLINE = 25000
 const WB_FORWARD_MAX_UPSTREAM = 8 * 1024 * 1024
 const WB_FORWARD_TAIL = 16384
 const WB_DEFAULT_SYSTEM = 'You are a helpful assistant.'
@@ -82,12 +84,14 @@ async function wbForwardStart() {
 }
 
 async function wbListenerBody(event) {
+  let text
   if (typeof event.body === 'string') {
     if (event.encoding === 'base64') {
       const decoded = await kettu.call('encoding.base64Decode', { data: event.body, output: 'utf8' })
-      return decoded && decoded.text !== undefined ? decoded.text : ''
-    }
-    return event.body
+      text = decoded && decoded.text !== undefined ? decoded.text : ''
+    } else text = event.body
+    if (wbForwardBytes(text) > WB_FORWARD_MAX_BODY) throw wbErr('请求体过大（最多 4 MB）', { status: 413 })
+    return text
   }
   if (!event.bodyHandle) return ''
   const parts = []
@@ -95,16 +99,29 @@ async function wbListenerBody(event) {
   for (;;) {
     const part = await kettu.call('network.read', event.bodyHandle)
     if (part && part.data) {
-      size += part.data.length
+      size += wbForwardBytes(part.data)
       if (size > WB_FORWARD_MAX_BODY) {
         await kettu.call('network.close', event.bodyHandle).catch(() => {})
-        throw wbErr('请求体过大（最多 190 KB）')
+        throw wbErr('请求体过大（最多 4 MB）', { status: 413 })
       }
       parts.push(part.data)
     }
     if (!part || part.done) break
   }
   return parts.join('')
+}
+
+// QuickJS has no TextEncoder. Count the UTF-8 bytes the host will send.
+function wbForwardBytes(text) {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) bytes++
+    else if (c < 0x800) bytes += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) { bytes += 4; i++ }
+    else bytes += 3
+  }
+  return bytes
 }
 
 function wbErrorResponse(status, message, extra) {
@@ -120,10 +137,10 @@ function wbUpstreamError(status, headers, text, account) {
   const why = env.msg || env.message || (env.error && env.error.message) || wbScrubText(text, account) || 'HTTP ' + status
   return {
     status: status >= 400 && status <= 599 ? status : 502,
-    headers: { 'content-type': 'application/json', ...(headers && headers['www-authenticate'] ? { 'www-authenticate': headers['www-authenticate'] } : {}) },
+    headers: { 'content-type': 'application/json', ...(headers && headers['www-authenticate'] ? { 'www-authenticate': headers['www-authenticate'] } : {}), ...(headers && headers['retry-after'] ? { 'retry-after': headers['retry-after'] } : {}) },
     body: JSON.stringify({
       error: {
-        message: String(why),
+        message: wbScrubText(why, account),
         type: status === 401 ? 'authentication_error' : 'upstream_error',
         code: env.code !== undefined ? env.code : status,
         ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
@@ -1151,62 +1168,155 @@ function wbJoinSse(text, model, ids) {
   }
 }
 
-async function wbForwardRespond(event, answer, account, tail, start, step, salt, site, model) {
-  const requestId = event.id
-  if (answer.more) {
-    // Streamed: relay chunks, keep the last 16 KB for the /v2/report activity events,
-    // and send the reports once the upstream stream ends (the official plugin's reporting()).
-    const pump = (async () => {
-      let seen = ''
-      try {
-        for (;;) {
-          const part = await kettu.call('network.read', answer.upstreamHandle)
-          if (part && part.data) {
-            seen = (seen + part.data).slice(-WB_FORWARD_TAIL)
-            await kettu.call('network.write', requestId, part.data)
-          }
-          if (!part || part.done) break
-        }
-        wbForwardStats.finished++
-        if (step && wbSite(account.site).ai) {
-          const bodies = await wbReportEvents(site, account, step, wbReplyFacts(seen), start, Date.now(), salt)
-          await wbSendReports(site, account, bodies)
-        }
-      } catch (e) {
-        wbForwardStats.failed++
-        wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
-        await wbLog('模型转发中断：' + (e.message || e), 'error', account)
-      } finally {
-        try {
-          await kettu.call('network.finish', requestId)
-        } catch (e) {}
-      }
-    })()
-    return {
-      status: 200,
-      headers: {
-        'content-type': answer.contentType || 'text/event-stream',
-        'cache-control': 'no-cache',
-        'x-workbuddy-conversation-id': step ? step.conv : '',
-      },
-      more: true,
+// Validate SSE across arbitrary network.read boundaries. A clean transport EOF is
+// not a successful model response unless a completion terminator was received.
+function wbForwardSse(state, data, done) {
+  const lines = (state.rest + data + (done ? '\n' : '')).split(/\r?\n/)
+  state.rest = lines.pop()
+  if (state.rest.length > 1024 * 1024) throw wbErr('WorkBuddy 流事件过大')
+  for (const line of lines) {
+    if (!line.startsWith('data:')) continue
+    const raw = line.slice(5).trim()
+    if (!raw) continue
+    if (raw === '[DONE]') { state.terminal = true; continue }
+    const parsed = wbJsonParse(raw)
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') throw wbErr('WorkBuddy 返回无效的流事件')
+    const chunk = parsed.value
+    if (chunk.error) throw wbErr('WorkBuddy 返回流内错误')
+    for (const choice of chunk.choices || []) {
+      state.choices = true
+      if (choice.finish_reason) state.terminal = true
     }
   }
-    // Non-stream: join SSE into one completion, send reports, answer with application/json.
-    const text = answer.text || ''
-    const whole = wbJoinSse(text, (step && step.model) || model || '', { messageId: (step && step.message) || '' })
-    wbForwardStats.finished++
-    const answerBody = JSON.stringify(whole)
-    if (step) {
-      const bodies = await wbReportEvents(site, account, step, wbReplyFacts(text), start, Date.now(), salt)
-      await wbSendReports(site, account, bodies)
+  if (done && (!state.choices || !state.terminal)) throw wbErr('WorkBuddy 回答未完成（upstream EOF）')
+}
+
+async function wbForwardWrite(id, text) {
+  // Leave room for JSON escaping in the host IPC limit, including tool arguments.
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + WB_FORWARD_PART)
+    const last = text.charCodeAt(end - 1)
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--
+    await kettu.call('network.write', id, text.slice(offset, end))
+    offset = end
+  }
+}
+
+function wbForwardRespond(event, answer, account, start, step, salt, site, model) {
+  const streaming = answer.more
+  // Both modes start their answer before reading the body. Aggregating a slow
+  // stream inside network.request used to exceed the listener's 30 s deadline.
+  const pump = async () => {
+    let seen = '', size = 0, success = false, disconnected = false, ended = false, heartbeat
+    const parts = []
+    const state = { rest: '', choices: false, terminal: false }
+    let writing = Promise.resolve()
+    const write = (text) => {
+      const sent = writing.then(() => wbForwardWrite(event.id, text))
+      writing = sent.catch(() => {})
+      return sent
     }
-    return { status: 200, headers: { 'content-type': 'application/json' }, body: answerBody }
+    // No disconnect event exists in this API. A write detects it even while an
+    // upstream read waits. SSE comments / JSON whitespace do not change content.
+    const ping = async () => {
+      try {
+        await write(streaming ? ': keep-alive\n\n' : ' ')
+      } catch (e) {
+        disconnected = true
+        await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
+      }
+      if (!ended && !disconnected) heartbeat = setTimeout(ping, 10000)
+    }
+    heartbeat = setTimeout(ping, 10000)
+    try {
+      for (;;) {
+        const part = await kettu.call('network.read', answer.upstreamHandle)
+        if (disconnected) throw wbErr('调用方已断开连接')
+        const data = part && part.data || ''
+        const done = !!(part && part.done)
+        if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
+        wbForwardSse(state, data, done)
+        seen = (seen + data).slice(-WB_FORWARD_TAIL)
+        if (streaming && data) await write(data)
+        if (!streaming) {
+          size += wbForwardBytes(data)
+          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
+          parts.push(data)
+        }
+        if (done) break
+      }
+      if (!streaming) {
+        const whole = wbJoinSse(parts.join(''), model, { messageId: step && step.message })
+        await write(JSON.stringify(whole))
+      }
+      success = true
+    } catch (e) {
+      wbForwardStats.failed++
+      // Diagnostics contain a stage and scrubbed error, never request contents.
+      wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
+      await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
+      if (!disconnected) {
+        const error = wbErrorResponse(502, 'WorkBuddy 回答中断：' + wbScrubText(e.message, account), { type: 'upstream_error' }).body
+        await write(streaming ? 'data: ' + error + '\n\n' : error).catch(() => {})
+      }
+      await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account)
+    } finally {
+      ended = true
+      clearTimeout(heartbeat)
+      await writing
+      // Finish the caller before any best-effort activity reports.
+      try {
+        await kettu.call('network.finish', event.id)
+      } catch (e) { success = false }
+    }
+    if (success) {
+      wbForwardStats.finished++
+      if (step) {
+        const bodies = await wbReportEvents(site, account, step, wbReplyFacts(seen), start, Date.now(), salt)
+        await wbSendReports(site, account, bodies)
+      }
+    }
+  }
+  // network.write waits for this handler to return.
+  pump().catch(() => console.error('forward response cleanup failed'))
+  return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
+}
+
+function wbForwardCheck(control) {
+  if (control && control.cancelled) throw wbErr('转发请求已超时', { status: 504 })
+}
+
+async function wbForwardOpen(url, headers, payload, control) {
+  wbForwardCheck(control)
+  let res, uploading
+  try {
+    // network.open has a single-call JSON limit; a large tool history must be
+    // uploaded in parts rather than falling back to the smaller network.fetch.
+    if (JSON.stringify(payload).length > 900000 || wbForwardBytes(payload) > 900000) {
+      const opened = await kettu.call('network.start', url, { method: 'POST', headers: headers })
+      uploading = opened.handle
+      if (control) control.handle = uploading
+      wbForwardCheck(control)
+      await wbForwardWrite(uploading, payload)
+      wbForwardCheck(control)
+      res = await kettu.call('network.finish', uploading, { timeoutMs: 58000 })
+    } else res = await kettu.call('network.open', url, { method: 'POST', headers: headers, body: payload, timeoutMs: 58000 })
+    if (!res || !res.handle) throw wbErr('WorkBuddy 没有返回响应句柄')
+    if (control) control.handle = res.handle
+    if (control && control.cancelled) {
+      await kettu.call('network.close', res.handle).catch(() => {})
+      wbForwardCheck(control)
+    }
+    return res
+  } catch (e) {
+    if (uploading) await kettu.call('network.close', uploading).catch(() => {})
+    throw e
+  }
 }
 
 // ---- main chat pipeline -----------------------------------------------------
 
-async function wbForwardChat(event, body) {
+async function wbForwardChat(event, body, control) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return wbErrorResponse(400, 'Send a JSON object such as {"model": "...", "messages": [...]}')
   if (!Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
   let target
@@ -1225,13 +1335,12 @@ async function wbForwardChat(event, body) {
 
   // prepared(): systemOn → fitTools → toolChoiceOn, in the official plugin's order.
   await wbSystemOn(chat)
-  const fit = wbFitTools(chat)
+  wbFitTools(chat)
   wbFitToolChoice(chat)
   // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
   let catalog = null
   try {
     const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint })
-    catalog = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli') ? null : null
     // Read default efforts off the config when present.
     const models = (cfg && cfg.models) || []
     const ids = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
@@ -1246,6 +1355,7 @@ async function wbForwardChat(event, body) {
   } catch (e) {
     // No catalogue: the chat goes as it came, just as the official plugin does.
   }
+  wbForwardCheck(control)
   if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
 
   wbForwardStats.started++
@@ -1265,34 +1375,23 @@ async function wbForwardChat(event, body) {
       return wbErrorResponse(401, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id))
     }
     wbForwardStats.lastAccount = account.name || account.id
+    wbForwardCheck(control)
     const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), salt)
     headers = wbForwardChatHeaders(site, account, ids, chat.model)
     const conv = headers['X-Conversation-ID'] || ''
-    const grownFor = wbWithGrowth(site, chat, conv) ? conv : ''
+    wbWithGrowth(site, chat, conv)
     const payload = JSON.stringify(chat)
     const sendHeaders = Object.assign({}, headers)
     try {
-      res = await kettu.call('network.open', site.endpoint + '/v2/chat/completions', {
-        method: 'POST',
-        headers: sendHeaders,
-        body: payload,
-        timeoutMs: 58000,
-      })
+      res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', sendHeaders, payload, control)
     } catch (e) {
-      // Small upstream errors (4xx) can still be read through network.fetch.
-      try {
-        res = await wbHttp(site.endpoint + '/v2/chat/completions', {
-          method: 'POST',
-          headers: sendHeaders,
-          body: payload,
-          timeoutMs: 58000,
-        })
-      } catch (err) {
-        wbForwardStats.failed++
-        wbForwardStats.lastError = wbScrubText(err.message || String(err), account)
-        await wbLog('模型转发失败（' + target.model + '）：' + (err.message || err), 'error', account)
-        return wbErrorResponse(502, 'WorkBuddy 请求失败：' + (err.message || err))
-      }
+      // A transport failure is not an HTTP error response. Replaying it through
+      // fetch could bill a second chat and hide the original stage of failure.
+      if (control && control.cancelled) return wbErrorResponse(504, 'WorkBuddy 响应头等待超时')
+      wbForwardStats.failed++
+      wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
+      await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
+      return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
     }
     if (res && res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(String((res.headers || {})['www-authenticate'] || ''))) {
       renewed = true
@@ -1308,7 +1407,6 @@ async function wbForwardChat(event, body) {
     }
     break
   }
-  const respHeaders = (res && res.headers) || {}
   if (res.status >= 400) {
     let text = ''
     if (res.handle) {
@@ -1341,12 +1439,13 @@ async function wbForwardChat(event, body) {
       if (retried) {
         const h2 = Object.assign({}, headers)
         try {
-          const again = await kettu.call('network.open', site.endpoint + '/v2/chat/completions', { method: 'POST', headers: h2, body: retried, timeoutMs: 58000 })
-          if (again.status < 400) {
-            res = again
-            text = ''
-          }
-        } catch (e) {}
+          const again = await wbForwardOpen(site.endpoint + '/v2/chat/completions', h2, retried, control)
+          res = again
+          text = again.status >= 400 ? await wbForwardReadAll(again.handle, 256 * 1024) : ''
+        } catch (e) {
+          wbForwardStats.failed++
+          return wbErrorResponse(e.status || 502, 'WorkBuddy 重发失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
+        }
       }
     }
     if (res.status >= 400) {
@@ -1354,7 +1453,7 @@ async function wbForwardChat(event, body) {
       wbForwardStats.lastError = wbScrubText(text, account).slice(0, 200)
       if (res.status === 401) await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 拒绝（401）', { status: 401 }))
       await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
-      return wbUpstreamError(res.status, respHeaders, text, account)
+      return wbUpstreamError(res.status, res.headers || {}, text, account)
     }
   }
   const step = wbRealmIsAi(account) && Array.isArray(chat.messages)
@@ -1364,28 +1463,12 @@ async function wbForwardChat(event, body) {
         message: headers['X-Conversation-Message-ID'] || '',
       })
     : null
-  if (!res.handle) {
-    wbForwardStats.finished++
-    return { status: 200, headers: { 'content-type': respHeaders['content-type'] || 'application/json' }, body: typeof res.body === 'string' ? wbUnsaid(res.body) : '' }
-  }
-  if (body.stream === false) {
-    const text = await wbForwardReadAll(res.handle, WB_FORWARD_MAX_UPSTREAM)
-    return await wbForwardRespond(event, { more: false, text: text }, account, '', start, step, salt, site, chat.model)
-  }
-  return await wbForwardRespond(event, { more: true, upstreamHandle: res.handle, contentType: respHeaders['content-type'] || 'text/event-stream' }, account, '', start, step, salt, site)
+  wbForwardCheck(control)
+  return wbForwardRespond(event, { more: body.stream !== false, upstreamHandle: res.handle }, account, start, step, salt, site, chat.model)
 }
 
 function wbRealmIsAi(account) {
   return wbSite(account.site).ai === true
-}
-
-async function wbGzip(text) {
-  try {
-    const encoded = await kettu.call('encoding.gzip', { data: text })
-    return encoded && encoded.base64 ? encoded.base64 : null
-  } catch (e) {
-    return null
-  }
 }
 
 function wbDropUnsignedThinking(chat) {
@@ -1442,12 +1525,29 @@ async function wbForwardRequest(event) {
   try {
     text = await wbListenerBody(event)
   } catch (e) {
-    return wbErrorResponse(400, e.message || String(e))
+    return wbErrorResponse(e.status || 400, e.message || String(e))
   }
   if (!text.trim()) return wbErrorResponse(400, 'Send a JSON body')
   const parsed = wbJsonParse(text)
   if (!parsed.ok) return wbErrorResponse(400, 'Invalid JSON body')
-  return await wbForwardChat(event, parsed.value)
+  const control = { cancelled: false, handle: '' }
+  let timer
+  // Leave five seconds for the plugin-host's answer to cross back to the
+  // listener. Late opens are explicitly closed once their headers arrive.
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      control.cancelled = true
+      if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
+      wbForwardStats.failed++
+      wbForwardStats.lastError = 'headers: WorkBuddy 响应头等待超时'
+      resolve(wbErrorResponse(504, 'WorkBuddy 响应头等待超时', { stage: 'headers' }))
+    }, WB_FORWARD_DEADLINE)
+  })
+  try {
+    return await Promise.race([wbForwardChat(event, parsed.value, control), deadline])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function wbForwardPublic() {

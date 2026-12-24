@@ -166,8 +166,10 @@ test('stream:false joins an SSE transcript into one chat.completion', async () =
   })
   const result = answer[0]
   assert.equal(result.status, 200)
-  assert.equal(result.more, undefined)
-  const completion = JSON.parse(result.body)
+  assert.equal(result.more, true)
+  assert.equal(result.headers['content-type'], 'application/json')
+  await plugin.waitFor(() => plugin.finishes.some(f => f.handle === 'req-json'))
+  const completion = JSON.parse(plugin.writes.filter(w => w.handle === 'req-json').map(w => w.data).join(''))
   assert.equal(completion.object, 'chat.completion')
   assert.equal(completion.model, 'glm-5.2')
   assert.equal(completion.choices[0].message.content, '你好世界')

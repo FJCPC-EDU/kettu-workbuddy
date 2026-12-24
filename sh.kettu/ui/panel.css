@@ -810,64 +810,300 @@ main {
   cursor: pointer;
 }
 
-.model-pick-head {
+/* model picker — grouped developer headings with click-to-toggle pills */
+
+.mp-slot {
   margin-top: 10px;
 }
 
-.model-list {
+.mp {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
-  overflow-y: auto;
-  margin-top: 8px;
+  gap: 8px;
+  padding: 12px 12px 6px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
   background: var(--bg-surface);
 }
 
-.model-row {
+.mp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+
+.mp-head strong {
+  font-weight: 650;
+}
+
+.mp-count {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-hint {
+  margin: 0;
+}
+
+.mp-search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 9px;
+  gap: 7px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-raised);
+  color: var(--text-tertiary);
+}
+
+.mp-search:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 22%, transparent);
+}
+
+.mp-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.mp-search-input::placeholder {
+  color: var(--text-placeholder);
+}
+
+.mp-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
   cursor: pointer;
-  font-size: 0.84rem;
 }
 
-.model-row + .model-row {
-  border-top: 1px solid var(--border-subtle);
+.mp-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
-.model-row:hover {
+.mp-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mp-tab {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mp-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mp-tab.active {
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.mp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mp-actions .btn {
+  background: transparent;
+  border-color: var(--border-default);
+}
+
+.mp-actions .btn:hover:not(:disabled) {
   background: var(--bg-hover);
 }
 
-.model-row input[type='checkbox'] {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  accent-color: var(--primary-from);
-  cursor: pointer;
+.mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 2px;
 }
 
-.model-id {
+.mp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-dev {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  font-weight: 550;
+  line-height: 1.2;
+}
+
+.mp-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.mp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.mp-pill:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.mp-pill:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.mp-pill.on {
+  border-color: color-mix(in srgb, var(--focus) 55%, transparent);
+  background: color-mix(in srgb, var(--focus) 22%, var(--bg-raised));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--focus) 16%, transparent);
+}
+
+.mp-pill .mp-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--focus);
+  margin-left: -3px;
+}
+
+.mp-pill .mp-name {
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.mp-pill .mp-sub {
+  color: var(--text-tertiary);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.8rem;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.mp-tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 0.66rem;
+  font-weight: 650;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.mp-tag.new {
+  background: color-mix(in srgb, var(--focus) 20%, transparent);
+  color: var(--focus);
+}
+
+.mp-tag.promo {
+  background: var(--warning-tint, var(--bg-subtle));
+  color: var(--warning, var(--text-secondary));
+}
+
+.mp-rate {
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mp-rate.free {
+  color: var(--success);
+  font-weight: 650;
+}
+
+.mp-ctx {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mp-pill.on .mp-ctx {
+  background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
+}
+
+.mp-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 16px 8px;
+  color: var(--text-tertiary);
+  font-size: 0.84rem;
+}
+
+.mp-collapsed {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-default);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
   overflow-wrap: anywhere;
 }
 
-.model-name {
+.mp-collapse {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
   color: var(--text-tertiary);
-  font-size: 0.78rem;
-  margin-left: auto;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 45%;
+  font-size: 0.8rem;
+  cursor: pointer;
 }
 
-.model-actions {
-  margin-top: 8px;
+.mp-collapse:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .warn-note {
@@ -990,6 +1226,20 @@ main {
 
   .job-banner {
     margin: 8px 12px 0;
+  }
+
+  .mp {
+    padding: 10px 10px 4px;
+  }
+
+  .mp-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .mp-filters::-webkit-scrollbar {
+    display: none;
   }
 }
 

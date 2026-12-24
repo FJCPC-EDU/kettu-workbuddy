@@ -56,7 +56,7 @@ async function wbBuildSnapshot() {
     .map(wbPublicLogin)
   const job = wbJob ? wbPublicJob(wbJob) : await wbReadJob()
   const providerState = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState, settings))
+  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState, settings, now))
   const log = await wbReadLog(60)
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const taskTimesList = wbParseTimes(settings.taskTimes)
