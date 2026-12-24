@@ -65,8 +65,9 @@ button {
   height: 32px;
   flex: none;
   border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--primary-from), var(--primary-hover-from));
-  color: var(--primary-foreground);
+  /* Kettu's fox orange (the theme's attention dot): a soft orange tile with the orange mark. */
+  background: color-mix(in srgb, var(--attention-dot, #fa5615) 15%, transparent);
+  color: var(--attention-dot, #fa5615);
 }
 
 .brand-text {

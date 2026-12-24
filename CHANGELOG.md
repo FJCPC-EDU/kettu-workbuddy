@@ -10,7 +10,7 @@
 - 所有日常设置（自动签到与时间、自动任务与时段、技能分享、Buddy 盲盒、系统通知、是否注入模型供应商）从插件页移到左侧栏 WorkBuddy 面板的「设置」页，保存在插件存储 `prefs` 中；插件页只保留一个预填好的「本机模型转发地址」（`relay_origin`，见下）。
 - 新增面板「模型」页：按版本列出全部模型（模型 id + 名称），可逐项勾选、全部 / 全不选；只把勾选的模型写入 Kettu 供应商（`prefs.models[site]`：`null` = 全部，数组 = 只选这些，`[]` = 用占位模型）。
 - 修复面板页签与隐藏提示条仍然显示的问题（`[hidden]` 被 `display:flex` 覆盖）。
-- 顶栏与侧边栏按钮改用 WorkBuddy 鲸鱼 logo（`assets/icon.png` / `sh.kettu/icon.svg`）。
+- 顶栏与侧边栏按钮改用 WorkBuddy 鲸鱼 logo（`assets/icon.png` / `sh.kettu/icon.svg`），图标底色与顶栏标记使用 Kettu 的狐狸橙主题色（`--attention-dot`，深色模式自动跟随）。
 
 ### 模型注入与转发
 - 安装即注入：插件启动就在固定端口 `57675` 开启本机 OpenAI 兼容监听（被占用时退回空闲端口），并立即向 Kettu 注册「WorkBuddy (国内版)」与「WorkBuddy AI (国际版)」模型供应商；未登录时使用占位模型 `workbuddy-login`。
