@@ -1,0 +1,337 @@
+// Test harness: loads the built sh.kettu/main.js inside a fake Kettu sandbox
+// (the same six globals Kettu gives the script) with answers tests make up.
+import { readFileSync } from 'node:fs'
+import { createHash, createHmac } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const code = readFileSync(path.join(root, 'sh.kettu', 'main.js'), 'utf8')
+
+const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+
+export function loadPlugin(options = {}) {
+  const store = new Map(Object.entries(options.storage || {}))
+  // All day-to-day preferences live in plugin storage (`prefs`), edited from the panel.
+  const prefs = Object.assign(
+    {
+      autoCheckin: true,
+      checkinTime: '09:05',
+      autoTasks: false,
+      taskTimes: '09:15,21:15',
+      skillShare: false,
+      buddyAuto: false,
+      notify: true,
+      registerProviders: true,
+      models: { workbuddy: null, 'workbuddy-ai': null },
+    },
+    options.prefs || {},
+  )
+  if (!store.has('prefs')) store.set('prefs', prefs)
+  // The plugin page keeps a single url setting (relay_origin) for network.custom.
+  const settings = Object.assign({ relay_origin: 'http://127.0.0.1:53111' }, options.settings || {})
+  const secrets = Object.assign({}, options.secrets || {})
+  const handlers = new Map()
+  const calls = []
+  const posted = []
+  const requests = []
+  const providerMap = new Map()
+  const notifications = []
+  const opened = []
+  const toasts = []
+  const writes = []
+  const finishes = []
+  const closed = []
+  const listeners = new Map()
+  const listenerOptions = Object.assign({ url: 'http://127.0.0.1:53111/secret-relay-token', handle: 'lh-1' }, options.listener || {})
+  const statuses = []
+  const refreshed = []
+  const logs = []
+  const clock = { now: options.now !== undefined ? options.now : Date.now() }
+  const fetcher = options.fetch || (async () => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) }))
+  let idCounter = 0
+
+  const kettu = {
+    on(name, fn) {
+      if (!handlers.has(name)) handlers.set(name, [])
+      handlers.get(name).push(fn)
+      return () => {}
+    },
+    async call(name, ...args) {
+      calls.push({ name, args })
+      switch (name) {
+        case 'storage.get':
+          return store.has(args[0]) ? clone(store.get(args[0])) : null
+        case 'storage.set':
+          store.set(args[0], clone(args[1]))
+          return null
+        case 'storage.delete':
+          store.delete(args[0])
+          return null
+        case 'storage.keys':
+          return [...store.keys()]
+        case 'settings.get':
+          return settings[args[0]] === undefined ? null : settings[args[0]]
+        case 'settings.secret':
+          return secrets[args[0]] === undefined ? null : secrets[args[0]]
+        case 'settings.set':
+          settings[args[0]] = args[1]
+          return null
+        case 'network.fetch': {
+          requests.push({ url: args[0], init: args[1] || {} })
+          return await fetcher(args[0], args[1] || {})
+        }
+        case 'network.listen': {
+          if (listenerOptions.fail) throw new Error('network.listen is unavailable in this fixture')
+          listeners.set(args[0] && args[0].name, listenerOptions)
+          return clone(listenerOptions)
+        }
+        case 'network.open': {
+          requests.push({ url: args[0], init: args[1] || {}, open: true })
+          if (options.open) return await options.open(args[0], args[1] || {})
+          const res = await fetcher(args[0], args[1] || {})
+          return Object.assign({ handle: 'up-' + requests.length }, res, { body: undefined, handle: res.handle || 'up-' + requests.length })
+        }
+        case 'network.read': {
+          if (options.read) return await options.read(args[0])
+          if (options.chunks && options.chunks[args[0]]) {
+            const chunks = options.chunks[args[0]]
+            const data = chunks.shift()
+            return data === undefined ? { data: '', done: true } : { data: String(data), done: chunks.length === 0 }
+          }
+          const res = options.responses && options.responses[args[0]]
+          if (res) {
+            if (!res.read) {
+              res.read = true
+              return { data: String(res.body || ''), done: true }
+            }
+            return { data: '', done: true }
+          }
+          // An error body from network.open is read via the generic fetcher response too.
+          if (options.errorBodies && options.errorBodies[args[0]]) {
+            const value = options.errorBodies[args[0]]
+            delete options.errorBodies[args[0]]
+            return { data: String(value), done: true }
+          }
+          // No body left for this handle.
+          return { data: '', done: true }
+          return { data: '', done: true }
+        }
+        case 'network.write':
+          writes.push({ handle: args[0], data: args[1] })
+          return null
+        case 'network.finish':
+          finishes.push({ handle: args[0], options: args[1] })
+          return null
+        case 'network.close':
+          closed.push(args[0])
+          return null
+        case 'providers.register':
+          providerMap.set(args[0].id, clone(args[0]))
+          return { provider: 'pv:' + args[0].id }
+        case 'providers.update': {
+          if (!providerMap.has(args[0].id)) throw new Error('no such provider ' + args[0].id)
+          providerMap.set(args[0].id, Object.assign({}, providerMap.get(args[0].id), clone(args[0])))
+          return { provider: 'pv:' + args[0].id }
+        }
+        case 'providers.unregister':
+          providerMap.delete(args[0])
+          return null
+        case 'providers.list':
+          return [...providerMap.values()]
+        case 'ui.postMessage':
+          posted.push({ message: clone(args[0]), to: args[1] })
+          return 1
+        case 'ui.toast':
+          toasts.push(args[0])
+          return null
+        case 'ui.setBadge':
+          return null
+        case 'status.set':
+          statuses.push(args[0])
+          return null
+        case 'system.notify':
+          notifications.push(args[0])
+          return { shown: true }
+        case 'system.open':
+          opened.push(args[0])
+          return null
+        case 'views.refresh':
+          refreshed.push(args[0])
+          return null
+        case 'random.bytes': {
+          idCounter++
+          const len = Math.max(2, Number(args[0]) * 2)
+          return createHash('sha256').update('workbuddy-test-' + idCounter).digest('hex').slice(0, len)
+        }
+        case 'encoding.base64Decode': {
+          const input = args[0] || {}
+          const text = String(input.data || '').replace(/-/g, '+').replace(/_/g, '/')
+          const buf = Buffer.from(text, 'base64')
+          return input.output === 'bytes' ? { bytes: [...buf], byteLength: buf.length } : { text: buf.toString('utf8'), byteLength: buf.length }
+        }
+        case 'encoding.base64Encode': {
+          const input = args[0] || {}
+          const buf = input.bytes ? Buffer.from(input.bytes) : Buffer.from(String(input.data || ''), 'utf8')
+          return { base64: input.urlSafe ? buf.toString('base64url') : buf.toString('base64'), byteLength: buf.length }
+        }
+        case 'crypto.sha256': {
+          const hex = createHash('sha256').update(String((args[0] || {}).data || ''), 'utf8').digest('hex')
+          return { hex, base64: Buffer.from(hex, 'hex').toString('base64') }
+        }
+        case 'crypto.hmacSha256': {
+          const input = args[0] || {}
+          const hex = createHmac('sha256', String(input.key || '')).update(String(input.data || ''), 'utf8').digest('hex')
+          return { hex, base64: Buffer.from(hex, 'hex').toString('base64') }
+        }
+        case 'app.locale':
+          return 'zh-CN'
+        case 'app.colorMode':
+          return 'light'
+        case 'api.version':
+          return 1
+        default:
+          throw new Error('unexpected kettu.call: ' + name)
+      }
+    },
+  }
+
+  const RealDate = Date
+  class FakeDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(clock.now)
+      else super(...args)
+    }
+    static now() {
+      return clock.now
+    }
+  }
+
+  const sandboxConsole = {
+    log(...args) {
+      logs.push(args.join(' '))
+    },
+    warn(...args) {
+      logs.push(args.join(' '))
+    },
+    error(...args) {
+      logs.push(args.join(' '))
+    },
+  }
+  // Compress timers so polling sleeps finish quickly in tests.
+  const fastTimeout = (fn, ms, ...rest) => setTimeout(fn, Math.min(Number(ms) || 0, 8), ...rest)
+
+  const module = { exports: {} }
+  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', code)
+  run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate)
+
+  const emit = async (name, event) => {
+    const out = []
+    for (const fn of handlers.get(name) || []) out.push(await fn(event))
+    return out
+  }
+
+  /** Waits until check() is truthy, polling every few milliseconds. */
+  const waitFor = async (check, timeoutMs = 2000) => {
+    const start = RealDate.now()
+    for (;;) {
+      const value = check()
+      if (value) return value
+      if (RealDate.now() - start > timeoutMs) throw new Error('waitFor timed out')
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+
+  /** Waits for the script's boot calls (providers, job recovery) to settle. */
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+
+  /** Sends a ui.message from the panel and waits for a posted message matching predicate. */
+  const sendFromPanel = async (message, predicate, frame = 'frame-1') => {
+    const before = posted.length
+    await emit('ui.message', { view: 'panel', message, frame })
+    if (!predicate) return posted.slice(before).map((p) => p.message)
+    const found = await waitFor(() => posted.slice(before).map((p) => p.message).find(predicate))
+    return found
+  }
+
+  const snapshot = () => {
+    const found = [...posted].reverse().map((p) => p.message).find((m) => m && m.type === 'snapshot')
+    return found ? found.data : null
+  }
+
+  return {
+    exports: module.exports,
+    kettu,
+    emit,
+    calls,
+    posted,
+    requests,
+    providers: providerMap,
+    notifications,
+    opened,
+    toasts,
+    statuses,
+    refreshed,
+    logs,
+    writes,
+    finishes,
+    closed,
+    listeners,
+    clock,
+    store,
+    settings,
+    secrets,
+    waitFor,
+    settle,
+    sendFromPanel,
+    snapshot,
+    raw: code,
+  }
+}
+
+export function apiResponse(data, extra = {}) {
+  return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ code: 0, data }, extra)) }
+}
+
+export function apiError(status, body) {
+  return { status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+}
+
+/** Makes a JWT-shaped token whose payload carries the given claims (not signed). */
+export function fakeJwt(claims) {
+  const enc = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url')
+  return enc({ alg: 'RS256', typ: 'JWT' }) + '.' + enc(claims) + '.sig'
+}
+
+/** A stored account fixture, as the script keeps it in plugin storage. */
+export function makeAccount(overrides = {}) {
+  const now = Date.now()
+  return Object.assign(
+    {
+      id: 'wb_acc1',
+      site: 'workbuddy',
+      name: '测试账号',
+      uid: 'u-1001',
+      enterpriseId: '',
+      enterpriseName: '',
+      domain: '',
+      tokenType: 'Bearer',
+      access: 'access-token-aaaa',
+      refresh: 'refresh-token-aaaa',
+      expires: now + 3600 * 1000,
+      refreshExpiresAt: now + 30 * 86400 * 1000,
+      createdAt: now - 86400 * 1000,
+      updatedAt: now,
+      expired: false,
+    },
+    overrides,
+  )
+}
+
+export function storageWithAccounts(accounts) {
+  const storage = { 'account-index': accounts.map((a) => a.id) }
+  for (const a of accounts) storage['account:' + a.id] = a
+  return storage
+}

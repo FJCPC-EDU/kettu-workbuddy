@@ -1,0 +1,19 @@
+{
+  "name": "kettu-workbuddy",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Kettu plugin: WorkBuddy multi-account sign-in, daily check-in, growth tasks and model provider",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test test/*.test.mjs",
+    "validate": "node scripts/build.mjs && node scripts/validate.mjs",
+    "icon": "node scripts/make-icon.mjs",
+    "screenshots": "node scripts/screenshots.mjs",
+    "preview": "node scripts/preview.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

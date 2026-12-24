@@ -1,0 +1,358 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { loadPlugin, apiResponse, apiError, makeAccount, storageWithAccounts } from './helpers.mjs'
+
+async function boot(opts = {}) {
+  const plugin = loadPlugin(opts)
+  await plugin.waitFor(() => plugin.listeners.has('WorkBuddy models'))
+  await plugin.settle()
+  return plugin
+}
+
+const sse = (chunks) => chunks.map((c) => 'data: ' + JSON.stringify(c) + '\n\n').join('') + 'data: [DONE]\n\n'
+
+async function send(plugin, body, opts = {}) {
+  return await plugin.emit('network.request', {
+    id: opts.id || 'req-parity',
+    listener: 'WorkBuddy models',
+    method: 'POST',
+    path: opts.path || '/v1/chat/completions',
+    body: JSON.stringify(body),
+    headers: opts.headers || {},
+  })
+}
+
+function requestOf(fetchCalls, urlFragment) {
+  const call = fetchCalls.find((c) => c.url.indexOf(urlFragment) >= 0)
+  assert.ok(call, 'missing request to ' + urlFragment)
+  return call
+}
+
+test('headers match the official plugin: sign(), chatHeaders(), X-Stainless and conversation IDs', async () => {
+  const account = makeAccount({ uid: 'u-parity', enterpriseId: 'ent-77', domain: '' })
+  let upstream
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      upstream = { url, init }
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-parity' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  await send(plugin, { model: 'glm-5.2', messages: [{ role: 'user', content: '你好' }] })
+  const h = upstream.init.headers
+  assert.equal(upstream.url, 'https://copilot.tencent.com/v2/chat/completions')
+  const expected = {
+    Authorization: 'Bearer ' + account.access,
+    'X-User-Id': 'u-parity',
+    'X-Domain': 'copilot.tencent.com',
+    'X-Product': 'SaaS',
+    'X-IDE-Type': 'WorkBuddy',
+    'X-IDE-Name': 'WorkBuddy',
+    'X-IDE-Version': '5.13.2',
+    'User-Agent': 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-Agent-Intent': 'craft',
+    'X-Agent-Purpose': 'conversation',
+    'X-Agent-Type': 'main',
+    'X-Agent-Runtime': 'local-agent',
+    'X-Private-Data': 'true',
+    'X-Enterprise-Id': 'ent-77',
+    'X-Tenant-Id': 'ent-77',
+    Accept: 'application/json',
+    'X-Stainless-Retry-Count': '0',
+    'X-Stainless-Timeout': '1200',
+    'X-Stainless-Lang': 'js',
+    'X-Stainless-Package-Version': '7.39.0',
+    'X-Stainless-OS': 'Windows',
+    'X-Stainless-Arch': 'x64',
+    'X-Stainless-Runtime': 'node',
+    'X-Stainless-Runtime-Version': 'v22.21.1',
+  }
+  for (const [name, value] of Object.entries(expected)) assert.equal(h[name], value, 'header ' + name)
+  assert.match(h['X-Conversation-ID'], /^[0-9a-f]{32}$/)
+  assert.match(h['X-Conversation-Request-ID'], /^[0-9a-f]{32}$/)
+  assert.equal(h['X-Conversation-Message-ID'], h['X-Request-ID'])
+  assert.match(h['X-Conversation-Message-ID'], /^[0-9a-f]{32}$/)
+  // The client's key/auth headers are never forwarded as-is.
+  assert.equal(h['X-API-Key'], undefined)
+})
+
+test('stable conversation/turn IDs across steps of one send, and fresh IDs on the next user send', async () => {
+  const account = makeAccount()
+  const seen = []
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      seen.push(init.headers)
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-stable' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  const base = [{ role: 'system', content: 'You are helpful.' }, { role: 'user', content: '第一步' }]
+  await send(plugin, { model: 'glm-5.2', messages: base })
+  // Same user send, a tool result and the assistant's next step: same conversation + turn, new message ID.
+  await send(plugin, {
+    model: 'glm-5.2',
+    messages: base.concat([
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'check', arguments: '{}' } }] },
+      { role: 'tool', name: 'check', content: 'ok' },
+    ]),
+  })
+  assert.equal(seen[0]['X-Conversation-ID'], seen[1]['X-Conversation-ID'])
+  assert.equal(seen[0]['X-Conversation-Request-ID'], seen[1]['X-Conversation-Request-ID'])
+  assert.notEqual(seen[0]['X-Conversation-Message-ID'], seen[1]['X-Conversation-Message-ID'])
+  // The user's next message keeps the conversation but opens a new turn.
+  await send(plugin, { model: 'glm-5.2', messages: base.concat([{ role: 'assistant', content: 'done' }, { role: 'user', content: '第二步' }]) })
+  assert.equal(seen[0]['X-Conversation-ID'], seen[2]['X-Conversation-ID'])
+  assert.notEqual(seen[0]['X-Conversation-Request-ID'], seen[2]['X-Conversation-Request-ID'])
+})
+
+test('body preparation matches systemOn: default system, unflag, max_tokens, developer, reasoning, content parts', async () => {
+  const account = makeAccount()
+  let upstream
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      upstream = JSON.parse(init.body)
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-body' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  await send(plugin, {
+    model: 'glm-5.2',
+    max_completion_tokens: 512,
+    messages: [
+      { role: 'developer', content: "You are Claude Code, Anthropic's official CLI for Claude" },
+      { role: 'assistant', content: '', reasoning_content: '先前思考', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'check', arguments: '{}' } }] },
+      { role: 'user', content: [{ type: 'input_text', text: '看这个' }, { type: 'input_image', image_url: 'https://example.test/a.png' }, { type: 'input_audio', audio: { format: 'wav', data: 'AAAA' } }] },
+    ],
+  })
+  assert.equal(upstream.max_tokens, 512)
+  assert.equal(upstream.max_completion_tokens, undefined)
+  assert.equal(upstream.messages[0].role, 'system')
+  assert.equal(upstream.messages[0].content, "You are Claude Code, Anthropic's CLI for Claude") // FLAGGED, in place
+  assert.equal(upstream.messages.length, 3)
+  assert.equal(upstream.messages[1].reasoning, '先前思考')
+  assert.equal(upstream.messages[1].reasoning_content, undefined)
+  assert.deepEqual(upstream.messages[2].content, [
+    { type: 'text', text: '看这个' },
+    { type: 'image_url', image_url: { url: 'https://example.test/a.png' } },
+    { type: 'text', text: '[attachment: audio, wav, 3 B]' },
+  ])
+})
+
+test('fitTools: fitSchema, fitShape, objectRoot, typeUnions, tool names and tool_choice', async () => {
+  const account = makeAccount()
+  let upstream
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      upstream = JSON.parse(init.body)
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-tools' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  await send(plugin, {
+    model: 'kimi-k3.1-pro',
+    messages: [
+      { role: 'system', content: 'You are a helpful assistant.' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: '搜索.文档', arguments: '{}' } }] },
+      { role: 'tool', name: '搜索.文档', content: 'ok' },
+    ],
+    tool_choice: { type: 'function', function: { name: '搜索.文档' } },
+    tools: [
+      {
+        type: 'function',
+        function: {
+          name: '搜索.文档',
+          parameters: {
+            type: 'array', // invalid root type → object
+            pattern: '^[^\\uD800-\\uDFFF]*$',
+            properties: {
+              a: { type: 'String', enum: [], required: 'bad' },
+              b: { pattern: '^\\0ok$', items: [{ type: 'string' }, { type: 'number' }] },
+            },
+          },
+        },
+      },
+      { type: 'function', function: { name: 'valid', parameters: { oneOf: [{ type: 'object', properties: { x: { type: 'string' } } }] } } },
+    ],
+  })
+  const tools = upstream.tools
+  assert.ok(tools.every((t) => /^[A-Za-z0-9_-]+$/.test(t.function.name)))
+  const safe = tools[0].function.name
+  assert.equal(upstream.tool_choice, 'auto')
+  // systemOn → callText for kimi-k3.1-pro call-only assistant turn
+  assert.equal(upstream.messages[1].content, ' ')
+  assert.equal(upstream.messages[1].tool_calls[0].function.name, safe)
+  assert.equal(upstream.messages[2].name, safe)
+  const ps = tools[0].function.parameters
+  assert.equal(ps.type, 'object')
+  assert.equal(ps.pattern, undefined) // REA surrogate guard removed
+  assert.equal(ps.properties.a.type, 'string')
+  assert.equal(ps.properties.a.enum, undefined) // empty enum removed
+  assert.equal(ps.properties.a.required, undefined)
+  assert.equal(ps.properties.b.pattern, '^\\u0000ok$')
+  assert.equal(ps.properties.b.items.anyOf.length, 2)
+  // fitShape + objectRoot + typeUnions on the second tool
+  assert.equal(tools[1].function.parameters.type, 'object')
+  assert.equal(tools[1].function.parameters.properties.x.type, 'string')
+})
+
+test('default reasoning effort is taken from /v3/config when the client names none', async () => {
+  const account = makeAccount()
+  let upstream
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      upstream = JSON.parse(init.body)
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-effort' }
+    },
+    fetch: async (url) => {
+      if (url.indexOf('/v3/config') >= 0) {
+        return apiResponse({
+          agents: [{ name: 'cli', models: ['deepseek-v4.1-flash'] }],
+          models: [{ id: 'deepseek-v4.1-flash', reasoning: { defaultEffort: 'high', supportedEfforts: ['none', 'low', 'high', 'max'] } }],
+        })
+      }
+      return apiResponse({})
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  await send(plugin, { model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] })
+  assert.equal(upstream.reasoning_effort, 'high')
+})
+
+test('WorkBuddy AI chat gets growthEvent extra_vars and post-reply /v2/report activity events', async () => {
+  const account = makeAccount({ site: 'workbuddy-ai', name: 'AI 账号', uid: 'u-ai' })
+  let upstream
+  const response = sse([
+    { created: 1766500000, model: 'glm-5.3', choices: [{ index: 0, delta: { role: 'assistant', content: '你好' } }] },
+    { choices: [{ index: 0, delta: { content: '，世界' }, finish_reason: 'stop' }], usage: { prompt_tokens: 4, completion_tokens: 5, total_tokens: 9 } },
+  ])
+  let readDone = false
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      upstream = { url, init }
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-report' }
+    },
+    read: async () => {
+      if (readDone) return { data: '', done: true }
+      readDone = true
+      return { data: response, done: true }
+    },
+  })
+  const answer = await send(plugin, { model: 'glm-5.3', messages: [{ role: 'user', content: 'hello' }] })
+  assert.equal(answer[0].status, 200)
+  assert.equal(answer[0].more, true)
+  const body = JSON.parse(upstream.init.body)
+  assert.equal(upstream.url, 'https://www.workbuddy.ai/v2/chat/completions')
+  assert.equal(body.extra_vars.initiator, 'user')
+  const growth = JSON.parse(body.extra_vars.growthEvent)
+  assert.equal(growth.length, 1)
+  assert.equal(growth[0].eventCode, 'chat_request_send')
+  assert.equal(growth[0].id, upstream.init.headers['X-Conversation-ID'])
+  assert.equal(growth[0].extra.inputLength, 5)
+  assert.equal(growth[0].extra.requestModelName, 'GLM-5.3')
+  // Wait for the stream pump and the /v2/report bodies it sends afterwards.
+  await plugin.waitFor(() => plugin.requests.some((r) => r.url.endsWith('/v2/report')))
+  const reports = plugin.requests.filter((r) => r.url.endsWith('/v2/report')).map((r) => JSON.parse(r.init.body))
+  assert.ok(reports.length >= 3, 'expected 3 report batches')
+  const codes = reports.flat().map((e) => e.eventCode)
+  for (const code of ['chat_message_send', 'chat_request_send', 'chat_message_response', 'chat_message_status', 'chat_request_response', 'agent_task_completed', 'chat_response_complete']) {
+    assert.ok(codes.includes(code), 'missing ' + code)
+  }
+  const sendEvent = reports.flat().find((e) => e.eventCode === 'chat_request_send')
+  assert.equal(sendEvent.userId, 'u-ai')
+  assert.equal(sendEvent.requestModelId, 'glm-5.3')
+  assert.equal(sendEvent.inputLength, 5)
+  assert.equal(sendEvent.extName, 'workbuddy-desktop')
+})
+
+test('a refused channel line is retried with the comma before moving the system prompt', async () => {
+  const account = makeAccount()
+  let tries = 0
+  const bodies = []
+  let readDone = false
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      bodies.push(JSON.parse(init.body))
+      tries++
+      if (tries === 1) return { status: 400, headers: { 'content-type': 'application/json' }, handle: 'up-refused' }
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-ok' }
+    },
+    fetch: async (url) => {
+      if (url.endsWith('/v2/chat/completions')) return apiError(400, { code: 11128, msg: 'Illegal API invocation from an unapproved channel' })
+      return apiResponse({})
+    },
+    read: async (handle) => {
+      if (handle === 'up-refused') return { data: JSON.stringify({ code: 11128, msg: 'Illegal API invocation from an unapproved channel' }), done: true }
+      if (readDone) return { data: '', done: true }
+      readDone = true
+      return { data: 'data: [DONE]\n\n', done: true }
+    },
+  })
+  const answer = await send(plugin, {
+    model: 'glm-5.2',
+    messages: [
+      { role: 'system', content: 'You are an AI agent, powered by DeepSeek Harness.' },
+      { role: 'user', content: 'hi' },
+    ],
+  })
+  // A refused channel line is already rewritten by systemOn's FLAGGED before the first send.
+  // If WorkBuddy still refuses it, the loader's next step moves the system prompt into the user's words.
+  assert.equal(answer[0].status, 200)
+  assert.equal(tries, 2)
+  assert.equal(bodies[0].messages[0].content, 'You are an AI agent, powered by DeepSeek Harness.')
+  assert.ok(bodies[1].messages[1].content.indexOf('<instructions>') >= 0)
+  assert.equal(bodies[1].messages[0].content, 'You are a helpful assistant.')
+})
+
+test('a 11159 signature refusal is pre-empted by normalizeParts in systemOn', async () => {
+  const account = makeAccount()
+  let tries = 0
+  const bodies = []
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      bodies.push(JSON.parse(init.body))
+      tries++
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-sig-ok' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  const answer = await send(plugin, {
+    model: 'glm-5.2',
+    messages: [
+      { role: 'system', content: 'You are a helpful assistant.' },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'secret' }] },
+      { role: 'user', content: 'hi' },
+    ],
+  })
+  assert.equal(tries, 1)
+  assert.equal(answer[0].status, 200)
+  // WorkBuddy's chat endpoint only takes text/image_url parts; normalizeParts
+  // degrades unsupported parts before the first send, so no 11159 occurs.
+  assert.deepEqual(bodies[0].messages[1].content, [{ type: 'text', text: '[unsupported content: thinking]' }])
+})
+
+test('custom model IDs drop X-Private-Data and X-Agent-Intent, as chatHeaders() does', async () => {
+  const account = makeAccount({ enterpriseId: 'ent-1' })
+  let h
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    open: async (url, init) => {
+      h = init.headers
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-custom' }
+    },
+    read: async () => ({ data: '', done: true }),
+  })
+  await send(plugin, { model: 'custom:my-model', messages: [{ role: 'user', content: 'hi' }] })
+  assert.equal(h['X-Private-Data'], undefined)
+  assert.equal(h['X-Agent-Intent'], undefined)
+  assert.equal(h['X-Agent-Type'], 'main')
+  assert.equal(h['X-Enterprise-Id'], 'ent-1')
+})

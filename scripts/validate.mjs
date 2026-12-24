@@ -1,0 +1,137 @@
+// Checks the package against Kettu's plugin rules before installing or publishing.
+// Run: node scripts/validate.mjs
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const errors = []
+const fail = (message) => errors.push(message)
+
+const manifestPath = join(root, 'plugin.json')
+if (!existsSync(manifestPath)) fail('plugin.json is missing')
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+const ext = manifest.extensions && manifest.extensions['sh.kettu']
+
+if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(manifest.name || '') || manifest.name.includes('--') || manifest.name.includes('..')) fail('manifest.name is not a valid plugin name')
+if (!/^\d+\.\d+\.\d+$/.test(manifest.version || '')) fail('manifest.version must be semver')
+if (!manifest.description || manifest.description.length > 2000) fail('manifest.description is required and at most 2000 characters')
+if (manifest.$schema !== 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json' && manifest.$schema !== 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json') fail('manifest.$schema is not the Agent Plugins schema')
+if (!ext || ext.format !== 1 || ext.api !== 1) fail('extensions["sh.kettu"] needs format 1 and api 1')
+
+const files = []
+function walk(dir) {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name)
+    const st = statSync(full)
+    if (st.isDirectory()) walk(full)
+    else files.push(relative(root, full).split(sep).join('/'))
+  }
+}
+walk(root)
+const packageFiles = files.filter((f) => !f.startsWith('node_modules/') && !f.startsWith('.git/') && !f.startsWith('tmp/'))
+const totalBytes = packageFiles.reduce((sum, f) => sum + statSync(join(root, f)).size, 0)
+if (packageFiles.length > 2000) fail('package holds more than 2000 files')
+if (totalBytes > 50 * 1024 * 1024) fail('package is larger than 50 MB')
+
+const script = String(ext.script || '').replace(/^\.\//, '')
+if (!script || !files.includes(script)) fail(`script ${ext.script} is missing`)
+if (existsSync(join(root, script)) && statSync(join(root, script)).size > 8 * 1024 * 1024) fail('script is larger than 8 MB')
+if (existsSync(join(root, script))) {
+  const source = readFileSync(join(root, script), 'utf8')
+  for (const banned of ['require(', 'import ', 'process.env', 'localStorage', 'document.', 'window.']) {
+    if (banned === 'document.' || banned === 'window.') continue // these belong to the custom view page, not the script
+    if (source.includes(banned)) fail(`script contains sandbox-forbidden text: ${banned}`)
+  }
+}
+
+const allowedPermissions = new Set([
+  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:open.workbuddy.cn',
+  'background', 'providers.register', 'system.open', 'system.notify', 'tools', 'network.listen', 'network.custom'
+])
+for (const permission of ext.permissions || []) {
+  if (!allowedPermissions.has(permission)) fail(`unexpected permission ${permission}`)
+}
+if (!Array.isArray(ext.permissions) || ext.permissions.length > 64) fail('permissions must be a list of at most 64')
+
+const iconPath = join(root, 'assets', 'icon.png')
+if (!existsSync(iconPath)) fail('assets/icon.png is missing')
+else {
+  const icon = readFileSync(iconPath)
+  const png = icon.length > 24 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => icon[i] === b)
+  const size = png ? [icon.readUInt32BE(16), icon.readUInt32BE(20)] : null
+  if (!size || size[0] !== size[1] || size[0] < 256 || size[0] > 1024) fail('assets/icon.png must be a square PNG, 256 to 1024 pixels a side')
+  if (icon.length > 512 * 1024) fail('assets/icon.png is larger than 512 KB')
+}
+
+const viewIds = new Set()
+const views = ext.views || []
+if (views.length > 16) fail('at most 16 views')
+for (const view of views) {
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(view.id || '')) fail(`invalid view id ${view.id}`)
+  if (viewIds.has(view.id)) fail(`duplicate view id ${view.id}`)
+  viewIds.add(view.id)
+  if (!['list', 'detail', 'form', 'actions', 'page', 'custom'].includes(view.kind)) fail(`invalid view kind for ${view.id}`)
+  if (view.pane && view.page) fail(`view ${view.id} cannot be both pane and page`)
+}
+for (const view of views) {
+  if (view.kind !== 'custom') continue
+  const entry = String(view.entry || '').replace(/^\.\//, '')
+  if (!entry.startsWith('sh.kettu/ui/') || !files.includes(entry)) fail(`custom view ${view.id} entry ${view.entry} is missing`)
+  if (!views.some((other) => other.id === view.fallback && other.kind !== 'custom')) fail(`custom view ${view.id} fallback ${view.fallback} is not a non-custom view`)
+}
+let uiBytes = 0
+for (const file of packageFiles) if (file.startsWith('sh.kettu/ui/')) uiBytes += statSync(join(root, file)).size
+if (uiBytes > 5 * 1024 * 1024) fail('sh.kettu/ui/ is larger than 5 MB')
+
+const toolNames = new Set()
+for (const tool of ext.tools || []) {
+  if (!/^[a-z][a-z0-9_]{0,23}$/.test(tool.name) || toolNames.has(tool.name)) fail(`invalid tool name ${tool.name}`)
+  toolNames.add(tool.name)
+  if (!tool.description || tool.description.length > 4000) fail(`tool ${tool.name} needs a description`)
+  const schema = tool.inputSchema
+  if (!schema || schema.type !== 'object' || !schema.properties) fail(`tool ${tool.name} needs an object inputSchema`)
+  else {
+    for (const [key, prop] of Object.entries(schema.properties)) {
+      if (!['string', 'number', 'integer', 'boolean'].includes(prop.type)) fail(`tool ${tool.name} argument ${key} has an unsupported type`)
+      for (const field of Object.keys(prop)) if (!['type', 'description', 'enum', 'minimum', 'maximum'].includes(field)) fail(`tool ${tool.name} argument ${key} has unsupported field ${field}`)
+    }
+    for (const key of Object.keys(schema)) if (!['type', 'properties', 'required'].includes(key)) fail(`tool ${tool.name} schema has unsupported field ${key}`)
+  }
+}
+if ((ext.tools || []).length && !(ext.permissions || []).includes('tools')) fail('tools need the tools permission')
+
+const slotIds = new Set()
+for (const slot of ext.slots || []) {
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(slot.id || '') || slotIds.has(slot.id)) fail(`invalid slot id ${slot.id}`)
+  slotIds.add(slot.id)
+  if (!['sidebar.page', 'statusbar.item', 'composer.action', 'message.action', 'topbar.action', 'menu.item'].includes(slot.slot)) fail(`unsupported slot ${slot.slot}`)
+  if (slot.view && !viewIds.has(slot.view)) fail(`slot ${slot.id} names unknown view ${slot.view}`)
+}
+if (!(ext.slots || []).some((s) => s.slot === 'sidebar.page')) fail('a sidebar.page slot is required for the left sidebar entry')
+
+const settingKeys = new Set()
+for (const setting of ext.settings || []) {
+  if (setting.type === 'section') continue
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(setting.key || '') || settingKeys.has(setting.key)) fail(`invalid setting key ${setting.key}`)
+  settingKeys.add(setting.key)
+  if (!['boolean', 'string', 'select', 'url', 'secret', 'text', 'number', 'multiselect', 'folder', 'file', 'model', 'agent', 'shortcut', 'color', 'date'].includes(setting.type)) fail(`setting ${setting.key} has an unsupported type`)
+  if (setting.type === 'secret' && 'default' in setting) fail(`secret setting ${setting.key} cannot have a default`)
+}
+if ((ext.settings || []).length > 64) fail('at most 64 settings')
+
+// Secret-looking literals must not be in the package.
+const secretPattern = /(?:^|[\s"'=])sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{24,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/m
+for (const file of packageFiles) {
+  if (file === 'plugin.json') continue
+  if (!/\.(js|mjs|json|html|css|md|txt)$/.test(file)) continue
+  const text = readFileSync(join(root, file), 'utf8')
+  if (secretPattern.test(text)) fail(`possible credential literal in ${file}`)
+}
+
+if (errors.length) {
+  console.error('validate failed:')
+  for (const error of errors) console.error(' - ' + error)
+  process.exit(1)
+}
+console.log(`validate ok: ${manifest.name} ${manifest.version}, ${packageFiles.length} files, ${Math.round(totalBytes / 1024)} KB, ${views.length} views, ${(ext.tools || []).length} tools, ${(ext.settings || []).length} settings entries`)

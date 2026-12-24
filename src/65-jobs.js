@@ -1,0 +1,367 @@
+// kettu-workbuddy — background jobs (check-in / tasks / account refresh) and the
+// per-minute scheduler. One job runs at a time; progress goes to the panel with
+// ui.postMessage and every finished account is checkpointed to storage.
+
+'use strict'
+
+let wbJob = null // the running job, or the last one started in this script instance
+let wbJobPromise = null
+
+const WB_ACTION_LABELS = {
+  all: '执行全部任务',
+  tasks: '成长任务',
+  sweep: '补领奖励',
+  activity: '连登活跃',
+  travel: '猫猫旅行',
+  bonus: '连登福利',
+  compensation: '官方补偿',
+  night: '夜猫子任务',
+  task: '单任务',
+}
+
+function wbCheckinLabel(rec) {
+  if (!rec) return '今日未签到'
+  switch (rec.outcome) {
+    case 'claimed':
+      return '签到成功' + (rec.credit ? '，+' + rec.credit + ' 积分' : '') + (rec.streak ? '，连续 ' + rec.streak + ' 天' : '')
+    case 'done':
+      return '今日已签到' + (rec.credit ? '，+' + rec.credit + ' 积分' : '')
+    case 'inactive':
+      return '当前没有签到活动'
+    case 'ineligible':
+      return '不可签到' + (rec.message ? '：' + rec.message : '')
+    case 'failed':
+      return '签到失败' + (rec.message ? '：' + rec.message : '')
+    default:
+      return String(rec.outcome || '未签到')
+  }
+}
+
+function wbPublicJob(job) {
+  if (!job) return null
+  return {
+    id: job.id,
+    kind: job.kind,
+    action: job.action || '',
+    task: job.task || '',
+    state: job.state,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt || 0,
+    message: job.message || '',
+    progress: job.progress || { done: 0, total: 0 },
+    results: (job.results || []).map((r) => ({
+      accountId: r.accountId,
+      accountName: r.accountName,
+      siteShort: r.siteShort || '',
+      ok: !!r.ok,
+      text: r.text,
+      at: r.at,
+    })),
+  }
+}
+
+function wbJobMessage(job) {
+  const ok = (job.results || []).filter((r) => r.ok).length
+  const failed = (job.results || []).length - ok
+  const label = job.kind === 'checkin' ? '签到' : job.kind === 'refresh' ? '刷新' : WB_ACTION_LABELS[job.action] || '任务'
+  const lines = (job.results || []).map((r) => (r.accountName || '') + '：' + r.text)
+  const head = label + '：' + ok + ' 个成功' + (failed ? '，' + failed + ' 个失败' : '')
+  return (lines.length ? head + '。' + lines.join('；') : head).slice(0, 400)
+}
+
+async function wbBroadcast(message) {
+  try {
+    await kettu.call('ui.postMessage', message)
+  } catch (e) {
+    // No open panel is not an error.
+  }
+}
+
+async function wbNotify(title, body) {
+  try {
+    const prefs = await wbLoadPrefs()
+    if (!prefs.notify) return
+    await kettu.call('system.notify', { id: 'kettu-workbuddy', title: wbHead(title, 120), body: wbHead(body, 500) })
+  } catch (e) {
+    // Notifications are best effort.
+  }
+}
+
+/** Marks (or counts a failed try of) a scheduled slot. */
+async function wbNoteSlot(slot, ok) {
+  if (!slot) return
+  const state = await wbLoadState()
+  state.slots = state.slots || {}
+  const prev = state.slots[slot.kind]
+  const entry = prev && prev.day === slot.day ? prev : { day: slot.day, slots: {}, tries: 0 }
+  entry.slots = entry.slots || {}
+  if (ok) {
+    entry.slots[slot.at] = true
+    entry.tries = 0
+  } else {
+    entry.tries = (entry.tries || 0) + 1
+  }
+  state.slots[slot.kind] = entry
+  await wbSaveState(state)
+}
+
+async function wbTouchTasks(account) {
+  try {
+    const latest = (await wbLoadAccount(account.id)) || account
+    latest.tasksAt = Date.now()
+    await wbStoreSet('account:' + latest.id, latest)
+  } catch (e) {
+    // best effort
+  }
+}
+
+/** Updates one account's credits, check-in status and streak. */
+async function wbRefreshAccount(account) {
+  const notes = []
+  let ok = true
+  try {
+    const credits = await wbFetchCredits(account)
+    notes.push('积分 ' + credits.total)
+  } catch (e) {
+    ok = false
+    notes.push('积分读取失败：' + (e.said || e.message || e))
+    await wbNoteAccountError(account, e)
+    if (e.signInGone === true || wbSignInGone(e)) return { ok: false, text: notes.join('；') }
+  }
+  try {
+    const st = await wbCheckinStatus(account)
+    const latest = (await wbLoadAccount(account.id)) || account
+    const today = wbDay()
+    if (st.checked) {
+      const cur = latest.checkin
+      if (!cur || cur.day !== today || cur.outcome === 'failed' || cur.outcome === 'inactive') {
+        latest.checkin = { day: today, outcome: 'done', credit: st.credit, streak: st.streak, at: st.at, source: 'upstream' }
+        await wbStoreSet('account:' + latest.id, latest)
+      }
+    }
+  } catch (e) {
+    // Status is informational; credits and streak still stand.
+  }
+  try {
+    const streak = await wbFetchStreak(account)
+    notes.push('连登 ' + streak.days + ' 天')
+  } catch (e) {
+    // Streak is informational.
+  }
+  return { ok: ok, text: notes.join('；') }
+}
+
+async function wbRunJobAccount(job, account, settings, state) {
+  if (job.kind === 'checkin') {
+    const rec = await wbCheckin(account)
+    return { ok: rec.outcome !== 'failed', text: wbCheckinLabel(rec) }
+  }
+  if (job.kind === 'refresh') {
+    return await wbRefreshAccount(account)
+  }
+  // tasks
+  if (job.trigger === 'schedule' && state.restricted && state.restricted[account.id] === wbDay()) {
+    return { ok: true, text: '账号今日被 WorkBuddy 限制，自动任务已暂停' }
+  }
+  const ctx = {
+    settings: settings,
+    state: state,
+    salt: state.salt,
+    trigger: job.trigger || 'manual',
+    task: job.task || '',
+    checkpoint: async () => {
+      await wbSaveState(state)
+      await wbSaveJob(job)
+    },
+    note: async (text, level) => {
+      await wbLog(text, level || 'info', account)
+    },
+  }
+  const action = job.action || 'tasks'
+  if (action === 'all') {
+    try {
+      const results = await wbPerformAction('all', account, ctx)
+      if (results && results.skipped) return { ok: true, text: wbActionSummary('all', results) }
+      await wbTouchTasks(account)
+      const parts = Object.keys(results).map((k) => wbActionSummary(k, results[k]))
+      return { ok: true, text: parts.join('；') || '完成' }
+    } catch (e) {
+      if (e && e.partial) {
+        const results = e.results || {}
+        const parts = Object.keys(results).map((k) => wbActionSummary(k, results[k]))
+        return { ok: false, text: '部分失败：' + parts.join('；') + (e.said ? '；' + e.said : '') }
+      }
+      throw e
+    }
+  }
+  const res = await wbPerformAction(action, account, ctx)
+  await wbTouchTasks(account)
+  return { ok: true, text: wbActionSummary(action, res) }
+}
+
+/**
+ * Starts a background job. Returns at once with { job } or { error }.
+ * opts: { kind: 'checkin'|'tasks'|'refresh', action, task, accountIds, trigger, slot }
+ */
+async function wbStartJob(opts) {
+  const options = opts || {}
+  if (wbJob && wbJob.state === 'running') return { error: '已有任务正在运行：' + (wbJob.message || WB_ACTION_LABELS[wbJob.action] || wbJob.kind) }
+  const accounts = []
+  for (const id of options.accountIds || []) {
+    const acc = await wbLoadAccount(id)
+    if (acc) accounts.push(acc)
+  }
+  if (!accounts.length) return { error: '没有可用的 WorkBuddy 账号' }
+  const settings = await wbReadSettings()
+  const state = await wbLoadState()
+  const job = {
+    id: await wbNewId('job_'),
+    kind: options.kind || 'tasks',
+    action: options.action || '',
+    task: options.task || '',
+    accountIds: accounts.map((a) => a.id),
+    state: 'running',
+    startedAt: Date.now(),
+    finishedAt: 0,
+    message: '',
+    progress: { done: 0, total: accounts.length },
+    results: [],
+    slot: options.slot || null,
+    trigger: options.trigger || 'manual',
+  }
+  wbJob = job
+  await wbSaveJob(job)
+  await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
+  wbJobPromise = (async () => {
+    try {
+      for (const account of accounts) {
+        const fresh = (await wbLoadAccount(account.id)) || account
+        let result
+        try {
+          result = await wbRunJobAccount(job, fresh, settings, state)
+        } catch (e) {
+          if (e && e.restricted === true && job.trigger !== 'manual') {
+            state.restricted[fresh.id] = wbDay()
+            await wbSaveState(state)
+          }
+          await wbNoteAccountError(fresh, e)
+          result = { ok: false, text: wbScrubText(e && e.message ? e.message : String(e), fresh) }
+        }
+        job.results.push({
+          accountId: fresh.id,
+          accountName: fresh.name || wbSite(fresh.site).nameZh,
+          siteShort: wbSite(fresh.site).short,
+          ok: !!result.ok,
+          text: wbScrubText(result.text || '', fresh),
+          at: Date.now(),
+        })
+        job.progress.done++
+        await wbSaveJob(job)
+        await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
+        if (job.progress.done < job.progress.total) await wbSleep(300)
+      }
+      const failed = job.results.filter((r) => !r.ok).length
+      job.state = failed === 0 ? 'done' : failed === job.results.length ? 'failed' : 'partial'
+      await wbNoteSlot(job.slot, job.state !== 'failed')
+    } catch (e) {
+      job.state = 'failed'
+      job.message = wbScrubText(e && e.message ? e.message : String(e), null)
+      await wbNoteSlot(job.slot, false)
+    } finally {
+      job.finishedAt = Date.now()
+      if (!job.message) job.message = wbJobMessage(job)
+      await wbSaveJob(job)
+      await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
+      try {
+        await kettu.call('views.refresh', { view: 'overview' })
+      } catch (e) {}
+      let snapshot = null
+      try {
+        snapshot = await wbBuildSnapshot()
+        await wbBroadcast({ type: 'snapshot', data: snapshot })
+      } catch (e) {
+        console.error('snapshot after job: ' + (e && e.message))
+      }
+      await wbNotify(job.kind === 'checkin' ? 'WorkBuddy 签到完成' : job.kind === 'refresh' ? 'WorkBuddy 刷新完成' : 'WorkBuddy 任务完成', job.message)
+      await wbUpdateStatus(snapshot)
+    }
+  })()
+  return { job: wbPublicJob(job) }
+}
+
+/** Marks a job left "running" by a previous script instance as interrupted. */
+async function wbBootJob() {
+  const stored = await wbReadJob()
+  if (stored && stored.state === 'running') {
+    stored.state = 'interrupted'
+    stored.finishedAt = Date.now()
+    stored.message = '插件重载或 Kettu 退出时任务被中断'
+    await wbSaveJob(stored)
+  }
+  return stored
+}
+
+/** Keeps the line under the plugin's name: accounts, job, next scheduled run. */
+async function wbUpdateStatus(snapshot) {
+  try {
+    const snap = snapshot || (await wbBuildSnapshot())
+    const alive = snap.accounts.filter((a) => !a.expired).length
+    if (!snap.accounts.length) await kettu.call('status.set', null)
+    else if (snap.busy && snap.job) await kettu.call('status.set', '正在执行：' + (WB_ACTION_LABELS[snap.job.action] || (snap.job.kind === 'checkin' ? '签到' : '任务')) + ' ' + snap.job.progress.done + '/' + snap.job.progress.total)
+    else await kettu.call('status.set', alive + '/' + snap.accounts.length + ' 个账号可用')
+  } catch (e) {
+    // status is cosmetic
+  }
+}
+
+/** The per-minute scheduler: pending sign-ins, providers, due check-in and task slots. */
+async function wbTick() {
+  const now = Date.now()
+  try {
+    await wbPollPendingLogins(now)
+  } catch (e) {
+    console.error('login poll: ' + (e && e.message))
+  }
+  try {
+    await wbForwardStart()
+  } catch (e) {
+    console.error('forward listener: ' + (e && e.message))
+  }
+  try {
+    await wbEnsureProviders(false)
+  } catch (e) {}
+  if (wbJob && wbJob.state === 'running') return { busy: true }
+  const settings = await wbReadSettings()
+  const accounts = (await wbListAccounts()).filter((a) => !a.expired)
+  if (!accounts.length || (!settings.autoCheckin && !settings.autoTasks)) return { idle: true }
+  const state = await wbLoadState()
+  state.slots = state.slots || {}
+  const day = wbDay(now)
+  const slotDone = (kind, at) => {
+    const entry = state.slots[kind]
+    return !!(entry && entry.day === day && entry.slots && entry.slots[at])
+  }
+  const slotTries = (kind) => {
+    const entry = state.slots[kind]
+    return entry && entry.day === day ? entry.tries || 0 : 0
+  }
+  if (settings.autoCheckin) {
+    const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
+    if (due && !slotDone('checkin', due) && slotTries('checkin') < 3) {
+      const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed'))
+      if (pending.length) {
+        const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
+        return { started: started.job ? 'checkin' : started.error }
+      }
+      await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
+    }
+  }
+  if (settings.autoTasks) {
+    const due = wbDueSlot(wbParseTimes(settings.taskTimes), now)
+    if (due && !slotDone('tasks', due) && slotTries('tasks') < 3) {
+      const started = await wbStartJob({ kind: 'tasks', action: 'all', accountIds: accounts.map((a) => a.id), trigger: 'schedule', slot: { kind: 'tasks', day: day, at: due } })
+      return { started: started.job ? 'tasks' : started.error }
+    }
+  }
+  return { idle: true }
+}

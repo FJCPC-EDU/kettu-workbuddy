@@ -1,0 +1,177 @@
+// kettu-workbuddy — wiring: views, actions, events, agent tools and boot.
+
+'use strict'
+
+// ---- views and actions -------------------------------------------------------
+
+function wbOverviewData(snap) {
+  const rows = []
+  const today = wbDay()
+  for (const a of snap.accounts) {
+    rows.push({
+      id: 'acc:' + a.id,
+      title: a.name,
+      subtitle: a.siteName + (a.credits ? ' · 积分 ' + a.credits.total : '') + (a.streak ? ' · 连登 ' + a.streak.days + ' 天' : ''),
+      badges: [
+        { text: a.expired ? '已过期' : '正常', tone: a.expired ? 'danger' : 'success' },
+        { text: a.siteShort, tone: 'info' },
+      ],
+      end: a.checkin && a.checkin.day === today ? wbCheckinLabel(a.checkin) : '今日未签到',
+    })
+  }
+  if (snap.job) {
+    rows.unshift({
+      id: 'job',
+      title: '最近任务：' + (snap.job.message || snap.job.state),
+      subtitle: snap.job.progress.done + '/' + snap.job.progress.total + (snap.job.state === 'running' ? ' 进行中' : ' 已完成'),
+    })
+  }
+  return {
+    rows: rows,
+    empty: { title: '还没有 WorkBuddy 账号', description: '在左侧栏打开 WorkBuddy 面板添加账号' },
+    refreshSeconds: 30,
+  }
+}
+
+kettu.on('view.data', async ({ view }) => {
+  if (view !== 'overview') return
+  return wbOverviewData(await wbBuildSnapshot())
+})
+
+kettu.on('action.run', ({ action }) => {
+  if (action === 'open') return { open: { view: 'panel' } }
+})
+
+kettu.on('ui.message', async ({ view, message, frame }) => {
+  try {
+    await wbHandleUiMessage(message, frame)
+  } catch (e) {
+    const text = wbScrubText(e && e.message ? e.message : String(e), null)
+    try {
+      await kettu.call('ui.postMessage', { type: 'error', message: text }, frame !== undefined && frame !== null ? { frame: frame } : { view: view || 'panel' })
+    } catch (err) {
+      console.error('ui.postMessage failed: ' + (err && err.message))
+    }
+  }
+})
+
+kettu.on('background.wake', async () => {
+  try {
+    await wbTick()
+  } catch (e) {
+    console.error('wake: ' + (e && e.message))
+  }
+})
+
+kettu.on('network.request', async (event) => {
+  try {
+    return await wbForwardRequest(event)
+  } catch (e) {
+    return wbErrorResponse(500, '转发器内部错误：' + wbScrubText(e && e.message ? e.message : String(e), null))
+  }
+})
+
+kettu.on('settings.changed', async (event) => {
+  try {
+    // relay_origin is the one plugin-page setting (it allows the loopback provider URL).
+    const key = event && event.key
+    await wbEnsureProviders(key === 'relay_origin' || !key)
+    await wbUpdateStatus()
+  } catch (e) {
+    console.error('settings.changed: ' + (e && e.message))
+  }
+})
+
+// ---- tools for agents --------------------------------------------------------
+
+function wbToolAccountsText(accounts) {
+  if (!accounts.length) return '还没有登录任何 WorkBuddy 账号。请在 Kettu 左侧栏的 WorkBuddy 面板添加账号。'
+  return accounts
+    .map((a) => {
+      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? '已过期，需要重新登录' : '登录正常']
+      if (a.credits) parts.push('积分 ' + a.credits.total)
+      if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
+      if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))
+      parts.push('id: ' + a.id)
+      return '- ' + parts.join('；')
+    })
+    .join('\n')
+}
+
+exports.accounts = async () => {
+  const accounts = (await wbListAccounts()).map(wbPublicAccount)
+  return wbToolAccountsText(accounts)
+}
+
+exports.checkin = async (args) => {
+  const accounts = await wbResolveAccounts({ account: args && args.account })
+  const usable = accounts.filter((a) => !a.expired)
+  if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在筛选条件下不存在）。'
+  const lines = []
+  for (const account of usable) {
+    try {
+      const rec = await wbCheckin(account)
+      lines.push('- ' + (account.name || account.id) + '：' + wbCheckinLabel(rec))
+    } catch (e) {
+      await wbNoteAccountError(account, e)
+      lines.push('- ' + (account.name || account.id) + '：签到失败：' + wbScrubText(e.said || e.message, account))
+    }
+  }
+  await wbUpdateStatus()
+  return lines.join('\n')
+}
+
+exports.run_tasks = async (args) => {
+  const action = String((args && args.action) || 'all')
+  if (!WB_ACTION_LABELS[action]) return '未知 action：' + action + '。可用：' + Object.keys(WB_ACTION_LABELS).join('、')
+  const task = String((args && args.task) || '').trim()
+  if (action === 'task' && !task) return 'action 为 task 时需要 task 参数（任务码，例如 chat_5）。'
+  const accounts = (await wbResolveAccounts({ account: args && args.account })).filter((a) => !a.expired)
+  if (!accounts.length) return '没有可用的 WorkBuddy 账号。'
+  const started = await wbStartJob({ kind: 'tasks', action: action, task: task, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
+  if (started.error) return started.error
+  return '已开始' + WB_ACTION_LABELS[action] + '（' + accounts.length + ' 个账号）。任务在后台运行，完成后会显示在 WorkBuddy 面板和系统通知里。'
+}
+
+exports.status = async () => {
+  const snap = await wbBuildSnapshot()
+  const lines = []
+  lines.push('WorkBuddy 账号：' + snap.accounts.length + ' 个，可用 ' + snap.accounts.filter((a) => !a.expired).length + ' 个')
+  if (snap.job) lines.push('最近任务：' + (snap.job.message || snap.job.state) + '（' + snap.job.progress.done + '/' + snap.job.progress.total + '，' + snap.job.state + '）')
+  else lines.push('最近任务：无')
+  lines.push(
+    '定时：' +
+      (snap.settings.autoCheckin
+        ? '每日签到 ' + (snap.settings.checkinTimes.join('、') || '未设置') + (snap.schedule.nextCheckin ? '（下次 ' + wbDay(snap.schedule.nextCheckin.at) + ' ' + snap.schedule.nextCheckin.clock + '）' : '')
+        : '签到关闭') +
+      '；' +
+      (snap.settings.autoTasks ? '任务 ' + (snap.settings.taskTimesList.join('、') || '未设置') : '任务关闭'),
+  )
+  for (const id of WB_SITE_IDS) {
+    const p = snap.providers[id]
+    const stateText = !p.enabled
+      ? '未启用'
+      : !p.registered
+        ? '未注入' + (p.needsRelayOrigin ? '（请在插件页保存一次本机模型转发地址 ' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
+        : p.placeholder === 'login'
+          ? '已注入占位（等待登录账号）'
+          : p.placeholder === 'no-model'
+            ? '已注入占位（未勾选模型）'
+            : '已接入转发（' + p.models + ' 个模型，' + (p.source === 'catalog' ? '来自模型目录' : '内置列表') + '）'
+    lines.push('模型供应商 ' + p.name + '：' + stateText)
+  }
+  if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')
+  return lines.join('\n')
+}
+
+// ---- boot --------------------------------------------------------------------
+
+wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message)))
+// The listener must be open before anything else: providers.register validates baseUrl
+// against the server the user typed in `relay_origin`, so start it first and then inject.
+wbForwardStart()
+  .then(() => wbEnsureProviders(true))
+  .catch((e) => {
+    console.error('boot forwarder: ' + (e && e.message))
+    return wbEnsureProviders(false)
+  })

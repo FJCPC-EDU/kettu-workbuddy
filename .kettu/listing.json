@@ -1,0 +1,41 @@
+{
+  "language": "zh-CN",
+  "name": "WorkBuddy",
+  "description": "WorkBuddy 多账号、签到、任务与模型供应商",
+  "category": "automation",
+  "tags": ["workbuddy", "workbuddy-ai", "model-provider", "checkin", "tasks", "kettu"],
+  "icon": "assets/icon.png",
+  "screenshots": [
+    ".kettu/screenshots/accounts.png",
+    ".kettu/screenshots/models.png",
+    ".kettu/screenshots/tasks.png",
+    ".kettu/screenshots/settings.png",
+    ".kettu/screenshots/dark.png",
+    ".kettu/screenshots/mobile.png"
+  ],
+  "examples": {
+    "zh-CN": [
+      "在 WorkBuddy 面板登录我的账号",
+      "用 WorkBuddy 模型帮我总结这段文字",
+      "帮我签到并执行今天的成长任务",
+      "查看 WorkBuddy 账号的积分和连登天数"
+    ],
+    "en": [
+      "Sign in to my WorkBuddy account from the panel",
+      "Use a WorkBuddy model to summarize this text",
+      "Check in and run today's growth tasks"
+    ]
+  },
+  "locales": {
+    "en": {
+      "name": "WorkBuddy",
+      "description": "WorkBuddy accounts, check-in, tasks and model relay"
+    },
+    "zh-CN": {
+      "name": "WorkBuddy",
+      "description": "WorkBuddy 多账号、签到、任务与模型供应商"
+    }
+  },
+  "homepage": "https://github.com/FJCPC-EDU/kettu-workbuddy",
+  "license": "MIT"
+}
