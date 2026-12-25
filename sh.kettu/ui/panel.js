@@ -637,10 +637,14 @@ function renderJobBanner() {
     return
   }
   banner.hidden = false
+  const total = job.progress.total > 0 ? job.progress.total : 1
+  const fill = el('span', { class: 'job-bar-fill' })
+  fill.style.width = Math.min(100, Math.round((job.progress.done / total) * 100)) + '%'
   banner.replaceChildren(
     el('span', { class: 'spinner', 'aria-hidden': 'true' }),
     el('span', { class: 'job-text', text: jobHeadline(job) }),
     el('span', { class: 'job-progress', text: job.progress.done + '/' + job.progress.total }),
+    el('span', { class: 'job-bar', 'aria-hidden': 'true' }, fill),
   )
 }
 
@@ -1043,21 +1047,30 @@ function renderTasks(panel) {
 
   // schedule summary
   const s = snap.settings
-  const rows = []
-  rows.push(
-    el('span', { class: 'badge ' + (s.autoCheckin ? 'success' : ''), text: t('scheduleCheckin') + ' · ' + (s.autoCheckin ? t('scheduleOn') : t('scheduleOff')) }),
-    el('span', { class: 'hint', text: s.checkinTimes.length ? s.checkinTimes.join('、') : '—' }),
-  )
-  if (snap.schedule && snap.schedule.nextCheckin) {
-    rows.push(el('span', { class: 'hint', text: t('scheduleNext', { day: snap.schedule.nextCheckin.at - snap.now < 20 * 3600 * 1000 ? t('scheduleToday') : t('scheduleTomorrow'), clock: snap.schedule.nextCheckin.clock }) }))
-  }
+  const schedRow = (label, on, times, next) =>
+    el(
+      'div',
+      { class: 'sched' },
+      el('span', { class: 'badge ' + (on ? 'success' : ''), text: label + ' · ' + (on ? t('scheduleOn') : t('scheduleOff')) }),
+      el('span', { class: 'sched-times', text: times.length ? times.join('、') : '—' }),
+      next ? el('span', { class: 'sched-next', text: next }) : null,
+    )
   kids.push(el('h2', { class: 'section-title', text: t('scheduleTitle') }))
-  kids.push(el('div', { class: 'card' }, el('div', { class: 'btn-row' }, rows)))
-  const rows2 = [
-    el('span', { class: 'badge ' + (s.autoTasks ? 'success' : ''), text: t('scheduleTasks') + ' · ' + (s.autoTasks ? t('scheduleOn') : t('scheduleOff')) }),
-    el('span', { class: 'hint', text: s.taskTimesList.length ? s.taskTimesList.join('、') : '—' }),
-  ]
-  kids.push(el('div', { class: 'card' }, el('div', { class: 'btn-row' }, rows2)))
+  kids.push(
+    el(
+      'div',
+      { class: 'card' },
+      schedRow(
+        t('scheduleCheckin'),
+        s.autoCheckin,
+        s.checkinTimes,
+        snap.schedule && snap.schedule.nextCheckin
+          ? t('scheduleNext', { day: snap.schedule.nextCheckin.at - snap.now < 20 * 3600 * 1000 ? t('scheduleToday') : t('scheduleTomorrow'), clock: snap.schedule.nextCheckin.clock })
+          : '',
+      ),
+      schedRow(t('scheduleTasks'), s.autoTasks, s.taskTimesList, ''),
+    ),
+  )
 
   kids.push(el('h2', { class: 'section-title', text: t('options') }))
   kids.push(
@@ -1435,7 +1448,7 @@ function renderRouting() {
   card.append(el('p', { class: 'hint', text: zh ? '当前账号数据不足 / 同模型无差异时按顺序处理。余额与最近到期时间来自积分刷新；免费套餐、真实价格、容量无法推测。以下属性均为用户配置，仅影响路由。' : 'Insufficient account data / no difference for the same model: use order. Credit and nearest expiry come from balance refresh. Free quotas, real prices and capacity are never inferred. Properties below are user supplied and only affect routing.' }))
   for (const site of ['workbuddy', 'workbuddy-ai']) {
     const accounts = snap.accounts.filter((a) => a.site === site)
-    card.append(el('h3', { class: 'pref-title', text: site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International') }))
+    card.append(el('h3', { class: 'route-site', text: site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International') }))
     if (draft.mode === 'manual') {
       const select = el('select', { class: 'input', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
       select.append(el('option', { value: '', text: zh ? '请选择账号' : 'Select account' }))
@@ -1637,16 +1650,22 @@ function renderSettings(panel, section = 'general') {
   if (section === 'general') kids.push(el('h2', { class: 'section-title', text: t('settingsTitle') }))
   if (section === 'tasks') kids.push(el('p', { class: 'hint', text: t('settingsHint') }))
 
-  const toggle = (key) => {
-    const box = el('input', { type: 'checkbox', checked: !!draft[key] })
-    box.addEventListener('change', () => {
-      draft[key] = box.checked
-      state.prefsDirtyKeys.add(key)
-      state.prefsDirty = true
-      render()
+  const toggle = (key, titleKey) =>
+    el('button', {
+      class: 'switch',
+      type: 'button',
+      role: 'switch',
+      'aria-checked': String(!!draft[key]),
+      'aria-label': t(titleKey),
+      on: {
+        click: () => {
+          draft[key] = !draft[key]
+          state.prefsDirtyKeys.add(key)
+          state.prefsDirty = true
+          render()
+        },
+      },
     })
-    return box
-  }
   const switchRow = (key, titleKey, descKey) =>
     el(
       'div',
@@ -1657,7 +1676,7 @@ function renderSettings(panel, section = 'general') {
         el('div', { class: 'pref-title', text: t(titleKey) }),
         el('div', { class: 'pref-desc', text: t(descKey) }),
       ),
-      toggle(key),
+      toggle(key, titleKey),
     )
 
   if (section === 'tasks') {
@@ -1920,7 +1939,25 @@ function liveRouteSection(row) {
     const r = row.routing, zh = lang() === 'zh'
     card.append(el('p', { class: 'hint', text: (zh ? '模式：' : 'Mode: ') + ((ROUTE_LABELS[r.mode] || [r.mode, r.mode])[zh ? 0 : 1]) + ' · ' + (zh ? '候选 ' : 'Candidates ') + r.candidates + ' · ' + routeReason(r.reason) }))
     if (r.note) card.append(el('p', { class: 'hint', text: routeReason(r.note) }))
-    for (const [group, title] of [['skips', zh ? '跳过' : 'Skipped'], ['attempts', zh ? '尝试' : 'Attempt']]) for (const a of r[group] || []) card.append(el('p', { class: 'live-ctx-note', text: title + ' · ' + a.account + ' · ' + routeReason(a.reason) + (a.status ? ' · HTTP ' + a.status : '') + (a.durationMs !== undefined ? ' · ' + liveMs(a.durationMs) : '') + (a.until ? ' · ' + (zh ? '恢复 ' : 'Reset ') + fmtTime(a.until) : ['balance-exhausted', 'model-quota', 'restricted'].includes(a.reason) ? (zh ? ' · 恢复时间未知' : ' · Reset unknown') : '') }))
+    // Routing trace: who was skipped, who was tried, in the order the router walked them.
+    const trace = el('div', { class: 'live-trace' })
+    for (const [group, title, cls] of [['skips', zh ? '跳过' : 'Skipped', 'skip'], ['attempts', zh ? '尝试' : 'Tried', 'attempt']]) {
+      for (const a of r[group] || []) {
+        const tail = []
+        if (a.until) tail.push((zh ? '恢复 ' : 'Reset ') + fmtTime(a.until))
+        else if (['balance-exhausted', 'model-quota', 'restricted'].includes(a.reason)) tail.push(zh ? '恢复时间未知' : 'Reset unknown')
+        trace.append(
+          el(
+            'div',
+            { class: 'live-trace-row ' + cls },
+            el('span', { class: 'live-trace-kind', text: title }),
+            el('span', { class: 'live-trace-text', text: a.account + ' · ' + routeReason(a.reason) + (a.status ? ' · HTTP ' + a.status : '') + (tail.length ? ' · ' + tail.join(' · ') : '') }),
+            el('span', { class: 'live-trace-ms', text: a.durationMs !== undefined ? liveMs(a.durationMs) : '' }),
+          ),
+        )
+      }
+    }
+    if (trace.childElementCount) card.append(trace)
   }
   return card
 }
@@ -2012,18 +2049,18 @@ function liveContextSection(row) {
   const head = el('div', { class: 'live-card-head' }, el('h3', { class: 'live-card-title', text: t('liveContextTitle') }))
   const cache = row && row.usage ? liveNum(row.usage.cached_tokens) : null
   const promptTokens = row && row.usage ? liveNum(row.usage.prompt_tokens) : null
-  card.append(el('p', { class: 'live-ctx-note', text: (lang() === 'zh' ? '输入缓存命中：' : 'Input cache hit: ') + (cache !== null ? cache + (promptTokens > 0 ? ' / ' + promptTokens + ' · ' + livePct(cache, promptTokens) + '%' : '') : row && row.cacheObserved ? (lang() === 'zh' ? '未返回' : 'Not returned') : (lang() === 'zh' ? '旧记录未保留 / 未知' : 'Legacy record / unknown')) }))
+  const cacheNote = el('p', { class: 'live-ctx-note', text: (lang() === 'zh' ? '输入缓存命中：' : 'Input cache hit: ') + (cache !== null ? cache + (promptTokens > 0 ? ' / ' + promptTokens + ' · ' + livePct(cache, promptTokens) + '%' : '') : row && row.cacheObserved ? (lang() === 'zh' ? '未返回' : 'Not returned') : (lang() === 'zh' ? '旧记录未保留 / 未知' : 'Legacy record / unknown')) })
   const ctx = row && row.context && typeof row.context === 'object' ? row.context : null
   const parts = ctx ? [['system', 'liveCtxSystem', 'var(--focus)'], ['tools', 'liveCtxTools', '#8b5cf6'], ['toolResults', 'liveCtxToolResults', 'var(--attention-dot)'], ['conversation', 'liveCtxConversation', 'var(--success)']] : []
   const total = ctx ? ['system', 'tools', 'toolResults', 'conversation'].reduce((sum, k) => sum + (liveNum(ctx[k]) || 0), 0) || liveNum(ctx.total) || 0 : 0
   if (!ctx || !total) {
     head.append(el('span', { class: 'live-badge', text: t('liveCtxEstimated') }))
-    card.append(head, el('p', { class: 'live-empty', text: t('liveCtxEmpty') }))
+    card.append(head, cacheNote, el('p', { class: 'live-empty', text: t('liveCtxEmpty') }))
     return card
   }
   const prompt = row.usage && liveNum(row.usage.prompt_tokens) !== null ? row.usage.prompt_tokens : null
   head.append(el('span', { class: 'live-badge accent', text: t('liveCtxEstimated') }))
-  card.append(head)
+  card.append(head, cacheNote)
   const totalLine = el('div', { class: 'live-ctx-total' },
     el('strong', { text: '≈ ' + liveTokenText(total) + ' token' }),
     el('span', { class: 'live-muted', text: t('liveCtxMeta', { messages: liveNum(ctx.messageCount) || 0, tools: liveNum(ctx.toolCount) || 0 }) }),
@@ -2068,10 +2105,12 @@ function renderLive(panel) {
   kids.push(liveTimingSection(selected))
   kids.push(liveContextSection(selected))
   const controls = el('div', { class: 'btn-row live-controls' })
+  const filters = el('div', { class: 'seg', role: 'group', 'aria-label': t('liveStatus') })
   for (const [id, key] of [['all', 'liveAll'], ['done', 'liveDone'], ['failed', 'liveFailed'], ['running', 'liveRunning']]) {
-    controls.append(el('button', { class: 'btn small ' + (state.liveFilter === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': state.liveFilter === id ? 'true' : 'false', text: t(key), on: { click: () => { state.liveFilter = id; renderLive(panel) } } }))
+    filters.append(el('button', { class: 'btn small ' + (state.liveFilter === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': state.liveFilter === id ? 'true' : 'false', text: t(key), on: { click: () => { state.liveFilter = id; renderLive(panel) } } }))
   }
-  controls.append(el('button', { class: 'btn small primary', type: 'button', text: lang() === 'zh' ? (state.liveFollowing ? '实时 · 跟随最新' : '恢复实时跟随') : (state.liveFollowing ? 'Live · Following' : 'Follow latest'), 'aria-pressed': String(state.liveFollowing), on: { click: () => { state.liveFollowing = true; state.liveSelected = ''; renderLive(panel) } } }))
+  controls.append(filters)
+  controls.append(el('button', { class: 'btn small' + (state.liveFollowing ? ' primary' : ''), type: 'button', text: lang() === 'zh' ? (state.liveFollowing ? '实时 · 跟随最新' : '恢复实时跟随') : (state.liveFollowing ? 'Live · Following' : 'Follow latest'), 'aria-pressed': String(state.liveFollowing), on: { click: () => { state.liveFollowing = true; state.liveSelected = ''; renderLive(panel) } } }))
   controls.append(el('button', { class: 'btn small ghost', type: 'button', text: t('liveClear'), disabled: !rows.length, on: { click: () => { state.liveExpanded.clear(); state.liveSelected = ''; state.liveFollowing = true; post({ type: 'live.clear' }) } } }))
   kids.push(controls)
   const shown = rows.filter((r) => state.liveFilter === 'all' || r.state === state.liveFilter)
