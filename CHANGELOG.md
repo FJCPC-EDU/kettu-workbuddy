@@ -4,6 +4,12 @@
 
 （下个版本）
 
+## 0.4.10 — 2026-12-25（未发布）
+
+- Marketplace 元数据：`homepage` 改为组织地址 `https://github.com/FJCPC-EDU`（`repository` 保持 `https://github.com/FJCPC-EDU/kettu-workbuddy` 以派生来源与「反馈问题」入口），同步 `.kettu/listing.json`。
+- 重写 `locales.zh-CN.about` 与 `locales.en.about` 为 Markdown 排版（`##` / `###` 小节、加粗引导、列表、表格、行内 code），中英文内容对应，均低于 4000 字符上限。
+- 仅元数据与关于页文本变更，不改功能逻辑；版本号 0.4.9 → 0.4.10。
+
 ## 0.4.9 — 2026-12-25（未发布）
 
 - 消除转发日志中大量刷屏的宿主报错 `Host call "network.finish" failed: The handle is unknown, or what it stood for has ended`。根因：`network.listen` 以 `more:true` 响应时宿主用 `request.id` 作为 `network.finish` 句柄，调用方在读完终止事件后关闭连接即触发 `response.on("close")` → `streams.forget(id)`，此后再调用 `network.finish` 必然报「句柄未知」，而宿主对任何失败调用都会无条件记 error 日志。
