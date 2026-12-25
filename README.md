@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.11-1f6feb" alt="版本 0.4.11">
+  <img src="https://img.shields.io/badge/version-0.4.12-1f6feb" alt="版本 0.4.12">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,13 +13,13 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.11 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.12 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
 - **成长任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后两者默认关闭）。
 - **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入真实的模型目录并每 60 分钟重新读取一次（没有内置模型列表），可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
-- **自己的面板**：左侧栏有 **WorkBuddy** 完整页面（`sidebar.page` 槽位，使用 WorkBuddy 鲸鱼 logo，含「账号 / 任务 / 模型 / 设置 / 记录 / 实时」六个页签）；会话右侧边栏的「Plugins → WorkBuddy 实时用量」是**独立设计**的窄栏面板（`live-usage` 视图 `pane: true`），只展示今日已用积分、调用次数、Tokens 汇总、可用账号、按模型 / 账号的用量分布与自动跟随的最近请求流，不是完整面板的裁窄版本。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」「WorkBuddy 实时用量概览」。
+- **自己的面板**：左侧栏有 **WorkBuddy** 完整页面（`sidebar.page` 槽位，使用 WorkBuddy 鲸鱼 logo，含「账号 / 任务 / 模型 / 设置 / 记录 / 实时」六个页签）；会话右侧边栏的「Plugins → WorkBuddy 实时用量」是**独立设计**的窄栏面板（`live-usage` 视图 `pane: true`），只展示今日已用积分（含按小时柱状图）、调用 / Tokens / 账号 KPI 卡、按模型 / 账号的用量分布（环形图 + 占比条）与带状态筛选、自动跟随的最近请求流，不是完整面板的裁窄版本。两处页面共用统一的现代仪表盘设计系统（暖黑分层画布、细边框、10–14px 圆角、蓝色主强调色、等宽数字），浅色 / 深色主题随宿主切换。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」「WorkBuddy 实时用量概览」。
 
 登录与签到流程参考 [magpie-community/plugins · packages/workbuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)。
 
@@ -72,13 +72,13 @@ flowchart LR
 | 实时（Live） | 账号 |
 | :---: | :---: |
 | ![实时页：最近 200 条转发记录、统计与查找](.kettu/screenshots/live.png) | ![账号页：多账号、积分、签到与转发身份](.kettu/screenshots/accounts.png) |
-| **实时页** —— 路由决策视图（请求路由、KPI、耗时拆解、上下文组成）与紧凑请求列表，不存对话正文。 | **账号页** —— 国内版 / 国际版多账号、积分余额、今日已用积分、每日签到、过期状态与每账号转发身份。 |
+| **实时页** —— 路由决策视图（请求路由、KPI、24 小时请求柱状图、模型分布环形图、耗时拆解、上下文组成）与紧凑请求列表，不存对话正文。 | **账号页** —— 国内版 / 国际版多账号、积分余额、今日已用积分（含小时柱状图）、每日签到、过期状态与每账号转发身份。 |
 | **模型** | **任务** |
 | ![模型页：按开发商分组的点选胶囊与筛选](.kettu/screenshots/models.png) | ![任务页：执行全部、成长任务、猫猫旅行与连登福利](.kettu/screenshots/tasks.png) |
 | **模型页** —— 按开发商分组、搜索与筛选（全部 / 仅所选 / 每系最新 / 仅免费），点选胶囊决定 Kettu 能看到哪些模型。 | **任务页** —— 执行全部 / 成长任务 / 补领 / 猫猫旅行 / 连登福利 / 夜猫子 / 单任务，带进度条与结果记录。 |
 | **设置** | **深色主题** |
 | ![设置页：系统通知开关](.kettu/screenshots/settings.png) | ![深色主题下的 WorkBuddy 面板](.kettu/screenshots/dark.png) |
-| **设置页** —— 系统通知；自动签到与任务选项在任务页，供应商注入与路由在模型页。 | **深色主题** —— 所有页签沿用 Kettu 主题令牌，与宿主浅色 / 深色外观一致。 |
+| **设置页** —— 系统通知；自动签到与任务选项在任务页，供应商注入与路由在模型页。 | **深色主题** —— 所有页签沿用同一套深色分层调色板（近黑画布 / 分层卡片 / 蓝色强调色），随宿主浅色 / 深色外观切换。 |
 
 <p align="center">
   <img src=".kettu/screenshots/mobile.png" width="240" alt="手机宽度下的 WorkBuddy 面板">
@@ -87,17 +87,20 @@ flowchart LR
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
 
-### 会话右侧边栏：实时用量面板（0.4.11）
+### 会话右侧边栏：实时用量面板（0.4.11，0.4.12 视觉重绘）
 
-右侧边栏的「Plugins → WorkBuddy 实时用量」是独立于完整面板的紧凑视图（`sh.kettu/ui/live-usage.html` / `live-usage.css` / `live-usage.js`，约 300–420px 宽时最舒适），沿用同一套工业风设计令牌（1px 细线、4/6px 圆角、等宽数字、WorkBuddy 橙作为填充与状态灯），但布局完全不同：
+右侧边栏的「Plugins → WorkBuddy 实时用量」是独立于完整面板的紧凑视图（`sh.kettu/ui/live-usage.html` / `live-usage.css` / `live-usage.js`，约 300–420px 宽时最舒适）。0.4.12 起与完整面板共用同一套现代仪表盘设计系统：近黑中性灰分层（画布 / 卡片 / 下沉面板，浅色为干净白灰分层）、1px 低对比细边框、10–14px 圆角、系统无衬线 + 等宽数字、蓝色主强调色（`#4c8dff` / `#3b82f6`），数据分类色板（蓝 / 紫 / 青绿 / 橙 / 粉 / 黄）只用于图表与分类标签，成功 / 警告 / 错误保留语义色，品牌橙底鲸鱼标识不变。页面通过 `kettu.theme.mode`（回退 `data-theme`、宿主 `--bg-app` 亮度）自动切换 `data-wb-theme`，深浅主题均随手刷新：
 
-- **顶部**：WorkBuddy 鲸鱼标识 + 标题 + 连接 / 账号可用状态灯 + 手动刷新按钮。
-- **主卡**：今日已用积分（来自 `credit-daily`，与账号页「今日已用积分（合计）」同一数据源）、成功请求次数、含估算标注，以及当前进行中的请求数（实时脉冲）。
-- **三格读数**：今日调用次数、Tokens 合计（输入 / 输出 / 缓存 / 总计）、可用账号（含受限或过期数）。
-- **用量分布**：可在「模型 / 账号」间切换的迷你排行条，按今日积分（无积分时按 Tokens）排序，显示调用次数与积分 / tokens。
-- **最近请求流**：自动跟随最新请求，状态点（进行中 / 成功 / 失败 / 限流 / 过期）、模型、HTTP 状态、账号、版本、耗时、积分、tokens、时间；出错时显示两行以内的错误摘要。空状态有清晰提示。
-- **实时更新**：页面每 2.5 秒按需调用只读 RPC `usage.poll`，同时响应后台广播的 `live` / `snapshot` 消息，无需手动刷新；数据全部来自 `src/70-panel.js` 的 `wbSidebarUsage()`（复用 `forward-live`、`credit-daily`、账号与 `forward` 状态）。
+- **顶部**：WorkBuddy 鲸鱼标识 + 标题 + 实时状态圆点（连接 / 账号可用状态）+ 更新时间 + 手动刷新按钮。
+- **今日积分主卡**：大号积分数字、成功请求次数、含估算标注、当前进行中请求胶囊；下方为按北京时间的**24 小时积分柱状图**（无积分时依次改为 Tokens / 调用次数，当前小时高亮，悬停显示次数与数值）。
+- **KPI 卡片**：今日调用（成功 / 失败分段进度条）、Token 汇总（输入 / 输出占比条 + 缓存胶囊）、账号（可用 `n/N`，可路由 / 受限过期分段条 + 本机转发端口状态）。
+- **用量分布**：可在「模型 / 账号」间切换；模型视图为环形图（按今日积分，无积分时依次取 Tokens / 调用次数）+ 前 3 图例 + 全部模型占比条列表（模型、积分 / tokens / 调用、占比）；账号视图为成功 / 失败 / 其他分段条列表。
+- **最近请求卡**：状态筛选胶囊（全部 / 成功 / 失败 / 进行中 / 限流，带数量）、状态圆点与胶囊标签、模型、HTTP 状态、账号、版本、耗时、积分、tokens、时间与两行以内错误摘要；行悬停高亮，显示最近 24 条并注明总数。空态与筛选无结果都有清晰提示。
+- **实时更新且不闪烁**：页面每 2.5 秒按需调用只读 RPC `usage.poll`，同时响应后台广播的 `live` / `snapshot` 消息；按区块签名（头部 / 主卡 / KPI / 分布 / 请求流 / 页脚）增量更新，数据未变时只更新时间与状态，不会重建或闪烁未变化的卡片，交互状态（模型 / 账号切换、状态筛选）在轮询间保持。
+- **真实数据**：所有数值来自 `src/70-panel.js` 的 `wbSidebarUsage()`（复用 `forward-live`、`credit-daily`、账号与 `forward` 状态）；`usage.poll` 新增 `hourly`（今天 24 个北京时间小时的 `calls / ok / credits / tokens`，由真实 live 记录派生）与 `hourlyRows`，不造假数据、不新增存储键或后台定时器。
 - 客户端不支持自定义页面时回退到原生列表「WorkBuddy 实时用量概览」（`live-usage-overview`）。
+
+完整面板（`panel.html` / `panel.css` / `panel.js`）同步重绘为同一设计系统：胶囊页签、卡片化 KPI、分段 / 圆角按钮与输入框、胶囊开关、胶囊模型选择器；账号页 KPI 卡带可用 / 可路由 / 签到进度条与今日积分小时柱状图，实时页新增 KPI 进度条、最近 24 小时请求柱状图（成功 / 失败 / 进行中堆叠）与模型分布环形图；所有原有功能、交互与数据来源保持不变。
 
 ---
 
@@ -113,7 +116,7 @@ flowchart LR
 | 位置 | 说明 |
 | --- | --- |
 | 左侧栏 → **WorkBuddy** | 完整面板（`sidebar.page` 槽位，`panel` 视图，WorkBuddy logo 图标，六个页签）。 |
-| 会话右侧边栏 → **Plugins → WorkBuddy 实时用量** | 独立的窄栏实时用量面板（`live-usage` 视图 `pane: true`，`live-usage.html`）：今日已用积分、调用次数、Tokens 汇总、可用 / 受限账号数、按模型或账号的用量分布与最近请求流；与完整面板共用同一后台数据与实时广播，但布局和交互独立。 |
+| 会话右侧边栏 → **Plugins → WorkBuddy 实时用量** | 独立的窄栏实时用量面板（`live-usage` 视图 `pane: true`，`live-usage.html`）：今日已用积分主卡与小时柱状图、调用 / Tokens / 账号 KPI 卡、按模型或账号的用量分布（环形图 + 占比条）与可筛选的最近请求流；与完整面板共用同一后台数据与实时广播，布局和交互独立。 |
 | 插件自己的页面（Marketplace → 已安装 → WorkBuddy） | 同一面板（`page` 视图）+ 唯一一个插件页设置「本机模型转发地址」。 |
 
 在搜索（Search）里输入 `WorkBuddy` 也有「打开 WorkBuddy 面板」动作。

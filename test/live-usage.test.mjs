@@ -87,7 +87,7 @@ test('usage.poll returns a scrubbed live summary: credits, tokens, breakdowns an
   })
   await plugin.settle()
   const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
-  assert.equal(msg.version, '0.4.11')
+  assert.equal(msg.version, '0.4.12')
   assert.equal(msg.day, day)
   // Accounts: one expired, one available but routing off.
   assert.equal(msg.accounts.length, 3)
@@ -125,6 +125,38 @@ test('usage.poll returns a scrubbed live summary: credits, tokens, breakdowns an
   assert.ok(!msg.rows.some((r) => 'access' in r || 'refresh' in r))
 })
 
+test('usage.poll derives hourly buckets for today (Beijing hours) from real live rows', async () => {
+  const day = bjDay()
+  const dayStart = Date.parse(day + 'T00:00:00+08:00')
+  const liveRows = [
+    { id: 'h9-ok', startedAt: dayStart + 9 * 3600000 + 5 * 60000, endedAt: dayStart + 9 * 3600000 + 70000, durationMs: 2000, state: 'done', model: 'glm-5.3', accountName: '主号', status: 200, usage: { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200 }, credits: 0.4 },
+    { id: 'h9-fail', startedAt: dayStart + 9 * 3600000 + 20 * 60000, endedAt: dayStart + 9 * 3600000 + 20000, durationMs: 500, state: 'failed', model: 'glm-5.3', accountName: '主号', status: 429, error: 'Too many requests', usage: { prompt_tokens: 50, completion_tokens: 0 } },
+    { id: 'h12-run', startedAt: dayStart + 12 * 3600000 + 1000, state: 'running', model: 'deepseek-v4.1-flash', accountName: '主号', status: 200, usage: {} },
+    // Yesterday 23:30 Beijing time: must not land in today's buckets.
+    { id: 'prev-day', startedAt: dayStart - 30 * 60000, endedAt: dayStart - 20000, durationMs: 1000, state: 'done', model: 'glm-5.3', accountName: '主号', status: 200, usage: { total_tokens: 500 }, credits: 0.2 },
+  ]
+  const plugin = loadPlugin({
+    storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': liveRows, 'credit-daily': { day, total: 0.8, estimated: 0, count: 2, byAccount: { '主号': 0.8 } } },
+  })
+  await plugin.settle()
+  const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
+  assert.equal(msg.hourly.length, 24)
+  assert.deepEqual(msg.hourly.map((b) => b.hour), Array.from({ length: 24 }, (_, i) => i))
+  assert.equal(msg.hourlyRows, 3)
+  assert.equal(msg.hourly[9].calls, 2)
+  assert.equal(msg.hourly[9].ok, 1)
+  assert.equal(msg.hourly[9].credits, 0.4)
+  assert.equal(msg.hourly[9].tokens, 1200)
+  // Failed and running rows count as calls only; no credits or tokens are added.
+  assert.equal(msg.hourly[12].calls, 1)
+  assert.equal(msg.hourly[12].ok, 0)
+  assert.equal(msg.hourly[12].credits, 0)
+  assert.equal(msg.hourly[12].tokens, 0)
+  // Yesterday's row is excluded from every bucket.
+  assert.equal(msg.hourly[23].calls, 0)
+  assert.equal(msg.hourly.reduce((sum, b) => sum + b.calls, 0), 3)
+})
+
 test('usage.poll is empty-safe and the live-usage-overview fallback reads the same summary', async () => {
   const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount()]) })
   await plugin.settle()
@@ -137,6 +169,9 @@ test('usage.poll is empty-safe and the live-usage-overview fallback reads the sa
   assert.deepEqual(msg.byModel, [])
   assert.deepEqual(msg.byAccount, [])
   assert.deepEqual(msg.rows, [])
+  assert.equal(msg.hourly.length, 24)
+  assert.equal(msg.hourlyRows, 0)
+  assert.ok(msg.hourly.every((b) => b.calls === 0 && b.ok === 0 && b.credits === 0 && b.tokens === 0))
   assert.equal(msg.accounts.length, 1)
   const view = await plugin.emit('view.data', { view: 'live-usage-overview', params: {} })
   assert.ok(Array.isArray(view[0].rows))

@@ -4,7 +4,7 @@
 
 'use strict'
 
-const WB_VERSION = '0.4.11'
+const WB_VERSION = '0.4.12'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
