@@ -417,6 +417,84 @@ const ICONS = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 }
 
+// ---- visibility / burst gate -------------------------------------------------
+// Shared by every panel refresh trigger (live polling, login polling, message-driven
+// renders): hidden pages never post or touch the DOM, bursts coalesce into one
+// update, in-flight replies clear the gate instead of locking it, and becoming
+// visible flushes the latest pending update with at most one refresh request.
+
+function createPanelGate(env) {
+  const BURST_MS = 80
+  const MIN_POLL_GAP_MS = 400
+  const LIVE_TIMEOUT_MS = 5000
+  let burstTimer = null
+  let pendingApply = null
+  let liveInFlight = false
+  let liveTimer = null
+  let pendingRefresh = false
+  let lastPollAt = 0
+  function isHidden() { return env.isHidden() === true }
+  function cancelBurst() {
+    if (burstTimer !== null) { env.cancel(burstTimer); burstTimer = null }
+  }
+  function clearLive() {
+    liveInFlight = false
+    if (liveTimer !== null) { env.cancel(liveTimer); liveTimer = null }
+  }
+  const gate = {
+    isHidden: isHidden,
+    // Coalesce pushes while visible; while hidden keep only the latest apply and no timer.
+    push: function (apply, ms) {
+      pendingApply = apply
+      if (isHidden()) { cancelBurst(); return false }
+      if (burstTimer !== null) return true
+      burstTimer = env.schedule(function () {
+        burstTimer = null
+        const fn = pendingApply
+        pendingApply = null
+        if (fn && !isHidden()) fn()
+      }, ms === undefined ? BURST_MS : ms)
+      return true
+    },
+    requestLivePoll: function () {
+      if (isHidden()) { pendingRefresh = true; return false }
+      if (liveInFlight || (lastPollAt > 0 && env.now() - lastPollAt < MIN_POLL_GAP_MS)) {
+        pendingRefresh = true
+        return false
+      }
+      pendingRefresh = false
+      liveInFlight = true
+      lastPollAt = env.now()
+      if (liveTimer !== null) env.cancel(liveTimer)
+      liveTimer = env.schedule(function () { liveTimer = null; liveInFlight = false }, LIVE_TIMEOUT_MS)
+      env.post({ type: 'live.poll' })
+      return true
+    },
+    liveReceived: function () {
+      clearLive()
+      pendingRefresh = false
+    },
+    markRefresh: function () { pendingRefresh = true },
+    onHidden: function () {
+      cancelBurst()
+      clearLive()
+    },
+    onVisible: function () {
+      cancelBurst()
+      const fn = pendingApply
+      pendingApply = null
+      if (fn && !isHidden()) fn()
+      const need = pendingRefresh || (typeof env.tab === 'function' && env.tab() === 'live')
+      pendingRefresh = false
+      clearLive()
+      lastPollAt = 0
+      if (need) gate.requestLivePoll()
+    },
+    stats: function () { return { queued: burstTimer !== null, liveInFlight: liveInFlight, pendingRefresh: pendingRefresh } },
+  }
+  return gate
+}
+
 const state = {
   snap: null,
   liveFilter: 'all',
@@ -442,7 +520,18 @@ const state = {
   modelQuery: {},
   modelFilter: {},
   modelCollapsed: {},
+  themeDirty: false,
+  dirty: { full: false, live: false, accounts: false, durations: false },
 }
+
+const panelGate = createPanelGate({
+  isHidden: () => typeof document !== 'undefined' && document.hidden === true,
+  post: (message) => kettu.postMessage(message),
+  schedule: (fn, ms) => setTimeout(fn, ms),
+  cancel: (id) => clearTimeout(id),
+  now: () => Date.now(),
+  tab: () => state.tab,
+})
 
 const lang = () => ((kettu.locale || 'zh-CN').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
 
@@ -2419,7 +2508,7 @@ function renderLive(panel) {
 function renderBoot() {
   renderHeader()
   renderTabs()
-  if (state.tab === 'live') post({ type: 'live.poll' })
+  if (state.tab === 'live') panelGate.requestLivePoll()
   const main = document.getElementById('main')
   if (main && main.querySelector('.boot-skeleton')) {
     const target = document.getElementById('panel-' + state.tab)
@@ -2444,6 +2533,34 @@ function render() {
   renderLive(document.getElementById('panel-live'))
 }
 
+function updateLiveDurations() {
+  if (!state.snap) return
+  for (const node of document.querySelectorAll('.live-duration')) {
+    const row = state.snap.live.find((r) => r.id === node.dataset.liveId)
+    if (row) node.textContent = liveDuration(row)
+  }
+}
+
+// Message-driven renders go through the gate: bursts coalesce into one update, and
+// nothing runs while the page is hidden (the pending update applies on restore).
+function markPanelDirty(kinds) {
+  for (const kind of kinds) if (kind in state.dirty) state.dirty[kind] = true
+  panelGate.push(applyPanelDirty)
+}
+
+function applyPanelDirty() {
+  if (!state.snap || panelGate.isHidden()) return
+  const dirty = state.dirty
+  state.dirty = { full: false, live: false, accounts: false, durations: false }
+  if (dirty.full) {
+    render()
+    return
+  }
+  if (dirty.durations) updateLiveDurations()
+  if (dirty.accounts && state.tab === 'accounts') renderAccounts(document.getElementById('panel-accounts'))
+  if (dirty.live) renderLive(document.getElementById('panel-live'))
+}
+
 // ---- login polling ---------------------------------------------------------
 
 function syncPolling() {
@@ -2451,7 +2568,7 @@ function syncPolling() {
   const ids = new Set(logins.map((l) => l.id))
   for (const id of [...state.polling.keys()]) if (!ids.has(id)) state.polling.delete(id)
   for (const id of ids) if (!state.polling.has(id)) state.polling.set(id, 'waiting')
-  if (!logins.length && pollTimer) {
+  if ((!logins.length || panelGate.isHidden()) && pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
   } else if (logins.length && !pollTimer) {
@@ -2461,7 +2578,7 @@ function syncPolling() {
 
 let pollTimer = null
 function pollOnce() {
-  if (document.hidden) return
+  if (panelGate.isHidden()) return
   const logins = (state.snap && state.snap.logins) || []
   for (const login of logins) {
     if (state.polling.get(login.id) === 'inflight') continue
@@ -2474,23 +2591,27 @@ function pollOnce() {
 
 kettu.onMessage((msg) => {
   if (!msg || typeof msg !== 'object') return
+  const hidden = panelGate.isHidden()
   switch (msg.type) {
     case 'live': {
       if (state.snap) {
         const nextCredits = msg.creditUsage && typeof msg.creditUsage === 'object' ? msg.creditUsage : null
         const creditsChanged = nextCredits && JSON.stringify(state.snap.creditUsage) !== JSON.stringify(nextCredits)
         if (nextCredits) state.snap.creditUsage = nextCredits
-        if (JSON.stringify(state.snap.live) === JSON.stringify(msg.rows || [])) {
-          for (const node of document.querySelectorAll('.live-duration')) {
-            const row = state.snap.live.find((r) => r.id === node.dataset.liveId)
-            if (row) node.textContent = liveDuration(row)
-          }
-          if (creditsChanged && state.tab === 'accounts') renderAccounts(document.getElementById('panel-accounts'))
+        const sameRows = JSON.stringify(state.snap.live) === JSON.stringify(msg.rows || [])
+        if (!sameRows) state.snap.live = msg.rows || []
+        // A live push (broadcast or poll reply) settles any in-flight live poll without locking it.
+        panelGate.liveReceived()
+        if (hidden) {
+          panelGate.markRefresh()
+          markPanelDirty([sameRows ? (creditsChanged && state.tab === 'accounts' ? 'accounts' : 'durations') : (state.tab === 'accounts' && creditsChanged ? 'full' : 'live')])
           break
         }
-        state.snap.live = msg.rows || []
-        if (state.tab === 'accounts' && creditsChanged) render()
-        else renderLive(document.getElementById('panel-live'))
+        if (sameRows) {
+          if (creditsChanged && state.tab === 'accounts') markPanelDirty(['accounts'])
+          else markPanelDirty(['durations'])
+        } else if (state.tab === 'accounts' && creditsChanged) markPanelDirty(['full'])
+        else markPanelDirty(['live'])
       }
       break
     }
@@ -2515,21 +2636,21 @@ kettu.onMessage((msg) => {
         }
       }
       syncPolling()
-      render()
+      markPanelDirty(['full'])
       break
     }
     case 'job': {
       if (state.snap) {
         state.snap.job = msg.job
         state.snap.busy = msg.job && msg.job.state === 'running'
-        render()
+        markPanelDirty(['full'])
       }
       break
     }
     case 'login.started': {
       state.startingLogin = false
-      showToast(t('openedLogin'), 'ok')
-      render()
+      if (!hidden) showToast(t('openedLogin'), 'ok')
+      markPanelDirty(['full'])
       break
     }
     case 'login.pending': {
@@ -2542,7 +2663,7 @@ kettu.onMessage((msg) => {
     }
     case 'login.error': {
       if (msg.id) state.polling.delete(msg.id)
-      showToast(msg.message || t('requestFailed'), 'error')
+      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
       break
     }
     case 'login.gone':
@@ -2551,7 +2672,7 @@ kettu.onMessage((msg) => {
       break
     }
     case 'toast': {
-      showToast(msg.message, msg.tone === 'ok' ? 'ok' : msg.tone === 'error' ? 'error' : '')
+      if (!hidden) showToast(msg.message, msg.tone === 'ok' ? 'ok' : msg.tone === 'error' ? 'error' : '')
       break
     }
     case 'error': {
@@ -2561,8 +2682,8 @@ kettu.onMessage((msg) => {
       state.clearingLog = false
       state.savingPrefs = false
       state.savingModels = false
-      showToast(msg.message || t('requestFailed'), 'error')
-      render()
+      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
+      markPanelDirty(['full'])
       break
     }
     default:
@@ -2571,16 +2692,28 @@ kettu.onMessage((msg) => {
 })
 
 kettu.onLocale(() => {
+  if (panelGate.isHidden()) {
+    markPanelDirty(['full'])
+    return
+  }
   render()
 })
-if (typeof kettu.onTheme === 'function') kettu.onTheme(() => applyPanelTheme())
+if (typeof kettu.onTheme === 'function') {
+  kettu.onTheme(() => {
+    if (panelGate.isHidden()) {
+      state.themeDirty = true
+      return
+    }
+    applyPanelTheme()
+  })
+}
 
 // ---- wiring ----------------------------------------------------------------
 
 function switchTab(tab) {
   state.tab = tab
   if (!state.snap) { renderBoot(); return }
-  if (tab === 'live') post({ type: 'live.poll' })
+  if (tab === 'live') panelGate.requestLivePoll()
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
@@ -2602,5 +2735,32 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
 applyPanelTheme()
 renderBoot()
 post({ type: 'hello' })
-// A page may miss broadcasts while closed; polling only runs in an open page.
-setInterval(() => { if (!document.hidden && state.tab === 'live') post({ type: 'live.poll' }) }, 2000)
+
+// A page may miss broadcasts while closed; live polling only runs while visible.
+let livePollTimer = null
+function startLivePollTimer() {
+  if (livePollTimer !== null) return
+  livePollTimer = setInterval(() => { if (state.tab === 'live') panelGate.requestLivePoll() }, 2000)
+}
+function stopLivePollTimer() {
+  if (livePollTimer === null) return
+  clearInterval(livePollTimer)
+  livePollTimer = null
+}
+function onPanelVisibilityChange() {
+  if (panelGate.isHidden()) {
+    panelGate.onHidden()
+    stopLivePollTimer()
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+    return
+  }
+  // Apply the latest hidden update once, then at most one refresh (live tab / missed pushes).
+  if (state.themeDirty) { state.themeDirty = false; applyPanelTheme() }
+  panelGate.onVisible()
+  syncPolling()
+  startLivePollTimer()
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', onPanelVisibilityChange)
+}
+if (!panelGate.isHidden()) startLivePollTimer()

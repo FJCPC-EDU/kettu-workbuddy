@@ -219,11 +219,20 @@ const state = {
   error: '',
   loading: true,
   pollInFlight: false,
+  spinning: false,
   rankBy: 'model', // 'model' | 'account'
   filter: 'all',
   now: Date.now(),
   timer: null,
+  pendingRefresh: false,
+  burstTimer: null,
+  dirtyDom: false,
+  localeDirty: false,
+  themeDirty: false,
 }
+
+const LU_POLL_MS = 2500
+const LU_BURST_MS = 120
 
 // Section-level mounts: each part only rebuilds when its signature changes, so the
 // 2.5 s poll never rebuilds (or flickers) unchanged cards and keeps hover intact.
@@ -377,22 +386,99 @@ function siteLabel(row) {
 }
 
 // ---- polling ----------------------------------------------------------------
+// Every trigger (manual refresh, 2.5 s timer, live / snapshot broadcasts, visibility
+// restore) goes through the same visibility gate: nothing is requested, rendered or
+// animated while the page is hidden, an in-flight reply never leaves the gate locked,
+// broadcasts visible at once coalesce into one request, and only an explicit manual
+// refresh turns the refresh icon.
 
-function setSpinning(on) {
-  const btn = document.querySelector('.lu-refresh')
-  if (btn) btn.classList.toggle('spinning', !!on)
+function isHidden() {
+  return typeof document !== 'undefined' && document.hidden === true
 }
 
-function poll() {
-  if (state.pollInFlight) return
+function setSpinning(on) {
+  const next = !!on
+  if (state.spinning === next) return
+  state.spinning = next
+  const btn = document.querySelector('.lu-refresh')
+  if (btn) btn.classList.toggle('spinning', next)
+}
+
+function poll(options) {
+  const spinning = !!(options && options.spinning === true)
+  if (isHidden()) {
+    state.pendingRefresh = true
+    return false
+  }
+  if (state.pollInFlight) {
+    // One trailing refresh at most once the current reply settles.
+    state.pendingRefresh = true
+    if (spinning) setSpinning(true)
+    return false
+  }
+  state.pendingRefresh = false
   state.pollInFlight = true
-  setSpinning(true)
+  setSpinning(spinning)
   kettu.postMessage({ type: 'usage.poll' })
+  return true
+}
+
+function cancelBurst() {
+  if (state.burstTimer !== null) {
+    clearTimeout(state.burstTimer)
+    state.burstTimer = null
+  }
+}
+
+// Background pushes (live / snapshot) coalesce a burst into one silent refresh.
+function scheduleRefresh() {
+  if (isHidden()) {
+    state.pendingRefresh = true
+    cancelBurst()
+    return
+  }
+  if (state.pollInFlight) {
+    state.pendingRefresh = true
+    return
+  }
+  if (state.burstTimer !== null) return
+  state.burstTimer = setTimeout(() => {
+    state.burstTimer = null
+    if (isHidden()) {
+      state.pendingRefresh = true
+      return
+    }
+    poll()
+  }, LU_BURST_MS)
+}
+
+function startTimer() {
+  if (state.timer !== null) return
+  state.timer = setInterval(() => {
+    if (!isHidden()) poll()
+  }, LU_POLL_MS)
+}
+
+function stopTimer() {
+  if (state.timer === null) return
+  clearInterval(state.timer)
+  state.timer = null
 }
 
 function handleUsage(msg) {
   state.pollInFlight = false
   state.loading = false
+  if (isHidden()) {
+    // In-flight reply while hidden: keep the state fresh without touching DOM or animations.
+    if (msg && Array.isArray(msg.rows)) {
+      state.data = msg
+      state.error = ''
+      state.now = num(msg.now) || Date.now()
+    }
+    state.pendingRefresh = true
+    state.dirtyDom = true
+    return
+  }
   setSpinning(false)
   if (msg && Array.isArray(msg.rows)) {
     state.data = msg
@@ -400,6 +486,40 @@ function handleUsage(msg) {
     state.now = num(msg.now) || Date.now()
   }
   render()
+  if (state.pendingRefresh) {
+    // A broadcast or restore request arrived while this poll was in flight.
+    state.pendingRefresh = false
+    poll()
+  }
+}
+
+function onBecameVisible() {
+  cancelBurst()
+  if (!isHidden()) {
+    setSpinning(false)
+    if (state.themeDirty) { state.themeDirty = false; applyTheme() }
+    const localeDirty = state.localeDirty
+    state.localeDirty = false
+    if (localeDirty) view.mounts = {}
+    if (state.dirtyDom || localeDirty) {
+      state.dirtyDom = false
+      if (state.data) render()
+      else renderSkeleton()
+    }
+  }
+  // Exactly one refresh on restore; pendingRefresh covers an older poll still settling.
+  state.pendingRefresh = true
+  poll()
+}
+
+function onVisibilityChange() {
+  if (isHidden()) {
+    cancelBurst()
+    stopTimer()
+    return
+  }
+  startTimer()
+  onBecameVisible()
 }
 
 // ---- signatures --------------------------------------------------------------
@@ -469,11 +589,11 @@ function renderHead(data) {
       ),
     ),
     el('button', {
-      class: 'lu-refresh' + (state.pollInFlight ? ' spinning' : ''),
+      class: 'lu-refresh' + (state.spinning ? ' spinning' : ''),
       type: 'button',
       title: t('refresh'),
       'aria-label': t('refresh'),
-      on: { click: () => poll() },
+      on: { click: () => poll({ spinning: true }) },
     }, iconEl('refresh', 15)),
   )
   return head
@@ -484,7 +604,7 @@ function renderBanner() {
   return el('div', { class: 'lu-banner', role: 'alert' },
     el('span', { class: 'lu-banner-icon', 'aria-hidden': 'true' }, iconEl('alert', 15)),
     el('span', { class: 'lu-banner-text', text: t('loadFailed', { reason: state.error }) }),
-    el('button', { class: 'lu-banner-btn', type: 'button', text: t('retry'), on: { click: () => { state.error = ''; poll() } } }),
+    el('button', { class: 'lu-banner-btn', type: 'button', text: t('retry'), on: { click: () => { state.error = ''; poll({ spinning: true }) } } }),
   )
 }
 
@@ -984,38 +1104,74 @@ kettu.onMessage((msg) => {
   if (!msg || typeof msg !== 'object') return
   if (msg.type === 'usage') return handleUsage(msg)
   if (msg.type === 'live' && state.data) {
+    if (isHidden()) {
+      // No state folding, request or DOM work while hidden; restore refreshes once.
+      state.pendingRefresh = true
+      cancelBurst()
+      return
+    }
     // Broadcasts carry the newest rows and today's credits; fold them into the summary.
     state.data.rows = Array.isArray(msg.rows) ? msg.rows : state.data.rows
     if (msg.creditUsage && typeof msg.creditUsage === 'object') state.data.creditUsage = msg.creditUsage
     state.now = Date.now()
-    poll()
+    scheduleRefresh()
     return
   }
   if (msg.type === 'snapshot' && msg.data) {
     // A snapshot arrives after actions such as sign-in; take the same fresh read.
-    poll()
+    scheduleRefresh()
     return
   }
   if (msg.type === 'error') {
     state.pollInFlight = false
     state.loading = false
-    setSpinning(false)
     state.error = String(msg.message || 'error')
+    if (isHidden()) {
+      state.pendingRefresh = true
+      state.dirtyDom = true
+      cancelBurst()
+      return
+    }
+    setSpinning(false)
     render()
+    if (state.pendingRefresh) {
+      state.pendingRefresh = false
+      poll()
+    }
   }
 })
 
 kettu.onLocale(() => {
+  if (isHidden()) {
+    // Language changes while hidden are applied on the next visible pass.
+    state.localeDirty = true
+    state.dirtyDom = true
+    return
+  }
   // Language changes every label: drop cached signatures so every part rebuilds.
   view.mounts = {}
   if (state.data) render()
   else renderSkeleton()
 })
-if (typeof kettu.onTheme === 'function') kettu.onTheme(() => applyTheme())
+if (typeof kettu.onTheme === 'function') {
+  kettu.onTheme(() => {
+    if (isHidden()) {
+      state.themeDirty = true
+      return
+    }
+    applyTheme()
+  })
+}
 
 applyTheme()
 renderSkeleton()
-// The script does not know that a page opened, so the page speaks first.
-poll()
-// A page may miss broadcasts while closed; polling only runs while it is visible.
-state.timer = setInterval(() => { if (!document.hidden) poll() }, 2500)
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+if (isHidden()) {
+  state.pendingRefresh = true
+} else {
+  startTimer()
+  // The script does not know that a page opened, so the page speaks first (silently).
+  poll()
+}
