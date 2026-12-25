@@ -264,3 +264,25 @@ test('GET /v1/models lists the signed-in build\'s catalogue and /health is publi
   assert.equal(list.object, 'list')
   assert.ok(list.data.some((m) => m.id === 'workbuddy:glm-5.2'))
 })
+
+test('GET /v1/models lists only the real /v3/config catalogue and stays empty when it fails', async () => {
+  const account = makeAccount()
+  let fail = true
+  const plugin = await boot({
+    storage: storageWithAccounts([account]),
+    fetch: async (url) => {
+      if (pathOf(url) === '/v3/config') {
+        if (fail) return { status: 500, headers: {}, body: JSON.stringify({ code: 5000, msg: 'boom' }) }
+        return apiResponse({ agents: [{ name: 'cli', models: ['glm-5.2'] }], models: [{ id: 'glm-5.2', name: 'GLM-5.2' }] })
+      }
+      return apiResponse({})
+    },
+  })
+  const failed = JSON.parse((await plugin.emit('network.request', { id: 'm-fail', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
+  assert.equal(failed.object, 'list')
+  assert.deepEqual(failed.data, [])
+  fail = false
+  const ok = JSON.parse((await plugin.emit('network.request', { id: 'm-ok', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
+  assert.deepEqual(ok.data.map((m) => m.id), ['workbuddy:glm-5.2'])
+  assert.equal(ok.data[0].display_name, 'GLM-5.2')
+})

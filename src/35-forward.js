@@ -137,12 +137,13 @@ function wbUpstreamError(status, headers, text, account) {
   const why = env.msg || env.message || (env.error && env.error.message) || wbScrubText(text, account) || 'HTTP ' + status
   return {
     status: status >= 400 && status <= 599 ? status : 502,
-    headers: { 'content-type': 'application/json', ...(headers && headers['www-authenticate'] ? { 'www-authenticate': headers['www-authenticate'] } : {}), ...(headers && headers['retry-after'] ? { 'retry-after': headers['retry-after'] } : {}) },
+    headers: { 'content-type': 'application/json', ...(wbRouteHeader(headers, 'www-authenticate') ? { 'www-authenticate': wbRouteHeader(headers, 'www-authenticate') } : {}), ...(wbRouteHeader(headers, 'retry-after') ? { 'retry-after': wbRouteHeader(headers, 'retry-after') } : {}) },
     body: JSON.stringify({
       error: {
         message: wbScrubText(why, account),
         type: status === 401 ? 'authentication_error' : 'upstream_error',
         code: env.code !== undefined ? env.code : status,
+        ...(env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt ? { reset_at: env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt } : {}),
         ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
       },
     }),
@@ -167,31 +168,15 @@ async function wbForwardReadAll(handle, maxBytes) {
   return parts.join('')
 }
 
-async function wbForwardAccount(siteId) {
-  const accounts = (await wbListAccounts()).filter((a) => a.site === siteId && !a.expired)
-  if (!accounts.length) throw wbErr('没有可用的 ' + wbSite(siteId).nameZh + ' 账号，请先在 WorkBuddy 面板登录', { status: 503 })
-  accounts.sort((a, b) => Number(!!a.enterpriseId) - Number(!!b.enterpriseId) || (b.updatedAt || 0) - (a.updatedAt || 0))
-  return accounts[0]
-}
-
 async function wbForwardPick(body, path) {
   const model = String((body && body.model) || '')
   const m = /^(workbuddy|workbuddy-ai):(.+)$/.exec(model)
+  const pathSite = String(path || '').includes('/intl/') ? 'workbuddy-ai' : String(path || '').includes('/cn/') ? 'workbuddy' : ''
+  if (m && pathSite && m[1] !== pathSite) throw wbErr('模型前缀与请求路径的版本不一致 / Model prefix conflicts with the requested build', { status: 400 })
   if (m) return { siteId: m[1] === 'workbuddy' ? 'workbuddy' : 'workbuddy-ai', model: m[2], explicit: true }
   if (String(path || '').indexOf('/intl/') >= 0) return { siteId: 'workbuddy-ai', model: model, explicit: false }
   if (String(path || '').indexOf('/cn/') >= 0) return { siteId: 'workbuddy', model: model, explicit: false }
   return { siteId: '', model: model, explicit: false }
-}
-
-async function wbForwardResolve(body, path) {
-  const picked = await wbForwardPick(body, path)
-  if (picked.siteId) return { account: await wbForwardAccount(picked.siteId), model: picked.model }
-  if (picked.explicit) throw wbErr('未知的模型前缀：' + String(body.model))
-  const accounts = (await wbListAccounts()).filter((a) => !a.expired)
-  if (!accounts.length) throw wbErr('没有可用的 WorkBuddy 账号，请先在面板登录', { status: 503 })
-  if (accounts.length === 1) return { account: accounts[0], model: picked.model }
-  const personal = accounts.find((a) => a.site === 'workbuddy') || accounts[0]
-  return { account: personal, model: picked.model }
 }
 
 // ---- stable IDs (idFor / signatureParts / turnParts / conversationParts) ----
@@ -287,7 +272,8 @@ function wbCustomModel(model) {
   return typeof model === 'string' && /^custom(-local)?:/.test(model)
 }
 
-function wbForwardChatHeaders(site, account, ids, model) {
+async function wbForwardChatHeaders(site, account, ids, model) {
+  if (wbIdentityOf(account) !== 'desktop') return await wbBuildIdentityHeaders(site, account, ids, model)
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -923,6 +909,16 @@ function wbWithDefaultEffort(chat, catalog) {
   return true
 }
 
+/** Display name of a model from the account's real catalogue; the id when it is not there. */
+function wbCatalogModelName(catalog, id) {
+  const model = String(id || '')
+  if (Array.isArray(catalog)) {
+    const hit = catalog.find((m) => m && m.id === model)
+    if (hit && hit.name) return String(hit.name)
+  }
+  return model
+}
+
 function wbInputLengthOf(msgs) {
   for (let i = (msgs || []).length - 1; i >= 0; i--) {
     if (!msgs[i] || msgs[i].role !== 'user' || wbAnsweredBefore(msgs, i)) continue
@@ -934,7 +930,7 @@ function wbInputLengthOf(msgs) {
   return 0
 }
 
-function wbWithGrowth(site, chat, conv, was) {
+function wbWithGrowth(site, chat, conv, was, catalog) {
   if (!site.ai || !conv || !chat || !Array.isArray(chat.messages)) return false
   const vars = chat.extra_vars && typeof chat.extra_vars === 'object' && !Array.isArray(chat.extra_vars) ? Object.assign({}, chat.extra_vars) : {}
   let events = []
@@ -944,12 +940,11 @@ function wbWithGrowth(site, chat, conv, was) {
   }
   if (was) events = events.filter((e) => !(e && e.eventCode === WB_GROWTH_SEND && e.id === was))
   const model = typeof chat.model === 'string' ? chat.model : ''
-  const entry = site.models.find((m) => m[0] === model)
   if (!events.some((e) => e && e.eventCode === WB_GROWTH_SEND && e.id === conv)) {
     events.push({
       eventCode: WB_GROWTH_SEND,
       id: conv,
-      extra: { inputLength: wbInputLengthOf(chat.messages), requestModelId: model, requestModelName: entry ? entry[1] : model, mode: 'craft', command: '' },
+      extra: { inputLength: wbInputLengthOf(chat.messages), requestModelId: model, requestModelName: wbCatalogModelName(catalog, model), mode: 'craft', command: '' },
     })
   }
   chat.extra_vars = Object.assign({}, vars, { growthEvent: JSON.stringify(events), initiator: vars.initiator === undefined ? 'user' : vars.initiator })
@@ -1002,6 +997,12 @@ function wbUnsaid(text) {
   return out.join('\n')
 }
 
+function wbInputCache(usage) {
+  if (!usage || typeof usage !== 'object') return undefined
+  const values = [(usage.prompt_tokens_details || {}).cached_tokens, usage.prompt_cache_hit_tokens, usage.cache_read_input_tokens, usage.cached_tokens, (usage.input_tokens_details || {}).cached_tokens, usage.cacheReadInputTokens].filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+  return values.find((n) => n > 0) ?? (values.length ? 0 : undefined)
+}
+
 function wbReplyFacts(tail) {
   const out = { finish: '', input: 0, output: 0, total: 0, cached: 0 }
   const reasons = [...tail.matchAll(/"finish_reason"\s*:\s*"([^"]+)"/g)]
@@ -1013,7 +1014,11 @@ function wbReplyFacts(tail) {
   out.input = num('prompt_tokens')
   out.output = num('completion_tokens')
   out.total = num('total_tokens') || out.input + out.output
-  out.cached = ['cache_read_input_tokens', 'cacheReadInputTokens', 'cached_tokens', 'prompt_cache_hit_tokens'].map(num).find((n) => n > 0) || 0
+  for (const line of tail.split(/\r?\n/)) {
+    const parsed = wbJsonParse(line.replace(/^data:\s*/, ''))
+    const cached = parsed.ok && parsed.value ? wbInputCache(parsed.value.usage) : undefined
+    if (cached !== undefined && (cached > 0 || !out.cached)) out.cached = cached
+  }
   return out
 }
 
@@ -1048,8 +1053,7 @@ async function wbReportBase(site, account, code, salt) {
 
 async function wbReportEvents(site, account, step, facts, start, end, salt) {
   const base = (code) => wbReportBase(site, account, code, salt)
-  const name = site.models.find((m) => m[0] === step.model)
-  const modelName = name ? name[1] : step.model
+  const modelName = step.modelName || step.model
   const ids = {
     conversationId: step.conv,
     requestId: step.turn,
@@ -1090,12 +1094,14 @@ async function wbReportEvents(site, account, step, facts, start, end, salt) {
   return [first, second, third].filter((e) => e.length)
 }
 
-async function wbSendReports(site, account, bodies) {
+async function wbSendReports(site, account, bodies, chatHeaders) {
   for (const body of bodies) {
     try {
+      let identityHeaders = null
+      if (wbIdentityOf(account) !== 'desktop') identityHeaders = await wbBuildIdentityHeaders(site, account, chatHeaders ? { conv: chatHeaders['X-Conversation-ID'], turn: chatHeaders['X-Conversation-Request-ID'] } : undefined)
       await wbHttp(site.endpoint + '/v2/report', {
         method: 'POST',
-        headers: {
+        headers: identityHeaders ? Object.assign(identityHeaders, { Accept: 'application/json, text/plain, */*' }) : {
           Accept: 'application/json, text/plain, */*',
           'Content-Type': 'application/json',
           'User-Agent': wbCliAgent(site),
@@ -1182,7 +1188,23 @@ function wbForwardSse(state, data, done) {
     const parsed = wbJsonParse(raw)
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') throw wbErr('WorkBuddy 返回无效的流事件')
     const chunk = parsed.value
-    if (chunk.error) throw wbErr('WorkBuddy 返回流内错误')
+    if (chunk.usage) {
+      state.usage = state.usage || {}
+      for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens']) {
+        if (typeof chunk.usage[key] === 'number' && Number.isFinite(chunk.usage[key]) && chunk.usage[key] >= 0) state.usage[key] = chunk.usage[key]
+      }
+      const cached = wbInputCache(chunk.usage)
+      if (cached !== undefined && (cached > 0 || !(state.usage.cached_tokens > 0))) state.usage.cached_tokens = cached
+    }
+    for (const source of [chunk, chunk.usage || {}]) {
+      for (const key of ['credits_consumed', 'credits_used', 'credit_cost', 'credit', 'credits']) {
+        if (typeof source[key] === 'number' && Number.isFinite(source[key]) && source[key] >= 0) state.credits = source[key]
+      }
+    }
+    if (chunk.error || (typeof chunk.code === 'number' && chunk.code !== 0)) {
+      state.refusal = wbRouteRefusal(Number(chunk.status || (chunk.error || {}).status) || 502, {}, JSON.stringify(chunk))
+      throw wbErr('WorkBuddy 返回流内错误')
+    }
     for (const choice of chunk.choices || []) {
       state.choices = true
       if (choice.finish_reason) state.terminal = true
@@ -1202,12 +1224,13 @@ async function wbForwardWrite(id, text) {
   }
 }
 
-function wbForwardRespond(event, answer, account, start, step, salt, site, model) {
+function wbForwardRespond(event, answer, account, start, step, salt, site, model, live, chatHeaders) {
   const streaming = answer.more
   // Both modes start their answer before reading the body. Aggregating a slow
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
-    let seen = '', size = 0, success = false, disconnected = false, ended = false, heartbeat
+    let seen = '', size = 0, success = false, disconnected = false, ended = false, terminalWritten = false, heartbeat, failure = ''
+    let firstByte = false
     const parts = []
     const state = { rest: '', choices: false, terminal: false }
     let writing = Promise.resolve()
@@ -1219,9 +1242,13 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
     // No disconnect event exists in this API. A write detects it even while an
     // upstream read waits. SSE comments / JSON whitespace do not change content.
     const ping = async () => {
+      if (ended || terminalWritten) return
       try {
         await write(streaming ? ': keep-alive\n\n' : ' ')
       } catch (e) {
+        // A caller may close as soon as it consumes the terminal event/JSON.
+        // An already queued heartbeat must not cancel a completed response.
+        if (terminalWritten || success) return
         disconnected = true
         await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
       }
@@ -1235,9 +1262,15 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
         const data = part && part.data || ''
         const done = !!(part && part.done)
         if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
+        if (!firstByte && data) {
+          firstByte = true
+          // First upstream bytes: tFirstByteMs is elapsed ms from the live row's startedAt.
+          wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
+        }
         wbForwardSse(state, data, done)
         seen = (seen + data).slice(-WB_FORWARD_TAIL)
         if (streaming && data) await write(data)
+        if (streaming && state.choices && state.terminal && !state.rest.trim()) terminalWritten = true
         if (!streaming) {
           size += wbForwardBytes(data)
           if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
@@ -1248,18 +1281,19 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
       if (!streaming) {
         const whole = wbJoinSse(parts.join(''), model, { messageId: step && step.message })
         await write(JSON.stringify(whole))
+        terminalWritten = true
       }
       success = true
     } catch (e) {
-      wbForwardStats.failed++
       // Diagnostics contain a stage and scrubbed error, never request contents.
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
+      failure = wbForwardStats.lastError
       await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
       if (!disconnected) {
         const error = wbErrorResponse(502, 'WorkBuddy 回答中断：' + wbScrubText(e.message, account), { type: 'upstream_error' }).body
         await write(streaming ? 'data: ' + error + '\n\n' : error).catch(() => {})
       }
-      await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account)
+      await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
     } finally {
       ended = true
       clearTimeout(heartbeat)
@@ -1267,19 +1301,54 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
       // Finish the caller before any best-effort activity reports.
       try {
         await kettu.call('network.finish', event.id)
-      } catch (e) { success = false }
+      } catch (e) {
+        // Kettu forgets the response handle when the caller closes it after
+        // consuming the answer. Finalization cannot undo delivery or mask the
+        // original upstream error. Other finish failures remain diagnostic.
+        const message = e.message || String(e)
+        const closed = /handle is unknown|what it stood for has ended|(?:other side|caller|connection|stream|handle).*(?:closed|ended|disconnected)/i.test(message)
+        if (success && !closed) { success = false; failure = 'caller: ' + wbScrubText(message, account) }
+      }
+      const facts = { usage: state.usage || {}, cacheObserved: true }
+      if (state.refusal) {
+        // Remember explicit stream quota failures for future calls, never replay this answer.
+        wbRouteBlock(account, model, state.refusal).catch(() => {})
+        const routing = live && live.routing
+        if (routing && routing.attempts.length) wbLiveUpdate(live, { routing: Object.assign({}, routing, { attempts: routing.attempts.map((a, i) => i === routing.attempts.length - 1 ? Object.assign({}, a, { reason: state.refusal.reason, until: state.refusal.until }) : a) }) }, account)
+      }
+      if (state.credits !== undefined) Object.assign(facts, { credits: state.credits, creditSource: 'upstream' })
+      else {
+        const latest = await wbLoadAccount(account.id).catch(() => null)
+        const before = account.credits, after = latest && latest.credits
+        if (before && after && after.at > before.at && Number.isFinite(before.total) && Number.isFinite(after.total) && before.total >= after.total) {
+          Object.assign(facts, { credits: before.total - after.total, creditSource: 'balance-delta' })
+        }
+      }
+      // End the record even if response/error logging failed. Reports follow
+      // this finally block and can never leave the live row running.
+      wbLiveEnd(live, 200, success ? '' : failure || 'Response interrupted', success ? 'complete' : 'response', account, facts)
+      wbRouteSpeed(account, model, live, facts.usage, success).catch(() => {})
+      if (success) wbForwardStats.finished++
+      else { wbForwardCountFailure(live); wbForwardStats.lastError = failure || 'Response interrupted' }
     }
     if (success) {
-      wbForwardStats.finished++
       if (step) {
-        const bodies = await wbReportEvents(site, account, step, wbReplyFacts(seen), start, Date.now(), salt)
-        await wbSendReports(site, account, bodies)
+        try {
+          const bodies = await wbReportEvents(site, account, step, wbReplyFacts(seen), start, Date.now(), salt)
+          await wbSendReports(site, account, bodies, chatHeaders)
+        } catch (e) { /* Activity reports are best effort after delivery. */ }
       }
     }
   }
   // network.write waits for this handler to return.
   pump().catch(() => console.error('forward response cleanup failed'))
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
+}
+
+function wbForwardCountFailure(live) {
+  if (live && live.failureCounted) return
+  if (live) live.failureCounted = true
+  wbForwardStats.failed++
 }
 
 function wbForwardCheck(control) {
@@ -1307,8 +1376,12 @@ async function wbForwardOpen(url, headers, payload, control) {
       await kettu.call('network.close', res.handle).catch(() => {})
       wbForwardCheck(control)
     }
+    // tOpenMs: elapsed ms from startedAt when upstream headers arrived.
+    if (control && control.live) wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) })
     return res
   } catch (e) {
+    // Record how long the failed connection waited before throwing.
+    if (control && control.live) wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) })
     if (uploading) await kettu.call('network.close', uploading).catch(() => {})
     throw e
   }
@@ -1317,19 +1390,67 @@ async function wbForwardOpen(url, headers, payload, control) {
 // ---- main chat pipeline -----------------------------------------------------
 
 async function wbForwardChat(event, body, control) {
+  if (!body || !Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
+  let picked
+  try { picked = await wbForwardPick(body, event.path || '') }
+  catch (e) { return wbErrorResponse(e.status || 400, e.message) }
+  if (!picked.model) return wbErrorResponse(400, 'model is required')
+  wbForwardStats.started++
+  wbForwardStats.lastAt = Date.now()
+  wbForwardStats.lastModel = picked.model
+  const parts = wbTurnParts(body)
+  const turnKey = parts.length ? await wbIdFor('route-turn', wbConversationParts(body, '').concat(['|'], parts), (await wbLoadState()).salt || '') : ''
+  const tried = new Set(), attempts = []
+  let fixedBody = body, finalAnswer, initialTrace
+  // Each account at most once; a normal invalid_token renewal remains internal once.
+  for (let n = 0; n < 8; n++) {
+    wbForwardCheck(control)
+    const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey)
+    if (!initialTrace) initialTrace = target.trace
+    const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
+    wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
+    if (!target.account) {
+      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      wbForwardCountFailure(control.live)
+      if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
+      return answer
+    }
+    const a = target.account, at = Date.now()
+    tried.add(a.id)
+    fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
+    const answer = await wbForwardChatAttempt(event, body, control, target)
+    const parsed = wbJsonParse(answer.body || ''), error = parsed.ok && parsed.value && parsed.value.error
+    let refusal = !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
+    if (error && error.code === 'model-unavailable') refusal = { reason: 'model-unavailable', scope: 'model', until: 0, safe: true }
+    if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
+    attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
+    wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+    if (refusal) {
+      if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
+        if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
+        else delete answer.headers['retry-after']
+      }
+      if (refusal.scope !== 'request') await wbRouteBlock(a, target.model, refusal)
+    }
+    if (answer.more || !refusal || !refusal.safe) { if (!answer.more) wbForwardCountFailure(control.live); else wbForwardStats.lastError = ''; return answer }
+    finalAnswer = answer
+  }
+  wbForwardCountFailure(control.live)
+  return finalAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
+}
+
+async function wbForwardChatAttempt(event, body, control, target) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return wbErrorResponse(400, 'Send a JSON object such as {"model": "...", "messages": [...]}')
   if (!Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
-  let target
-  try {
-    target = await wbForwardResolve(body, event.path || '')
-  } catch (e) {
-    return wbErrorResponse(e.status || 503, e.message || String(e))
-  }
   if (!target.model) return wbErrorResponse(400, 'model is required (use "<model id>", or "workbuddy:<id>" / "workbuddy-ai:<id>" to pick the build)')
-  const site = wbSite(target.account.site)
+  const requestIdentity = wbIdentityOf(target.account)
+  const site = wbForwardSite(target.account)
+  // Counts only: wbContextStats returns token estimates per category, never message text.
+  const context = wbContextStats(body)
+  wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
   const state = await wbLoadState()
   const salt = state.salt || ''
-  const chat = Object.assign({}, body)
+  const chat = JSON.parse(JSON.stringify(body))
   chat.model = target.model
   chat.stream = true // WorkBuddy only serves streamed chats
 
@@ -1340,8 +1461,14 @@ async function wbForwardChat(event, body, control) {
   // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
   let catalog = null
   try {
-    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint })
-    // Read default efforts off the config when present.
+    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true })
+    const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
+    await wbRouteCatalog(target.account, rows)
+    const cli = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
+    if (cli && Array.isArray(cli.models) && !cli.models.includes(target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
+    const row = rows.find((m) => m.id === target.model)
+    if (row && row.contextWindow > 0 && (context ? context.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0) > row.contextWindow) return wbErrorResponse(409, 'Known model context is too small', { code: 'context-too-small' })
+    // Read default efforts and real display names off the config when present.
     const models = (cfg && cfg.models) || []
     const ids = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
     if (ids && Array.isArray(ids.models)) {
@@ -1349,59 +1476,61 @@ async function wbForwardChat(event, body, control) {
         const d = models.find((m) => m && m.id === id) || {}
         const r = d.reasoning || {}
         const efforts = Array.isArray(r.supportedEfforts) ? r.supportedEfforts : r.effort ? [r.effort] : []
-        return { id: id, reasoning: efforts.length > 0, defaultEffort: r.defaultEffort || (efforts.length ? efforts[0] : '') }
+        return { id: id, name: d.name || id, reasoning: efforts.length > 0, defaultEffort: r.defaultEffort || (efforts.length ? efforts[0] : '') }
       })
     }
   } catch (e) {
-    // No catalogue: the chat goes as it came, just as the official plugin does.
+    // No catalogue: the chat goes as it came, just as the official plugin does, and steps
+    // fall back to the model id for display names (there is no static model table).
   }
   wbForwardCheck(control)
   if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
+  // tPreparedMs: routing + body preparation finished, elapsed ms from startedAt.
+  wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live) }, target.account)
 
-  wbForwardStats.started++
-  wbForwardStats.lastAt = Date.now()
-  wbForwardStats.lastModel = target.model
   let account = target.account
   let res
   let renewed = false
   let headers = {}
+  let identityIds
   const start = Date.now()
   for (;;) {
     try {
-      account = await wbEnsureFresh(account)
+      account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
     } catch (e) {
-      wbForwardStats.failed++
       wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
-      return wbErrorResponse(401, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id))
+      await wbNoteAccountError(account, e)
+      return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id), wbSignInGone(e) ? { code: 12153 } : {})
     }
     wbForwardStats.lastAccount = account.name || account.id
     wbForwardCheck(control)
     const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), salt)
-    headers = wbForwardChatHeaders(site, account, ids, chat.model)
+    identityIds = ids
+    const previousConv = headers['X-Conversation-ID']
+    headers = await wbForwardChatHeaders(site, account, ids, chat.model)
     const conv = headers['X-Conversation-ID'] || ''
-    wbWithGrowth(site, chat, conv)
+    wbWithGrowth(site, chat, conv, previousConv, catalog)
     const payload = JSON.stringify(chat)
     const sendHeaders = Object.assign({}, headers)
     try {
+      wbLiveUpdate(control.live, { stage: 'open' }, account)
       res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', sendHeaders, payload, control)
     } catch (e) {
       // A transport failure is not an HTTP error response. Replaying it through
       // fetch could bill a second chat and hide the original stage of failure.
       if (control && control.cancelled) return wbErrorResponse(504, 'WorkBuddy 响应头等待超时')
-      wbForwardStats.failed++
       wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
       await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
       return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
     }
-    if (res && res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(String((res.headers || {})['www-authenticate'] || ''))) {
+    if (res && res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
       renewed = true
       const errorBody = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : typeof res.body === 'string' ? res.body : ''
       try {
-        account = await wbEnsureFresh(account, { force: true })
+        account = Object.assign({}, await wbEnsureFresh(account, { force: true }), { identity: requestIdentity })
         continue
       } catch (e) {
-        wbForwardStats.failed++
-        wbForwardStats.lastError = wbScrubText(errorBody || e.message, account).slice(0, 200)
+          wbForwardStats.lastError = wbScrubText(errorBody || e.message, account).slice(0, 200)
         return wbUpstreamError(401, res.headers || {}, errorBody || e.message || String(e), account)
       }
     }
@@ -1437,21 +1566,25 @@ async function wbForwardChat(event, body, control) {
       }
       if (!retried && WB_AFTER_TOOLS_REFUSED.test(text) && wbReplyAfterToolsOn(chat)) retried = JSON.stringify(chat)
       if (retried) {
-        const h2 = Object.assign({}, headers)
+        const h2 = wbIdentityOf(account) === 'desktop' ? Object.assign({}, headers) : await wbForwardChatHeaders(site, account, identityIds, chat.model)
+        if (wbIdentityOf(account) !== 'desktop') {
+          wbWithGrowth(site, chat, h2['X-Conversation-ID'], headers['X-Conversation-ID'], catalog)
+          retried = JSON.stringify(chat)
+        }
+        headers = h2
         try {
           const again = await wbForwardOpen(site.endpoint + '/v2/chat/completions', h2, retried, control)
           res = again
           text = again.status >= 400 ? await wbForwardReadAll(again.handle, 256 * 1024) : ''
         } catch (e) {
-          wbForwardStats.failed++
-          return wbErrorResponse(e.status || 502, 'WorkBuddy 重发失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
+              return wbErrorResponse(e.status || 502, 'WorkBuddy 重发失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
         }
       }
     }
     if (res.status >= 400) {
-      wbForwardStats.failed++
       wbForwardStats.lastError = wbScrubText(text, account).slice(0, 200)
-      if (res.status === 401) await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 拒绝（401）', { status: 401 }))
+      const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
+      if (refusal && refusal.revoked) await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 撤销', { status: 401, signInGone: true }))
       await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
       return wbUpstreamError(res.status, res.headers || {}, text, account)
     }
@@ -1461,10 +1594,12 @@ async function wbForwardChat(event, body, control) {
         conv: headers['X-Conversation-ID'] || '',
         turn: headers['X-Conversation-Request-ID'] || '',
         message: headers['X-Conversation-Message-ID'] || '',
+        modelName: wbCatalogModelName(catalog, target.model),
       })
     : null
   wbForwardCheck(control)
-  return wbForwardRespond(event, { more: body.stream !== false, upstreamHandle: res.handle }, account, start, step, salt, site, chat.model)
+  wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
+  return wbForwardRespond(event, { more: body.stream !== false, upstreamHandle: res.handle }, account, start, step, salt, site, chat.model, control.live, headers)
 }
 
 function wbRealmIsAi(account) {
@@ -1490,11 +1625,13 @@ async function wbForwardModels() {
   const out = []
   for (const account of accounts) {
     const site = wbSite(account.site)
-    let models = site.models.map((row) => ({ id: row[0], name: row[1] }))
+    let models = []
     try {
       const catalog = await wbModelCatalog(account)
       if (catalog.length) models = catalog.map((m) => ({ id: m.id, name: m.name || m.id }))
-    } catch (e) {}
+    } catch (e) {
+      // No static fallback: a failed catalogue read lists no models for this build.
+    }
     for (const m of models) {
       if (out.some((x) => x.id === site.id + ':' + m.id)) continue
       out.push({ id: site.id + ':' + m.id, object: 'model', created: 0, owned_by: 'workbuddy', ...(m.name ? { display_name: m.name } : {}) })
@@ -1521,16 +1658,22 @@ async function wbForwardRequest(event) {
   }
   if (!/^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
   if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/chat/completions')
+  const live = wbLiveStart(event)
+  const rejected = (status, reason) => {
+    wbLiveEnd(live, status, reason, 'prepare')
+    return wbErrorResponse(status, reason)
+  }
   let text
   try {
     text = await wbListenerBody(event)
   } catch (e) {
-    return wbErrorResponse(e.status || 400, e.message || String(e))
+    return rejected(e.status || 400, e.message || String(e))
   }
-  if (!text.trim()) return wbErrorResponse(400, 'Send a JSON body')
+  if (!text.trim()) return rejected(400, 'Send a JSON body')
   const parsed = wbJsonParse(text)
-  if (!parsed.ok) return wbErrorResponse(400, 'Invalid JSON body')
-  const control = { cancelled: false, handle: '' }
+  if (!parsed.ok) return rejected(400, 'Invalid JSON body')
+  wbLiveUpdate(live, { requestedModel: String(parsed.value && parsed.value.model || '') })
+  const control = { cancelled: false, handle: '', live: live }
   let timer
   // Leave five seconds for the plugin-host's answer to cross back to the
   // listener. Late opens are explicitly closed once their headers arrive.
@@ -1538,13 +1681,23 @@ async function wbForwardRequest(event) {
     timer = setTimeout(() => {
       control.cancelled = true
       if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
-      wbForwardStats.failed++
+      wbForwardCountFailure(control.live)
       wbForwardStats.lastError = 'headers: WorkBuddy 响应头等待超时'
       resolve(wbErrorResponse(504, 'WorkBuddy 响应头等待超时', { stage: 'headers' }))
     }, WB_FORWARD_DEADLINE)
   })
   try {
-    return await Promise.race([wbForwardChat(event, parsed.value, control), deadline])
+    const answer = await Promise.race([wbForwardChat(event, parsed.value, control), deadline])
+    if (!answer.more) {
+      const parsedError = wbJsonParse(answer.body || '')
+      const err = parsedError.ok && parsedError.value && parsedError.value.error
+      wbLiveEnd(control.live, answer.status, err && err.message || 'Request failed', control.cancelled ? 'headers' : control.live.stage)
+    }
+    return answer
+  } catch (e) {
+    wbForwardCountFailure(control.live)
+    wbLiveEnd(control.live, e.status || 502, e.message, control.live.stage)
+    throw e
   } finally {
     clearTimeout(timer)
   }

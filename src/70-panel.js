@@ -48,16 +48,25 @@ function wbMaskRelaySecrets(value) {
 }
 
 async function wbBuildSnapshot() {
-  const settings = await wbReadSettings()
   const now = Date.now()
-  const accounts = (await wbListAccounts()).map(wbPublicAccount)
-  const logins = (await wbListLogins())
+  // Independent storage reads run in parallel so opening the panel does not wait on a chain.
+  // The account list is read once and shared with the live rows' token redaction.
+  const accountPromise = wbListAccounts()
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live] = await Promise.all([
+    wbReadSettings(),
+    accountPromise,
+    wbListLogins(),
+    wbJob ? Promise.resolve(null) : wbReadJob(),
+    wbStoreGet(WB_PROVIDER_STATE_KEY, {}),
+    wbReadLog(60),
+    wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
+  ])
+  const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(settings.routing, a.id) }))
+  const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
-  const job = wbJob ? wbPublicJob(wbJob) : await wbReadJob()
-  const providerState = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState, settings, now))
-  const log = await wbReadLog(60)
+  const job = wbJob ? wbPublicJob(wbJob) : savedJob || null
+  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const taskTimesList = wbParseTimes(settings.taskTimes)
   return {
@@ -65,6 +74,8 @@ async function wbBuildSnapshot() {
     now: now,
     busy: !!(wbJob && wbJob.state === 'running'),
     forward: wbForwardPublic(),
+    live: live,
+    creditUsage: wbCreditPublic(),
     accounts: accounts,
     logins: logins,
     job: job,
@@ -81,6 +92,7 @@ async function wbBuildSnapshot() {
       buddyAuto: settings.buddyAuto,
       notify: settings.notify,
       registerProviders: settings.registerProviders,
+      routing: settings.routing,
     },
     relay: {
       origin: wbForwardOrigin(),
@@ -120,6 +132,11 @@ async function wbHandleUiMessage(message, frame) {
   const type = String(msg.type || '')
 
   if (type === 'hello' || type === 'snapshot') return await snapReply()
+  if (type === 'live.poll') return await reply({ type: 'live', rows: await wbLivePublic(undefined, wbListAccounts()), creditUsage: wbCreditPublic() })
+  if (type === 'live.clear') {
+    await wbLiveClear()
+    return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic() })
+  }
 
   if (type === 'login.start') {
     const login = await wbLoginStart(String(msg.site || ''))
@@ -198,10 +215,34 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
+  if (type === 'account.identity') {
+    if (WB_IDENTITIES.indexOf(msg.identity) < 0) return await reply({ type: 'error', message: '未知的转发身份' })
+    const account = await wbLoadAccount(String(msg.id || ''))
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    account.identity = msg.identity
+    await wbSaveAccount(account)
+    return await snapReply()
+  }
+
+  if (type === 'account.toggle') {
+    const id = String(msg.id || '')
+    const account = await wbLoadAccount(id)
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    const enabled = msg.enabled === true
+    await wbSavePrefs((current) => {
+      const routing = wbRoutePrefs(current.routing)
+      const prev = routing.accounts[id] || { enabled: true, order: 0, weight: 1, models: {} }
+      routing.accounts[id] = Object.assign({}, prev, { enabled: enabled })
+      return { routing: routing }
+    })
+    return await snapReply()
+  }
+
   if (type === 'account.refresh') {
     const account = await wbLoadAccount(String(msg.id || ''))
     if (!account) return await reply({ type: 'error', message: '账号不存在' })
     const res = await wbRefreshAccount(account)
+    if (res.ok) await wbRouteRecover(account.id)
     await reply({ type: 'toast', tone: res.ok ? 'ok' : 'error', message: (account.name || '账号') + '：' + res.text })
     return await snapReply()
   }
@@ -237,7 +278,10 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'provider.sync') {
     await wbEnsureProviders(true)
     const data = await wbBuildSnapshot()
-    await reply({ type: 'toast', tone: 'ok', message: '已重新同步模型供应商与模型目录' })
+    const providers = data.providers || {}
+    const failed = WB_SITE_IDS.map((id) => providers[id]).find((p) => p && p.enabled && p.hasAccounts && (p.placeholder === 'error' || p.catalogStale))
+    if (failed) await reply({ type: 'toast', tone: 'error', message: '同步模型目录未完成：' + (failed.lastError || '读取失败') })
+    else await reply({ type: 'toast', tone: 'ok', message: '已同步模型供应商与模型目录' })
     await reply({ type: 'snapshot', data: data })
     await wbUpdateStatus(data)
     return
@@ -246,11 +290,13 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
+    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders'], general: ['notify'] }
+    const allowed = scopes[msg.scope]
     for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'notify', 'registerProviders']) {
-      if (input[key] !== undefined) patch[key] = input[key] === true
+      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
     for (const key of ['checkinTime', 'taskTimes']) {
-      if (input[key] !== undefined) {
+      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) {
         const text = String(input[key] || '').trim()
         if (!text) return await reply({ type: 'error', message: (key === 'checkinTime' ? '签到时间' : '任务时段') + '不能为空，例如 09:05' })
         if (!wbParseTimes(text).length) return await reply({ type: 'error', message: (key === 'checkinTime' ? '签到时间' : '任务时段') + '格式应为 HH:MM（多个用逗号分隔），例如 09:05 或 09:15,21:15' })
@@ -264,6 +310,11 @@ async function wbHandleUiMessage(message, frame) {
     await reply({ type: 'snapshot', data: data })
     await wbUpdateStatus(data)
     return
+  }
+
+  if (type === 'routing.save') {
+    await wbSavePrefs({ routing: wbRoutePrefs(msg.routing) })
+    return await snapReply()
   }
 
   if (type === 'models.save') {

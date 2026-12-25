@@ -1,0 +1,269 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
+
+const now = Date.now(), hour = 3600000
+const accounts = [0, 1, 2].map(i => makeAccount({ id: 'a' + i, uid: 'u' + i, name: 'Account ' + i, access: 'secret-access-' + i, refresh: 'secret-refresh-' + i, expires: now + 86400000 }))
+const sse = usage => 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage }) + '\n\ndata: [DONE]\n\n'
+const request = (id, extra = {}) => ({ id: 'route-' + id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'private-' + id }], ...extra }) })
+async function boot(mode = 'smart', options = {}, list = accounts) {
+  const p = loadPlugin({ now, storage: storageWithAccounts(list), prefs: { registerProviders: false, routing: { mode, ...(options.routing || {}) } }, fetch: async () => apiResponse({}), open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: sse({ prompt_tokens: 100, completion_tokens: 10 }), done: true }), ...Object.fromEntries(Object.entries(options).filter(([k]) => k !== 'routing')) })
+  await p.settle()
+  return p
+}
+async function send(p, id, extra) {
+  const [answer] = await p.emit('network.request', request(id, extra))
+  await p.waitFor(() => p.store.get('forward-live')?.find(r => r.id && r.state !== 'running' && r.accountName))
+  return answer
+}
+const users = p => p.requests.filter(r => r.open).map(r => r.init.headers['X-User-Id'])
+async function live(p) { return (await p.sendFromPanel({ type: 'live.poll' }, m => m.type === 'live')).rows }
+
+test('concurrent rotate selections advance atomically and weight is smooth rather than batched', async () => {
+  for (const mode of ['rotate', 'weight']) {
+    const p = await boot(mode, { routing: { accounts: { a0: { weight: 5 }, a1: { weight: 1 }, a2: { weight: 1 } } } })
+    const answers = await Promise.all(Array.from({ length: 21 }, (_, i) => p.emit('network.request', request(i))))
+    assert.ok(answers.every(a => a[0].status === 200))
+    const u = users(p)
+    const counts = accounts.map(a => u.filter(x => x === a.uid).length)
+    assert.deepEqual(counts, mode === 'rotate' ? [7, 7, 7] : [15, 3, 3])
+    if (mode === 'weight') assert.ok(u.slice(0, 7).includes('u1') && u.slice(0, 7).includes('u2'))
+  }
+})
+
+for (const [mode, expected] of [['smart', 'u1'], ['order', 'u2'], ['usage', 'u2'], ['pace', 'u1'], ['pace-drain', 'u1'], ['cheap', 'u2'], ['fit', 'u1'], ['free', 'u0'], ['free-cheap', 'u0'], ['expiring', 'u0'], ['manual', 'u1']]) test('policy ranking: ' + mode, async () => {
+  const list = accounts.map((a, i) => ({ ...a, credits: { total: [10, 20, 40][i], at: now, soonest: now + [10, 1, 20][i] * hour } }))
+  const p = await boot(mode, { routing: { manual: { workbuddy: 'a1' }, accounts: { a0: { order: 2, models: { model: { price: 3, contextWindow: 4000, freeUntil: now + hour } } }, a1: { order: 1, models: { model: { price: 2, contextWindow: 1000 } } }, a2: { order: 0, models: { model: { price: 1, contextWindow: 2000 } } } } } }, list)
+  assert.equal((await send(p, mode)).status, 200)
+  assert.equal(users(p)[0], expected)
+})
+
+test('missing facts stay unknown, price zero is real, known context and disabled/model filters run first', async () => {
+  for (const mode of ['smart', 'usage', 'pace', 'cheap', 'fit', 'free', 'expiring', 'free-cheap', 'fast']) {
+    const p = await boot(mode)
+    await send(p, mode)
+    assert.equal((await live(p))[0].routing.note, 'insufficient-data', mode)
+  }
+  const p = await boot('cheap', { routing: { accounts: { a0: { enabled: false }, a1: { models: { model: { contextWindow: 1 } } }, a2: { models: { model: { price: 0, contextWindow: 1000 } } } } } })
+  await send(p, 'filters')
+  assert.equal(users(p)[0], 'u2')
+  assert.deepEqual((await live(p))[0].routing.skips.map(s => s.reason), ['disabled', 'context-too-small'])
+  assert.equal((await live(p))[0].routing.note || '', '', 'a real price zero is data, not missing')
+})
+
+test('drain does not return to the first account when it recovers; rotate keeps tool results but advances new turns', async () => {
+  const p = await boot('drain')
+  await send(p, 'first')
+  const a = p.store.get('account:a0'); p.store.set('account:a0', { ...a, credits: { total: 0, at: now } })
+  await send(p, 'second')
+  p.store.set('account:a0', a)
+  await send(p, 'third')
+  assert.deepEqual(users(p), ['u0', 'u1', 'u1'])
+  const q = await boot('rotate')
+  const first = [{ role: 'user', content: 'first anchor' }]
+  await send(q, 'anchor', { messages: first })
+  await send(q, 'tool', { messages: [...first, { role: 'assistant', content: '', tool_calls: [{ id: 'c', type: 'function', function: { name: 't', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'c', content: 'private result' }] })
+  await send(q, 'next', { messages: [...first, { role: 'assistant', content: 'done' }, { role: 'user', content: 'next turn' }] })
+  assert.deepEqual(users(q), ['u0', 'u0', 'u1'])
+})
+
+test('429 selects the next account once and a later request skips its persisted cooldown; no cross-build fallback', async () => {
+  let opens = 0
+  const p = await boot('order', { open: async () => ++opens === 1 ? { status: 429, headers: { 'Retry-After': '90' }, handle: 'limited' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'limited' ? JSON.stringify({ code: 100, msg: 'limited' }) : sse({}), done: true }) })
+  assert.equal((await send(p, 'failover')).status, 200)
+  await send(p, 'later')
+  assert.deepEqual(users(p), ['u0', 'u1', 'u1'])
+  assert.equal(p.store.get('routing-state').blocks['a0|*'].until, now + 90000)
+  const row = (await live(p)).find(r => r.routing.attempts.length === 2)
+  assert.deepEqual(row.routing.attempts.map(a => a.status), [429, 200])
+  assert.equal(row.routing.skips.length, 0)
+  const storage = Object.fromEntries(p.store)
+  const q = await boot('order', { storage })
+  await send(q, 'restart')
+  assert.equal(users(q)[0], 'u1')
+  const r = await boot('order', { routing: { accounts: { a0: { enabled: false } } } }, [accounts[0], { ...accounts[1], site: 'workbuddy-ai' }])
+  const [answer] = await r.emit('network.request', request('isolation'))
+  assert.equal(answer.status, 503); assert.equal(users(r).length, 0)
+})
+
+for (const code of [14018, 6004]) test('quota ' + code + ' has correct scope and unknown recovery is persistent, not a short frequency timer', async () => {
+  let opens = 0
+  const p = await boot('order', { open: async () => ++opens === 1 ? { status: 429, headers: { 'retry-after': '2' }, handle: 'quota' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'quota' ? JSON.stringify({ code, msg: 'quota' }) : sse({}), done: true }) })
+  await send(p, 'quota')
+  const key = 'a0|' + (code === 14018 ? '*' : 'model')
+  assert.equal(p.store.get('routing-state').blocks[key].until, 0)
+  p.clock.now += 3600000
+  await send(p, 'after-hour')
+  assert.equal(users(p).at(-1), 'u1')
+  await send(p, 'other-model', { model: 'other' })
+  assert.equal(users(p).at(-1), code === 14018 ? 'u1' : 'u0')
+  if (code === 14018) {
+    p.store.set('account:a0', { ...accounts[0], credits: { total: 50, at: p.clock.now + 1 } })
+    await send(p, 'balance-refresh')
+    assert.equal(users(p).at(-1), 'u0')
+  }
+})
+
+test('explicit quota reset, all accounts exhausted, and safe request attempt cap', async () => {
+  const list = Array.from({ length: 12 }, (_, i) => makeAccount({ id: 'x' + i, uid: 'x' + i }))
+  const p = await boot('order', { open: async () => ({ status: 429, handle: 'quota' }), read: async () => ({ data: JSON.stringify({ code: 6004, reset_at: now + hour }), done: true }) }, list)
+  const [answer] = await p.emit('network.request', request('bound'))
+  assert.equal(answer.status, 429); assert.equal(users(p).length, 8)
+  assert.equal(p.store.get('routing-state').blocks['x0|model'].until, now + hour)
+  const q = await boot('smart', {}, accounts.map(a => ({ ...a, credits: { total: 0, at: now } })))
+  const [empty] = await q.emit('network.request', request('empty'))
+  assert.equal(empty.status, 429); assert.equal(users(q).length, 0)
+})
+
+test('unknown transport, post-output stream error, gateway 401, 5xx and channel 403 never replay', async () => {
+  for (const kind of ['EOF', 'stream', 401, 500, 403]) {
+    const p = await boot('order', { open: async () => { if (kind === 'EOF') throw Error('EOF'); return { status: typeof kind === 'number' ? kind : 200, handle: 'up' } }, read: async () => ({ data: kind === 'stream' ? 'data: {"choices":[{"delta":{"content":"already sent"}}]}\n\ndata: {"error":{"message":"quota"}}\n\n' : '{"message":"gateway unavailable"}', done: true }) })
+    await send(p, kind)
+    assert.equal(users(p).length, 1, String(kind))
+    assert.equal(p.store.get('account:a0').expired, false)
+  }
+})
+
+test('live route metadata is bounded and token/body free, including names that contain another account token', async () => {
+  const p = await boot('smart', {}, [{ ...accounts[0], name: accounts[1].access }, accounts[1]])
+  await send(p, 'metadata')
+  const row = (await live(p))[0]
+  assert.equal(row.routing.mode, 'smart')
+  for (const secret of ['private-metadata', ...accounts.flatMap(a => [a.access, a.refresh])]) assert.ok(!JSON.stringify(row).includes(secret))
+})
+
+for (const [usage, expected] of [[{ prompt_tokens_details: { cached_tokens: 8 }, prompt_cache_hit_tokens: 9, cached_tokens: 0 }, 8], [{ prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 9 }, 9], [{ cache_read_input_tokens: 7 }, 7], [{ cached_tokens: 6 }, 6], [{ input_tokens_details: { cached_tokens: 5 } }, 5], [{ cacheReadInputTokens: 4 }, 4], [{ cached_tokens: 0 }, 0], [{ cached_tokens: -1 }, undefined], [{ cached_tokens: '8' }, undefined], [{ completion_tokens_details: { cached_tokens: 99 } }, undefined], [{}, undefined]]) test('input cache aliases: ' + JSON.stringify(usage), async () => {
+  const p = await boot('smart', { read: async () => ({ data: sse({ prompt_tokens: 100, ...usage }), done: true }) })
+  await send(p, 'cache')
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.cacheObserved)
+  const row = (await live(p))[0]
+  assert.equal(row.usage.cached_tokens, expected)
+  assert.equal(row.cacheObserved, true)
+})
+
+test('concurrent scoped prefs saves and model selection cannot overwrite another section', async () => {
+  const p = await boot()
+  await Promise.all([
+    p.sendFromPanel({ type: 'prefs.save', scope: 'tasks', prefs: { taskTimes: '11:15', notify: false } }),
+    p.sendFromPanel({ type: 'prefs.save', scope: 'models', prefs: { registerProviders: false, taskTimes: '00:00' } }),
+    p.sendFromPanel({ type: 'prefs.save', scope: 'general', prefs: { notify: false, registerProviders: true } }),
+    p.sendFromPanel({ type: 'models.save', site: 'workbuddy', ids: ['model'] }),
+    p.sendFromPanel({ type: 'routing.save', routing: { mode: 'rotate' } }),
+  ])
+  const prefs = p.store.get('prefs')
+  assert.equal(prefs.taskTimes, '11:15'); assert.equal(prefs.registerProviders, false); assert.equal(prefs.notify, false)
+  assert.deepEqual(prefs.models.workbuddy, ['model']); assert.equal(prefs.routing.mode, 'rotate')
+})
+
+test('fast weighs recent measured streams and explores unknown accounts without measuring nonstream calls', async () => {
+  const storage = { ...storageWithAccounts(accounts), 'routing-state': { blocks: {}, catalogs: {}, speed: { 'a0|model': { score: 10, at: now }, 'a1|model': { score: 40, at: now } } } }
+  const p = await boot('fast', { storage })
+  for (let i = 0; i < 12; i++) await send(p, 'fast-' + i, { stream: false })
+  const u = users(p), counts = accounts.map(a => u.filter(x => x === a.uid).length)
+  assert.equal(counts[2], 3, 'explore an unknown account every fifth new turn')
+  assert.ok(counts[0] > counts[1] && counts[1] > 0, JSON.stringify(counts))
+  assert.equal(p.store.get('routing-state').speed['a2|model'], undefined, 'nonstream caller does not create speed measurements')
+})
+
+test('all cooldowns return earliest Retry-After without a busy loop; explicit reset restores selection', async () => {
+  const blocks = Object.fromEntries(accounts.map((a, i) => [a.id + '|model', { reason: 'model-quota', at: now, until: now + (90 + i) * 1000 }]))
+  const p = await boot('order', { storage: { ...storageWithAccounts(accounts), 'routing-state': { blocks } } })
+  const [answer] = await p.emit('network.request', request('all-cooling'))
+  assert.equal(answer.status, 429); assert.equal(answer.headers['retry-after'], '90'); assert.equal(users(p).length, 0)
+  p.clock.now += 91000
+  await send(p, 'reset')
+  assert.equal(users(p)[0], 'u0')
+})
+
+test('model availability is confirmed per account before chat and retained for the next request', async () => {
+  const p = await boot('order', { fetch: async (url, init) => apiResponse({ agents: [{ name: 'cli', models: init.headers['X-User-Id'] === 'u0' ? ['other'] : ['model'] }], models: [{ id: 'model', name: 'Model' }, { id: 'other', name: 'Other' }] }) })
+  assert.equal((await send(p, 'catalog')).status, 200)
+  await send(p, 'catalog-later')
+  assert.deepEqual(users(p), ['u1', 'u1'])
+  const row = (await live(p)).find(r => r.routing.attempts.length === 2)
+  assert.equal(row.routing.attempts[0].reason, 'model-unavailable')
+})
+
+test('stream quota never replays but subsequent requests avoid it; explicit sign-in restores quota scope', async () => {
+  const p = await boot('order', { read: async () => ({ data: 'data: ' + JSON.stringify({ error: { code: 6004, message: 'model quota' } }) + '\n\n', done: true }) })
+  await send(p, 'stream-quota')
+  await p.waitFor(() => p.store.get('routing-state')?.blocks['a0|model'])
+  assert.equal(users(p).length, 1)
+  const q = await boot('order', { storage: Object.fromEntries(p.store) })
+  await send(q, 'after-stream')
+  assert.equal(users(q)[0], 'u1')
+  q.store.set('account:a0', { ...accounts[0], loginAt: now + 1 })
+  await send(q, 'relogin')
+  assert.equal(users(q).at(-1), 'u0')
+})
+
+test('403 remains nonretryable even if its payload contains a quota code, and logical stats count failover once', async () => {
+  const p = await boot('order', { open: async () => ({ status: 403, handle: 'up' }), read: async () => ({ data: JSON.stringify({ code: 6004, message: 'unapproved channel' }), done: true }) })
+  const answer = await send(p, 'forbidden')
+  assert.equal(answer.status, 403); assert.equal(users(p).length, 1)
+  let count = 0
+  const q = await boot('order', { open: async () => ({ status: ++count === 1 ? 429 : 200, handle: count === 1 ? 'quota' : 'up' }), read: async h => ({ data: h === 'quota' ? JSON.stringify({ code: 14018 }) : sse({}), done: true }) })
+  await send(q, 'logical')
+  await q.waitFor(() => q.store.get('forward-live')?.[0]?.state === 'done')
+  const snap = await q.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
+  assert.equal(snap.data.forward.stats.started, 1); assert.equal(snap.data.forward.stats.finished, 1); assert.equal(snap.data.forward.stats.failed, 0)
+})
+
+test('fresh authoritative context filters before chat without permanently blocking smaller requests', async () => {
+  const p = await boot('order', { fetch: async (url, init) => apiResponse({ agents: [{ name: 'cli', models: ['model'] }], models: [{ id: 'model', maxInputTokens: init.headers['X-User-Id'] === 'u0' ? 20 : 1000 }] }) })
+  await send(p, 'large-context', { max_tokens: 100 })
+  assert.equal(users(p)[0], 'u1')
+  await send(p, 's')
+  assert.equal(users(p).at(-1), 'u0')
+  assert.equal(p.store.get('routing-state').blocks['a0|model'], undefined)
+})
+
+test('conflicting path/prefix builds are rejected before any upstream request', async () => {
+  const p = await boot('order')
+  const [answer] = await p.emit('network.request', request('conflict', { model: 'workbuddy-ai:model' }))
+  assert.equal(answer.status, 400); assert.equal(users(p).length, 0)
+})
+
+test('equal real model facts show no-difference and an unknown quota reset emits no frequency Retry-After', async () => {
+  const p = await boot('cheap', { routing: { accounts: Object.fromEntries(accounts.map(a => [a.id, { models: { model: { price: 2 } } }])) } })
+  await send(p, 'equal')
+  assert.equal((await live(p))[0].routing.note, 'same-model-no-difference')
+  const q = await boot('order', { open: async () => ({ status: 429, headers: { 'retry-after': '2' }, handle: 'up' }), read: async () => ({ data: JSON.stringify({ code: 14018 }), done: true }) }, [accounts[0]])
+  const [answer] = await q.emit('network.request', request('unknown-reset'))
+  assert.equal(answer.status, 429); assert.equal(answer.headers['retry-after'], undefined)
+})
+
+test('disabled accounts are skipped by routing, all-disabled returns clear error, and unqualified site picks build with enabled account', async () => {
+  const cn = makeAccount({ id: 'cn0', uid: 'u-cn0', name: 'CN Disabled', site: 'workbuddy', expires: now + 86400000 })
+  const intl = makeAccount({ id: 'ai0', uid: 'u-ai0', name: 'AI Enabled', site: 'workbuddy-ai', expires: now + 86400000 })
+
+  // All CN accounts disabled -> explicit CN path returns 503 with disabled skip and never sends upstream.
+  const p = await boot('smart', { routing: { accounts: { cn0: { enabled: false } } } }, [cn, intl])
+  const [cnOnly] = await p.emit('network.request', request('cn-disabled'))
+  assert.equal(cnOnly.status, 503)
+  assert.equal(users(p).length, 0)
+  const cnRow = (await live(p))[0]
+  assert.deepEqual(cnRow.routing.skips.map((s) => s.reason), ['disabled'])
+
+  // Unqualified path (/v1/chat/completions) with CN disabled & AI enabled picks workbuddy-ai automatically.
+  const [unq] = await p.emit('network.request', {
+    id: 'route-unqualified',
+    method: 'POST',
+    path: '/v1/chat/completions',
+    body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hello' }] }),
+  })
+  assert.equal(unq.status, 200)
+  await p.waitFor(() => p.store.get('forward-live')?.find((r) => r.accountName === 'AI Enabled' && r.state === 'done'))
+  assert.deepEqual(users(p), ['u-ai0'])
+
+  // When both CN and AI are disabled, unqualified request returns 503 and sends nothing upstream.
+  const q = await boot('smart', { routing: { accounts: { cn0: { enabled: false }, ai0: { enabled: false } } } }, [cn, intl])
+  const [allOff] = await q.emit('network.request', {
+    id: 'route-all-disabled',
+    method: 'POST',
+    path: '/v1/chat/completions',
+    body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hello' }] }),
+  })
+  assert.equal(allOff.status, 503)
+  assert.equal(users(q).length, 0)
+})

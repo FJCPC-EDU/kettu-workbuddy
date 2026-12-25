@@ -29,6 +29,7 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   assert.ok(ext.permissions.includes('tools'))
   assert.ok(ext.permissions.includes('network.listen'))
   assert.ok(ext.permissions.includes('network.custom'))
+  assert.ok(ext.permissions.includes('network:*'), 'network:* allows official underscore monitor headers')
   assert.equal(ext.background.start, true)
   // Only one plugin-page setting remains: the prefilled relay origin (all other settings are in the panel).
   assert.deepEqual(ext.settings.map((s) => s.key), ['relay_origin'])
@@ -92,6 +93,7 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
   assert.equal(stored.access, token)
   assert.equal(stored.refresh, 'refresh-1')
   assert.equal(stored.uid, 'u-1')
+  assert.equal(stored.identity, 'desktop')
   // Nothing shown to the panel contains a token.
   const postedText = JSON.stringify(plugin.posted.map((p) => p.message))
   assert.ok(!postedText.includes(token))
@@ -246,4 +248,62 @@ test('accounts tool lists accounts without tokens', async () => {
   assert.ok(text.includes('连登 6 天'))
   assert.ok(!text.includes(account.access))
   assert.ok(!text.includes(account.refresh))
+})
+
+test('wbTick silently renews near-expiry tokens even for routing-disabled accounts with autoCheckin/autoTasks off', async () => {
+  const now = Date.now()
+  const nearDisabled = makeAccount({
+    id: 'wb_disabled_near',
+    name: '停用待续签',
+    access: 'old-access-disabled',
+    refresh: 'old-refresh-disabled',
+    expires: now + 15 * 60 * 1000, // 15 min left (< 30 min window, > 60s WB_EARLY_MS)
+  })
+  const farAccount = makeAccount({
+    id: 'wb_far',
+    name: '远期账号',
+    access: 'far-access',
+    refresh: 'far-refresh',
+    expires: now + 4 * 3600 * 1000, // 4 hours left -> should not refresh
+  })
+  const expiredAccount = makeAccount({
+    id: 'wb_expired',
+    name: '已过期账号',
+    expired: true,
+    expires: now - 1000,
+  })
+  let refreshes = []
+  const fetch = async (url, init) => {
+    const path = new URL(url).pathname
+    if (path === '/v2/plugin/auth/token/refresh') {
+      refreshes.push(init.headers['X-Refresh-Token'])
+      return apiResponse({ accessToken: 'fresh-access-disabled', refreshToken: 'fresh-refresh-disabled', expiresIn: 7200 })
+    }
+    return apiResponse({})
+  }
+  const plugin = loadPlugin({
+    now,
+    storage: storageWithAccounts([nearDisabled, farAccount, expiredAccount]),
+    prefs: {
+      registerProviders: false,
+      autoCheckin: false,
+      autoTasks: false,
+      routing: { mode: 'smart', accounts: { wb_disabled_near: { enabled: false } }, manual: {} },
+    },
+    fetch,
+  })
+  await plugin.settle()
+  // Trigger background wake (wbTick)
+  await plugin.emit('background.wake')
+  assert.deepEqual(refreshes, ['old-refresh-disabled'])
+  const renewed = plugin.store.get('account:wb_disabled_near')
+  assert.equal(renewed.access, 'fresh-access-disabled')
+  assert.equal(renewed.refresh, 'fresh-refresh-disabled')
+  assert.ok(renewed.expires >= now + 7000 * 1000)
+  // A second tick immediately after does not re-refresh because expires is now far out.
+  await plugin.emit('background.wake')
+  assert.equal(refreshes.length, 1)
+  // Far account and expired account were untouched.
+  assert.equal(plugin.store.get('account:wb_far').access, 'far-access')
+  assert.equal(plugin.store.get('account:wb_expired').expired, true)
 })

@@ -8,12 +8,13 @@ function wbOverviewData(snap) {
   const rows = []
   const today = wbDay()
   for (const a of snap.accounts) {
+    const routingOn = a.routingEnabled !== false
     rows.push({
       id: 'acc:' + a.id,
       title: a.name,
       subtitle: a.siteName + (a.credits ? ' · 积分 ' + a.credits.total : '') + (a.streak ? ' · 连登 ' + a.streak.days + ' 天' : ''),
       badges: [
-        { text: a.expired ? '已过期' : '正常', tone: a.expired ? 'danger' : 'success' },
+        { text: a.expired ? '已过期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
         { text: a.siteShort, tone: 'info' },
       ],
       end: a.checkin && a.checkin.day === today ? wbCheckinLabel(a.checkin) : '今日未签到',
@@ -89,6 +90,9 @@ function wbToolAccountsText(accounts) {
   return accounts
     .map((a) => {
       const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? '已过期，需要重新登录' : '登录正常']
+      parts.push(a.routingEnabled === false ? '未启用路由（仅签到/任务/续签）' : '已启用路由')
+      parts.push('identity: ' + a.identity + '（' + ({ desktop: '桌面端', vscode: 'VSCode 扩展', cli: '独立 CLI' }[a.identity]) + '）')
+      if (a.identityRisk) parts.push(a.identityWarning)
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
       if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))
@@ -99,7 +103,8 @@ function wbToolAccountsText(accounts) {
 }
 
 exports.accounts = async () => {
-  const accounts = (await wbListAccounts()).map(wbPublicAccount)
+  const [rawAccounts, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+  const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
   return wbToolAccountsText(accounts)
 }
 
@@ -157,7 +162,9 @@ exports.status = async () => {
           ? '已注入占位（等待登录账号）'
           : p.placeholder === 'no-model'
             ? '已注入占位（未勾选模型）'
-            : '已接入转发（' + p.models + ' 个模型，' + (p.source === 'catalog' ? '来自模型目录' : '内置列表') + '）'
+            : p.placeholder === 'error'
+              ? '已注入占位（模型目录读取失败，请在 WorkBuddy 面板同步模型目录）'
+              : '已接入转发（' + p.models + ' 个模型，来自模型目录' + (p.catalogStale ? '；上次刷新失败：' + (p.lastError || '') : '') + '）'
     lines.push('模型供应商 ' + p.name + '：' + stateText)
   }
   if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')

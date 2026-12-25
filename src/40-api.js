@@ -219,9 +219,6 @@ async function wbFetchStreak(account) {
 // and show live badges (新 / 限时 / 免费) the way WorkBuddy's own picker does.
 
 // "x0.11", "0.50x", "0.34 credits", "0" are rates; "" (Auto) floats with the task.
-// WorkBuddy's own picker also marks a few recent models as new when its config has no tag yet.
-const WB_NEW_MODEL_IDS = ['kimi-k3.2-flash']
-
 function wbCreditsRate(credits) {
   const s = String(credits === undefined || credits === null ? '' : credits)
     .trim()
@@ -450,7 +447,7 @@ function wbCatalogFromConfig(cfg, opts) {
         maxOutputTokens: maxOut > 0 && maxOut <= 100000000 ? maxOut : 0,
         reasoning: !!d.reasoning,
         desc: en ? d.descriptionEn || d.descriptionZh || '' : d.descriptionZh || d.descriptionEn || '',
-        isNew: tags.some((t) => typeof t === 'string' && t.indexOf('badge:new') === 0) || WB_NEW_MODEL_IDS.indexOf(id) >= 0,
+        isNew: tags.some((t) => typeof t === 'string' && t.indexOf('badge:new') === 0),
         promos: promos[id] || [],
       }),
     )
@@ -462,7 +459,6 @@ function wbCatalogFromConfig(cfg, opts) {
 /** Panel view of one catalogue row at `now`: live 新 / 限时 / 免费 badges and the tooltip note. */
 function wbModelOption(row, now) {
   if (!row || typeof row !== 'object') return null
-  if (row.dev === undefined) return { id: String(row.id || ''), name: String(row.name || row.id || ''), title: String(row.title || row.name || row.id || ''), sub: '', dev: wbDevOf(row.id, row.name), rate: null, free: false, contextWindow: Number(row.contextWindow) || 0, desc: '', isNew: false, tags: [], promo: null, promoNote: '' }
   const promo = wbLivePromoOf(row.promos, now)
   const rate = typeof row.rate === 'number' ? row.rate : null
   const free = rate === 0 || !!(promo && promo.free)
@@ -474,7 +470,7 @@ function wbModelOption(row, now) {
     name: row.name || row.id,
     title: row.title || row.name || row.id,
     sub: row.sub || '',
-    dev: row.dev || 'other',
+    dev: row.dev || wbDevOf(row.id, row.name),
     rate: rate,
     free: free,
     contextWindow: Number(row.contextWindow) || 0,
@@ -496,9 +492,11 @@ function wbProviderModelOf(row) {
 }
 
 async function wbModelCatalog(account) {
-  const site = wbSite(account.site)
+  const site = wbForwardSite(account)
   const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
-  return wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
+  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
+  await wbRouteCatalog(account, rows)
+  return rows
 }
 
 /** What to send to /v2/report when a channel names the client that reports (see wbChannel). */

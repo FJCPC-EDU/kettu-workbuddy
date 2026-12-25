@@ -31,11 +31,13 @@ if (!browser) {
 }
 
 const shots = [
+  { file: 'live.png', query: 'tab=live', width: 860, height: 1180 },
+  { file: 'live-mobile.png', query: 'tab=live&theme=dark&lang=en', width: 390, height: 844, mobile: true },
   { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 860 },
-  { file: 'tasks.png', query: 'tab=tasks', width: 1080, height: 900 },
-  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1240 },
+  { file: 'tasks.png', query: 'tab=tasks', width: 1080, height: 1600 },
+  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1550 },
   { file: 'settings.png', query: 'tab=settings', width: 1080, height: 860 },
-  { file: 'dark.png', query: 'tab=provider&theme=dark', width: 1080, height: 1240 },
+  { file: 'dark.png', query: 'tab=provider&theme=dark', width: 1080, height: 1550 },
   { file: 'mobile.png', query: 'tab=provider', width: 390, height: 844, mobile: true },
 ]
 
@@ -137,5 +139,5 @@ try {
   if (chrome) chrome.kill()
   preview.kill()
   await sleep(300)
-  rmSync(work, { recursive: true, force: true })
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
 }

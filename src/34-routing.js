@@ -1,0 +1,233 @@
+// Account routing. Only bounded metadata is persisted; never prompts or credentials.
+'use strict'
+
+const WB_ROUTE_MODES = ['smart', 'order', 'drain', 'pace-drain', 'rotate', 'usage', 'pace', 'weight', 'fast', 'cheap', 'expiring', 'free-cheap', 'fit', 'free', 'manual']
+let wbRouteQueue = Promise.resolve()
+let wbRouteData = null
+const wbRouteTurns = new Map()
+
+function wbRouteAtomic(fn) {
+  const task = wbRouteQueue.then(async () => {
+    if (!wbRouteData) {
+      const saved = await wbStoreGet('routing-state', {})
+      wbRouteData = { blocks: saved.blocks || {}, cursors: {}, catalogs: saved.catalogs || {}, speed: saved.speed || {} }
+    }
+    return fn(wbRouteData)
+  })
+  wbRouteQueue = task.catch(() => {})
+  return task
+}
+
+function wbRoutePrefs(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {}
+  const out = { mode: WB_ROUTE_MODES.includes(s.mode) ? s.mode : 'smart', accounts: {} }
+  for (const id of Object.keys(s.accounts || {}).slice(0, 200)) {
+    const a = s.accounts[id] || {}, row = {}
+    row.enabled = a.enabled !== false
+    row.order = Number.isFinite(a.order) ? Math.max(0, Math.min(10000, Math.floor(a.order))) : 0
+    row.weight = Number.isFinite(a.weight) ? Math.max(1, Math.min(1000, Math.floor(a.weight))) : 1
+    // These are explicitly user supplied, per-model facts. No invented prices or free tiers.
+    row.models = {}
+    for (const model of Object.keys(a.models || {}).slice(0, 100)) {
+      const v = a.models[model] || {}, m = {}
+      for (const k of ['price', 'contextWindow', 'freeUntil']) if (typeof v[k] === 'number' && Number.isFinite(v[k]) && v[k] >= 0) m[k] = v[k]
+      if (typeof v.available === 'boolean') m.available = v.available
+      row.models[model.slice(0, 150)] = m
+    }
+    out.accounts[id.slice(0, 100)] = row
+  }
+  out.manual = {}
+  for (const site of WB_SITE_IDS) out.manual[site] = String((s.manual || {})[site] || '').slice(0, 100)
+  return out
+}
+
+async function wbRoutePersist(d) {
+  // Bound catalogs and measurements, without silently discarding active quota restrictions.
+  for (const name of ['catalogs', 'speed']) {
+    for (const key of Object.keys(d[name]).slice(0, Math.max(0, Object.keys(d[name]).length - 1000))) delete d[name][key]
+  }
+  while (wbForwardBytes(JSON.stringify(d.catalogs)) > 400000) delete d.catalogs[Object.keys(d.catalogs)[0]]
+  // If a very large model-level block map fills storage, conservatively collapse
+  // one account to an unknown-reset account block, recoverable by explicit refresh/sign-in.
+  while (Object.keys(d.blocks).length > 1000) {
+    const key = Object.keys(d.blocks).find((k) => !k.endsWith('|*'))
+    if (!key) break
+    const id = key.split('|')[0], block = d.blocks[key]
+    for (const k of Object.keys(d.blocks)) if (k.split('|')[0] === id) delete d.blocks[k]
+    d.blocks[id + '|*'] = Object.assign({}, block, { reason: 'quota-state-capacity', until: 0 })
+  }
+  await wbStoreSet('routing-state', { blocks: d.blocks, catalogs: d.catalogs, speed: d.speed })
+}
+
+async function wbRouteCatalog(account, models) {
+  if (!models.length) return
+  return wbRouteAtomic(async (d) => {
+    d.catalogs[account.id] = { at: Date.now(), identity: wbIdentityOf(account), models: models.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
+    await wbRoutePersist(d)
+  })
+}
+
+function wbRouteHeader(headers, name) {
+  const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name)
+  return key ? String(headers[key]) : ''
+}
+
+function wbRouteReset(value, now) {
+  if (value === undefined || value === null || value === '') return 0
+  let n = Number(value)
+  if (Number.isFinite(n) && n > 0) n = n < 1e12 ? n * 1000 : n
+  else n = Date.parse(String(value))
+  return Number.isFinite(n) && n > now ? n : 0
+}
+
+function wbRouteRefusal(status, headers, text) {
+  const parsed = wbJsonParse(text || ''), env = parsed.ok && parsed.value || {}
+  const e = env.error && typeof env.error === 'object' ? env.error : env
+  const code = String(e.code === undefined ? env.code || '' : e.code)
+  const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
+  const reset = wbRouteReset(e.reset_at || e.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt, now)
+  const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
+  if (status === 403 || WB_REFUSED.test(text || '') || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) return { reason: 'restricted', until: 0, scope: 'account', safe: false }
+  if (code === '14018') return { reason: 'balance-exhausted', until: reset, scope: 'account', safe: true }
+  if (code === '6004') return { reason: 'model-quota', until: reset, scope: 'model', safe: true }
+  // A channel / risk rejection stops this request; it never triggers identity changes or replay.
+  if (status === 429) return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
+  if (status === 401 && (code === '12153' || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
+  if (status === 401 && /invalid_token/i.test(wbRouteHeader(headers, 'www-authenticate'))) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: true }
+  return null
+}
+
+async function wbRouteBlock(account, model, refusal) {
+  if (!refusal) return
+  return wbRouteAtomic(async (d) => {
+    d.blocks[account.id + '|' + (refusal.scope === 'model' ? model : '*')] = { reason: refusal.reason, until: refusal.until || 0, at: Date.now(), balanceAt: Number((account.credits || {}).at) || 0, loginAt: account.loginAt || 0 }
+    await wbRoutePersist(d)
+  })
+}
+
+function wbRouteBlocked(d, a, model, now) {
+  for (const key of [a.id + '|*', a.id + '|' + model]) {
+    const b = d.blocks[key]
+    if (!b) continue
+    const balance = a.credits || {}
+    const recovered = b.reason === 'balance-exhausted' && balance.at > b.balanceAt && balance.at >= b.at && balance.total > 0
+    if ((b.until && now >= b.until) || recovered || (a.loginAt || 0) > (b.loginAt || 0)) { delete d.blocks[key]; continue }
+    return b
+  }
+  return null
+}
+
+async function wbRouteRecover(id) {
+  // Explicit user refresh can clear unknown model/channel restrictions, never a known empty balance.
+  return wbRouteAtomic(async (d) => {
+    for (const k of Object.keys(d.blocks)) if (k.split('|')[0] === id && !d.blocks[k].until && d.blocks[k].reason !== 'balance-exhausted') delete d.blocks[k]
+    await wbRoutePersist(d)
+  })
+}
+
+function wbRouteAccountEnabled(routing, id) {
+  const opt = routing && routing.accounts && routing.accounts[id]
+  return !opt || opt.enabled !== false
+}
+
+async function wbRouteSelect(body, path, tried, turnKey) {
+  const picked = await wbForwardPick(body, path)
+  return wbRouteAtomic(async (d) => {
+    const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    const p = prefs.routing, now = Date.now()
+    // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
+    const site = picked.siteId || (all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai')
+    const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
+    let next = 0
+    const ctx = wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
+    for (const a of pool) {
+      const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1, models: {} }
+      const supplied = opt.models[model] || {}, cat = d.catalogs[a.id]
+      const known = cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
+      const row = known && known.find((m) => m.id === model)
+      const capacity = (row && row.contextWindow) || supplied.contextWindow || 0
+      const block = wbRouteBlocked(d, a, model, now)
+      const balance = a.credits && Number.isFinite(a.credits.total) ? a.credits.total : null
+      // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
+      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : balance !== null && balance <= 0 ? 'balance-empty' : supplied.available === false || (known && !row) ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      if (reason) {
+        skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
+        if (block && block.until && (!next || block.until < next)) next = block.until
+        continue
+      }
+      const expiry = a.credits && (a.credits.soonest > now ? a.credits.soonest : a.credits.resets > now ? a.credits.resets : 0) || 0
+      const speed = d.speed[a.id + '|' + model]
+      const promo = row ? wbLivePromoOf(row.promos, now) : null
+      candidates.push({ a, opt, balance, expiry, capacity, price: supplied.price, free: supplied.price === 0 || supplied.freeUntil > now || !!(row && row.rate === 0) || !!(promo && promo.free), freeUntil: supplied.freeUntil > now ? supplied.freeUntil : promo && promo.free && promo.until > now ? promo.until : 0, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
+    }
+    const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
+    if (!candidates.length) return { siteId: site, model, trace, error: '没有可用账号，请登录或刷新受限账号 / No available account; sign in or refresh restricted accounts', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
+    const key = site + '|' + model + '|' + p.mode
+    if (!d.cursors[key]) d.cursors[key] = { index: 0, current: '', weights: {}, count: 0 }
+    const cursor = d.cursors[key]
+    const asc = (x, y) => (x === null || x === undefined || !Number.isFinite(x) ? Infinity : x) - (y === null || y === undefined || !Number.isFinite(y) ? Infinity : y)
+    const order = (a, b) => a.opt.order - b.opt.order || pool.indexOf(a.a) - pool.indexOf(b.a)
+    const smart = (a, b) => asc(a.expiry || null, b.expiry || null) || order(a, b)
+    candidates.sort(order)
+    for (const [k, v] of wbRouteTurns) if (now - v.at > 30 * 60000) wbRouteTurns.delete(k)
+    const stickyKey = key + '|' + turnKey
+    const sticky = turnKey && wbRouteTurns.get(stickyKey)
+    let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
+    if (chosen) trace.reason = 'same-turn'
+    if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
+    if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
+    if (!chosen) {
+      switch (p.mode) {
+        case 'smart': case 'drain': candidates.sort(smart); break
+        case 'usage': candidates.sort((a, b) => asc(a.balance === null ? null : -a.balance, b.balance === null ? null : -b.balance) || order(a, b)); break
+        case 'pace': case 'pace-drain': candidates.sort((a, b) => asc(a.pace === null ? null : -a.pace, b.pace === null ? null : -b.pace) || smart(a, b)); break
+        case 'cheap': candidates.sort((a, b) => asc(a.price, b.price) || smart(a, b)); break
+        case 'fit': candidates.sort((a, b) => asc(a.capacity || null, b.capacity || null) || smart(a, b)); break
+        case 'free': case 'free-cheap': case 'expiring': candidates.sort((a, b) => Number(b.free) - Number(a.free) || (p.mode === 'expiring' && a.free && b.free ? asc(a.freeUntil || null, b.freeUntil || null) : 0) || (p.mode === 'free-cheap' ? asc(a.price, b.price) : 0) || smart(a, b)); break
+        case 'rotate': { const i = cursor.index++ % candidates.length; chosen = candidates[i]; break }
+        case 'weight': {
+          let total = 0
+          for (const c of candidates) { total += c.opt.weight; cursor.weights[c.a.id] = (cursor.weights[c.a.id] || 0) + c.opt.weight }
+          chosen = candidates.reduce((a, b) => cursor.weights[a.a.id] >= cursor.weights[b.a.id] ? a : b)
+          cursor.weights[chosen.a.id] -= total
+          break
+        }
+        case 'fast': {
+          const unknown = candidates.filter((c) => !c.speed)
+          candidates.sort((a, b) => asc(a.speed ? a.speed.score : null, b.speed ? b.speed.score : null) || order(a, b))
+          if (unknown.length && cursor.count++ % 5 === 0) chosen = unknown[cursor.index++ % unknown.length]
+          if (!chosen && candidates.some((c) => c.speed)) {
+            const measured = candidates.filter((c) => c.speed)
+            const fastest = Math.max(1, measured[0].speed.score)
+            let total = 0
+            for (const c of measured) { const weight = Math.max(1, Math.round(100 * fastest / Math.max(1, c.speed.score))); total += weight; cursor.weights[c.a.id] = (cursor.weights[c.a.id] || 0) + weight }
+            chosen = measured.reduce((a, b) => cursor.weights[a.a.id] >= cursor.weights[b.a.id] ? a : b)
+            cursor.weights[chosen.a.id] -= total
+          }
+          break
+        }
+      }
+      chosen = chosen || candidates[0]
+      trace.reason = p.mode
+    }
+    const dimensions = { smart: 'expiry', drain: 'expiry', usage: 'balance', pace: 'pace', 'pace-drain': 'pace', cheap: 'price', fit: 'capacity', expiring: 'freeUntil', 'free-cheap': 'price', free: 'free', fast: 'speed' }
+    const dimension = dimensions[p.mode]
+    if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil', 'free'].includes(dimension) && !c[dimension]))) trace.note = 'insufficient-data'
+    else if (dimension && candidates.length > 1 && candidates.every((c) => c[dimension] === candidates[0][dimension])) trace.note = 'same-model-no-difference'
+    cursor.current = chosen.a.id
+    if (turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
+    while (Object.keys(d.cursors).length > 256) delete d.cursors[Object.keys(d.cursors)[0]]
+    return { account: chosen.a, siteId: site, model, trace }
+  })
+}
+
+async function wbRouteSpeed(account, model, live, usage, success) {
+  if (!success || !live || !live.stream || !Number.isFinite(live.tFirstByteMs) || !(usage.completion_tokens > 0)) return
+  return wbRouteAtomic(async (d) => {
+    const key = account.id + '|' + model
+    const score = Math.max(0, live.tFirstByteMs - (live.tPreparedMs || 0)) + Math.max(0, live.durationMs - live.tFirstByteMs) / usage.completion_tokens
+    const old = d.speed[key]
+    d.speed[key] = { score: old ? old.score * 0.7 + score * 0.3 : score, at: Date.now() }
+    await wbRoutePersist(d)
+  })
+}

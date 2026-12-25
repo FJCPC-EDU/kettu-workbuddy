@@ -1,16 +1,91 @@
-<p align="center"><img src="./assets/icon.svg" width="96" height="96" alt="WorkBuddy"></p>
+<p align="center">
+  <a href="https://github.com/FJCPC-EDU/kettu-workbuddy"><img src="./assets/icon.svg" width="96" height="96" alt="kettu-workbuddy 图标"></a>
+</p>
 
-# kettu-workbuddy
+<h1 align="center">kettu-workbuddy</h1>
 
-把 **WorkBuddy**（腾讯 WorkBuddy 国内版，`copilot.tencent.com`）与 **WorkBuddy AI**（国际版，`www.workbuddy.ai`）接入 Kettu 的插件。版本 0.4.0 · [更新日志](./CHANGELOG.md) · 仓库 <https://github.com/FJCPC-EDU/kettu-workbuddy>
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.4.8-1f6feb" alt="版本 0.4.8">
+  <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
+  <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
+  <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
+</p>
 
-- **多账号登录与续期**：在面板里选择国内版 / 国际版添加账号，浏览器里完成 Official 登录页后自动收取令牌；可以同时登录多个账号（个人、团队 / 企业、两个版本），令牌到期前自动续期。
+<p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
+
+<p align="center">版本 0.4.8 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+
+- **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
 - **成长任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后两者默认关闭）。
-- **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入模型目录，可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
-- **自己的面板**：左侧栏有 **WorkBuddy** 页面（`sidebar.page`，使用 WorkBuddy 鲸鱼 logo），会话右侧边栏的「Plugins」里有 **WorkBuddy** 面板（`pane: true`）；两者是同一个面板，含「账号 / 任务 / 模型 / 设置 / 记录」五个页签。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」。
+- **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入真实的模型目录并每 60 分钟重新读取一次（没有内置模型列表），可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
+- **自己的面板**：左侧栏有 **WorkBuddy** 页面（`sidebar.page`，使用 WorkBuddy 鲸鱼 logo），会话右侧边栏的「Plugins」里有 **WorkBuddy** 面板（`pane: true`）；两者是同一个面板，含「账号 / 任务 / 模型 / 设置 / 记录 / 实时」六个页签。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」。
 
 登录与签到流程参考 [magpie-community/plugins · packages/workbuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)。
+
+---
+
+## 架构与数据流
+
+```mermaid
+flowchart LR
+  subgraph K["Kettu 宿主"]
+    UI["WorkBuddy 面板<br/>账号 / 任务 / 模型 / 设置 / 记录 / 实时"]
+    AG["智能体<br/>accounts · checkin · run_tasks · status"]
+    PV["模型设置 → 模型供应商<br/>WorkBuddy (国内版) / WorkBuddy AI"]
+  end
+
+  subgraph P["kettu-workbuddy 插件（QuickJS 沙箱）"]
+    STORE["插件存储<br/>账号令牌 · prefs · 任务记录 · forward-live"]
+    AUTH["登录与令牌续期<br/>20-auth / 33-identity"]
+    TASKQ["任务引擎与定时<br/>30-events / 50-tasks / 65-jobs"]
+    RELAY["本机转发监听<br/>127.0.0.1:57675<br/>35-forward"]
+  end
+
+  subgraph W["WorkBuddy 官方 API（仅这些域名）"]
+    CN["国内版<br/>copilot.tencent.com<br/>www.workbuddy.cn / www.codebuddy.cn<br/>open.workbuddy.cn"]
+    INTL["国际版<br/>www.workbuddy.ai"]
+  end
+
+  UI -- "ui.message / prefs" --> STORE
+  UI -- "打开登录页" --> AUTH
+  UI -- "手动任务 / 签到" --> TASKQ
+  AG --> AUTH
+  AG --> TASKQ
+  PV -- "OpenAI 兼容请求<br/>/v1/chat/completions" --> RELAY
+  RELAY -- "取令牌" --> STORE
+  RELAY -- "按官方格式包装后转发" --> CN
+  RELAY --> INTL
+  AUTH <--> CN
+  AUTH <--> INTL
+  TASKQ <--> CN
+  TASKQ <--> INTL
+  RELAY -- "寄存器 / 事件（脱敏）" --> STORE
+```
+
+插件运行在 Kettu 的 QuickJS 沙箱中：所有网络请求经 `kettu.call('network.fetch', …)` 发出，只允许访问上面列出的 WorkBuddy 官方域名；浏览器登录由 `system.open` 打开。模型请求永远不会离开本机直达上游——它先进入插件在本机开的 OpenAI 兼容监听（`127.0.0.1:57675`），由插件换成已登录账号的 OAuth 令牌并补齐官方客户端的请求头与包装后再转发。
+
+## 界面截图
+
+> 以下截图由 `npm run screenshots` 用演示数据渲染（浅色 / 深色 / 手机宽度），账号、模型、积分与记录全部为虚构数据。
+
+| 实时（Live） | 账号 |
+| :---: | :---: |
+| ![实时页：最近 200 条转发记录、统计与查找](.kettu/screenshots/live.png) | ![账号页：多账号、积分、签到与转发身份](.kettu/screenshots/accounts.png) |
+| **实时页** —— 路由决策视图（请求路由、KPI、耗时拆解、上下文组成）与紧凑请求列表，不存对话正文。 | **账号页** —— 国内版 / 国际版多账号、积分余额、今日已用积分、每日签到、过期状态与每账号转发身份。 |
+| **模型** | **任务** |
+| ![模型页：按开发商分组的点选胶囊与筛选](.kettu/screenshots/models.png) | ![任务页：执行全部、成长任务、猫猫旅行与连登福利](.kettu/screenshots/tasks.png) |
+| **模型页** —— 按开发商分组、搜索与筛选（全部 / 仅所选 / 每系最新 / 仅免费），点选胶囊决定 Kettu 能看到哪些模型。 | **任务页** —— 执行全部 / 成长任务 / 补领 / 猫猫旅行 / 连登福利 / 夜猫子 / 单任务，带进度条与结果记录。 |
+| **设置** | **深色主题** |
+| ![设置页：系统通知开关](.kettu/screenshots/settings.png) | ![深色主题下的 WorkBuddy 面板](.kettu/screenshots/dark.png) |
+| **设置页** —— 系统通知；自动签到与任务选项在任务页，供应商注入与路由在模型页。 | **深色主题** —— 所有页签沿用 Kettu 主题令牌，与宿主浅色 / 深色外观一致。 |
+
+<p align="center">
+  <img src=".kettu/screenshots/mobile.png" width="240" alt="手机宽度下的 WorkBuddy 面板">
+  <img src=".kettu/screenshots/live-mobile.png" width="240" alt="手机宽度下的实时页">
+</p>
+
+<p align="center"><sub>手机 / 窄栏宽度：面板同时适配左侧栏宽页与会话右侧边栏窄栏，表格自动折行并收起次要列。</sub></p>
 
 ---
 
@@ -35,7 +110,7 @@
 
 ### 上架信息（Marketplace）
 
-- `.kettu/listing.json`：语言、名称、一行简介、分类 `automation`、标签、图标 `assets/icon.png`、6 张截图、中英文示例请求、英文 / 中文名称与简介、主页、MIT 许可。
+- `.kettu/listing.json`：语言、名称、一行简介、分类 `automation`、标签、图标 `assets/icon.png`、8 张截图、中英文示例请求、英文 / 中文名称与简介、主页、MIT 许可。
 - `assets/icon.png`（512×512，透明圆角）与 `assets/icon.svg` 由 WorkBuddy 鲸鱼 logo 生成；`sh.kettu/icon.svg` 是侧边栏按钮用的单色版本。`npm run icon` 可重新生成 PNG。
 - `.kettu/screenshots/*.png` 由 `npm run screenshots` 从面板预览（`npm run preview`）用 Kettu 主题令牌渲染（浅色 / 深色 / 手机宽度），演示数据全部虚构。
 - `CHANGELOG.md` 记录各版本变更；`marketplace_check` 当前结果：`ready: true`，无问题项。
@@ -51,12 +126,20 @@
 3. 在浏览器里完成登录（包括选择个人 / 团队账号）；面板每 1.5 秒轮询一次，登录成功后自动添加账号并刷新积分、连登与签到状态。关闭面板也没关系：后台唤醒（每 1 分钟）会继续轮询未完成的登录（有效期 5 分钟）。
 4. 同一账号（同版本 + 同 uid + 同企业）再次登录会替换原账号的令牌，不会产生重复条目。
 
-账号令牌保存在插件自己的本机存储里（`storage`），不会出现在面板、日志、通知或工具返回中。续期令牌被 WorkBuddy 吊销（`12153 / invalid_grant`）时，账号会被标为「已过期」，不再重试，等你在面板里「重新登录」。
+账号令牌保存在插件自己的本机存储里（`storage`），不会出现在面板、日志、通知或工具返回中。后台每分钟唤醒会静默检查临近过期（距离过期 30 分钟以内）且可续期的账号并自动续签（包含未启用路由的账号，单飞防重入）。续期令牌被 WorkBuddy 吊销（`12153 / invalid_grant`）时，账号会被标为「已过期」，不再重试，等你在面板里「重新登录」。
+
+### 账号启用 / 不启用（路由启停）
+
+- 每个账号的路由启用状态统一保存在 `prefs.routing.accounts[id].enabled`（默认 `true`），账号页胶囊开关与模型页路由账号勾选框共享同一数据源、实时同步。
+- 设为「未启用」（`routingEnabled: false`）后：
+  - **会话转发绝不路由到该账号**（路由记录标为 `disabled` 跳过；未指定版本时优先选择存在未过期且已启用路由账号的版本）。
+  - **每日签到、成长任务、余额刷新与临期自动续签照常对该账号执行**，不受停用路由影响。
+- `accounts` 工具与原生概览列表也会明确标注「已启用路由」或「未启用路由（仅签到/任务/续签）」。
 
 ### 每日签到
 
 - 面板 → 账号 → 「签到」（单账号）或「一键签到」（全部可用账号）。
-- 自动签到：在面板「设置」里打开「每日自动签到」（默认开）并设定时间（默认 `09:05`，**北京时间**）。到点后由后台唤醒启动签到任务，每个账号只签一次；失败最多自动重试 3 次。
+- 自动签到：在面板「任务」里打开「每日自动签到」（默认开）并设定时间（默认 `09:05`，**北京时间**）。到点后由后台唤醒启动签到任务，每个账号只签一次；失败最多自动重试 3 次。
 - 签到结果按北京时间换日，记录在账号卡片与运行记录里（签到成功 +N 积分 / 今日已签到 / 当前没有签到活动 / 不可签到 / 签到失败）。
 
 ### 任务
@@ -75,7 +158,7 @@
 | 夜猫子任务 | 仅在 23:00–08:00（北京时间）上报 `black_cat`。 |
 | 执行单任务 | 输入任务码（如 `chat_5`、`black_cat`、`skill_share`）只执行该任务。 |
 
-默认保守，以下操作只有在面板「设置」里打开后才在「执行全部 / 成长任务」中自动进行（单独执行该任务或单任务码仍可手动触发）：
+默认保守，以下操作只有在面板「任务」里打开后才在「执行全部 / 成长任务」中自动进行（单独执行该任务或单任务码仍可手动触发）：
 
 - 「自动分享技能给好友」（`skillShare`）：默认关。会创建真实分享渠道，自动执行时跳过。
 - 「旅行后自动开 Buddy 盲盒」（`buddyAuto`）：默认关，会消耗成长能量。
@@ -90,7 +173,7 @@
 
 **安装即注入**：插件启动就在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 `57675`，密钥稳定保存在 `listeners.json`），并通过 `providers.register` 把「WorkBuddy (国内版)」和「WorkBuddy AI (国际版)」注入 Kettu 的模型供应商，指向 `http://127.0.0.1:57675/<secret>/v1/cn` 或 `/v1/intl`。还没登录时每个版本先挂一个占位模型 `workbuddy-login`（显示名「请先在 WorkBuddy 面板登录」），Kettu 里已经能看到该供应商。
 
-**登录后写入模型目录**：登录账号（或移除最后一个账号）后自动刷新：读取该版本 `/v3/config` 的模型目录（读取失败回退内置列表），按面板里的选择写入供应商的实际模型；再次登录 / 切换账号也会重新同步。一个版本没有任何可用账号时回到占位模型。
+**登录后写入模型目录**：登录账号（或移除最后一个账号）后自动刷新：读取该版本 `/v3/config` 的模型目录，按面板里的选择写入供应商的实际模型；再次登录 / 切换账号也会重新同步。模型列表只来自真实读取的 `/v3/config` 目录，**没有内置模型列表兜底**。每 **60 分钟**（从上一次尝试读取起算，成功或失败都重新计时）后台唤醒会自动重新读取一次；读取失败时不会写入假模型：尚未读到过目录时，Kettu 里该供应商使用占位模型 `workbuddy-catalog-error`（显示“模型目录读取失败”），面板会显示错误原因与「重试 / 同步模型目录」按钮；已有上次成功读取的目录时继续使用这份真实缓存，同时在面板标记「目录刷新失败」并给出错误，下一次 60 分钟窗口再重试。失败不会在每分钟唤醒时重复请求上游。一个版本没有任何可用账号时回到占位模型 `workbuddy-login`。
 
 **在面板点选模型（模型选择）**：面板 →「模型」页列出每个版本的全部模型，样式对齐 WorkBuddy 的模型选择页——按模型开发商分组（DeepSeek / Qwen / 月之暗面 / 智谱 / MiniMax / 小米 / 阶跃星辰 / 其他），每个模型是一颗胶囊按钮，点击即切换是否写入 Kettu（选中带 ✓），名称旁显示倍率（如 `0.11×`，来自 `/v3/config` 的 `credits`）、上下文（`1M`）以及 `新` / `限时` / `免费` 标记（`限时` 由 `modelPromotions` 的当前时段判断，`免费` 为倍率 0 或限免）。顶部有搜索框（名称 / ID / 说明）、筛选页签（全部 / 仅所选 / 每系最新 / 仅免费）、全选 / 全不选，底部可「收起列表」只看已选模型；选择存在插件存储的 `prefs.models` 里，`[]` 时写入占位模型 `workbuddy-no-model`。
 
@@ -112,17 +195,110 @@
 - 响应处理：安全过滤语句去除、流式块合并、回答结束后 `/v2/report` 活跃上报。
 
 **模型路由**（请求里的 `model`）：
-- 注入的模型 id 为纯模型名（如 `glm-5.2`、`glm-5.3`、`gpt-5.5`），按第一个有可用账号的已启用版本解析；只有一个账号时用它；
+- 注入的模型 id 为纯模型名（如 `glm-5.2`、`glm-5.3`、`gpt-5.5`），注入路径固定国内 / 国际版；无路径与前缀时优先有未过期账号的国内版，否则国际版，确定后不跨版本回退；
 - `model: "workbuddy:glm-5.2"` → 强制国内版；`model: "workbuddy-ai:glm-5.3"` → 强制国际版（`GET /v1/models` 列出的就是带前缀的形式）；
 - 路径 `/v1/cn/chat/completions` 或 `/v1/intl/chat/completions` 也可以指定版本。
 
 **其它端点**：
-- `GET /v1/models` — 列出已登录版本的模型目录（带 `workbuddy:` / `workbuddy-ai:` 前缀）；
+- `GET /v1/models` — 列出已登录版本从 `/v3/config` 读取到的模型目录（带 `workbuddy:` / `workbuddy-ai:` 前缀）；读取失败的版本不回退内置列表，只是暂时不列出该版本的模型；
 - `GET /health` — 健康检查。
 
 **无需 API Key**：供应商不带密钥，插件用已登录账号的 OAuth 令牌鉴权。
 
+### 同模型多账号路由（0.4.7）
+
+在「模型」页选择路由模式胶囊并保存，默认 **smart / 智能**；同页可配置每个账号是否参与、顺序、1–1000 权重，manual 按国内 / 国际分别指定账号。供应商注入开关也在模型页。自动签到、任务时段、技能分享和盲盒设置移至任务页，通用设置仅保留通知；保存 / 恢复默认只作用于本页字段，后端偏好串行合并，不覆盖其它页草稿或模型选择。
+
+| 模式 | 行为与数据来源 |
+| --- | --- |
+| smart / 智能 | 有余量账号中，积分最早到期或企业额度最早重置优先，无时间数据按顺序 |
+| order / 顺序 | 按用户顺序，明确不可用才换下一个 |
+| drain / 用完再换 | 持续用当前账号直到不可用，更靠前账号恢复后不抢回 |
+| pace-drain / 均衡用完 | 余额 / 距到期小时数最高者优先，选中后持续使用 |
+| rotate / 轮询 | 每个新轮次轮流，同轮工具结果保持同账号 |
+| usage / 余量最多 | 已知积分余额最多优先，未知最后 |
+| pace / 均衡 | 余额 / 距最近积分到期或额度重置小时数最高优先 |
+| weight / 权重 | 平滑加权轮询，不按权重成批连续发送 |
+| fast / 最快 | 仅用成功真实流式请求的首字节延迟和每输出 token 耗时，按近期平滑速度加权，定期探索未知账号 |
+| cheap / 最便宜 | 用户配置真实价格最低优先，未知最后；使用相同计价单位，目录积分倍率不冒充真实价格 |
+| expiring / 免费将到期 | 已知免费模型促销或用户配置免费额度最近到期优先，免费不可用后采用付费 smart |
+| free-cheap / 免费再低价 | 已知免费优先，再按用户配置真实价格排序 |
+| fit / 刚好装下 | 能装下请求的最小已知 context 优先，未知最后；使用目录 / 用户配置容量，与估算 token + max tokens 比较，真实目录容量优先于用户补充 |
+| free / 免费优先 | 仅取真实目录生效免费标记或用户明确配置的免费属性 |
+| manual / 手动 | 只使用该版本指定账号，不退回其它账号 |
+
+缺少依据时显示「当前账号数据不足」，同模型没有差异时显示「同模型无差异」，再按稳定顺序处理。账号下「用户配置」展开项可按模型设置真实价格、容量、免费额度到期，留空表示未知；明确价格 0 才视为免费价格，到期使用本地时间输入。不声称从 WorkBuddy 获取免费套餐或精确货币价格。免费属性只影响排序，不覆盖服务返回的额度阻塞。
+
+所有聊天入口使用同一路由器，先排除过期、禁用、已知零余额、冷却、已知模型不可用与已知容量不足的账号；只在已确定的国内或国际版本内使用原模型，路径与模型前缀版本冲突时返回 400。真实目录按账号和身份缓存；未知目录不编造模型表，发送前读 config 再确认，config 失败保留未知语义。
+
+频率 429 读取 Retry-After（秒或 HTTP 日期），未提供时保守冷却 60 秒。结构化 **14018** 阻塞账号积分，**6004** 阻塞账号下该模型；普通频率 Retry-After 不作为额度恢复时间。额度只认明确 reset_at / resetAt、更新的正余额（账号积分）、重新登录或用户主动刷新未知限制；恢复时间未知时持续避让。账号页刷新成功可清除未知模型 / 渠道限制，不清除已知空余额或尚未到时的明确冷却。token 自动续期不解除额度阻塞。阻塞保存在独立 routing-state，重载后仍生效。
+
+每请求每账号至多一个候选尝试，最多 8 个，共用 25 秒响应头期限。invalid_token 仍正常刷新一次；普通网关 401/5xx 不标记过期，明确撤销才过期。仅对无输出的明确限流、认证不可用或模型不可用切换；403 / 渠道风控停止当前请求且不切换身份。传输超时、断开或流已开始后绝不重放、拼接；流内明确额度错误只影响后续路由。全池不可用返回错误及有依据的 Retry-After，不虚构恢复倒计时。
+
+选择和调度统计串行执行，避免 storage await 令并发 rotate / weight 全选一个账号。同轮粘性从已有 conversation / turn 派生，只保留 hash、账号 id 和时间，30 分钟过期、最多 512 项；新轮次重新调度，账号不可用时安全重选。drain 当前账号和轮询游标在脚本生命周期内保留，重载后重新开始；额度阻塞持久保留。速度指标 24 小时后视为未知。目录 / 速度记录限量，额度阻塞超过 1000 项时合并为保守账号级暂停，可主动刷新或重新登录恢复，不静默丢弃仍生效的限制。
+
+实时记录增加模式、候选数、跳过原因、逐次账号 / HTTP / 耗时 / 冷却及最终选择理由，继续白名单、限长、跨账号令牌脱敏与 200 条上限。hello 首次 50 条，不增加后台轮询。默认跟随真正最新请求，手动点历史才暂停；高亮实时按钮、裁剪或清空恢复跟随，展开 / 折叠状态不被轮询重置。
+
+上下文卡片显示输入缓存 cached / prompt 百分比。只读上游 usage：prompt_tokens_details.cached_tokens → prompt_cache_hit_tokens → cache_read_input_tokens → cached_tokens → input_tokens_details.cached_tokens（兼容 cacheReadInputTokens），仅认有限非负数，同包正数不被别名 0 覆盖。明确 0 与缺失分开，新记录缺失显示「未返回」，旧记录显示「旧记录未保留 / 未知」，不能据此声称上游未发送；completion 缓存不算输入缓存。
+
 ---
+
+### 默认桌面身份的 CLI 请求头核对（0.4.1）
+
+依据 [官方 packages/workbuddy/index.mjs](https://github.com/magpie-community/plugins/blob/main/packages/workbuddy/index.mjs) 的 sign、cliAgent、chatHeaders、liveModels、sendReports、meterAsked 与 checkinAgent 核对（2026-12-24）。聊天首次发送、401 续期后重发、400 纠错重试和大请求分块上传均使用构造后的头，不透传调用方原始鉴权或任意请求头。
+
+| 出口 | 请求头策略 |
+| --- | --- |
+| wbForwardChatHeaders / wbForwardOpen | Bearer、X-User-Id/Domain/Product、X-IDE-Type/Name/Version、X-Requested-With、X-Agent-Intent/Purpose/Type/Runtime、X-Private-Data、企业头、四个 conversation/request/message ID 与完整 X-Stainless-*；custom 模型按官方同时去掉 X-Private-Data 和 X-Agent-Intent。 |
+| wbModelCatalog / 聊天 config / GET /v1/models | wbRequest 按官方 sign + CLI UA + Accept: application/json；去掉成长中心的 Origin/Referer/Content-Type/X-No-Enterprise-Id，不加聊天专用 X-Stainless-* 或 X-Private-Data。 |
+| wbReportEvents / wbReportBase / wbSendReports | 国际版上报 body 的 ideVersion/extVersion 与站点一致；CLI UA、Bearer、X-User-Id/Domain/Product、X-Requested-With、X-Request-ID、企业头，Accept: application/json, text/plain, */*；不添加聊天专用头。wbWithGrowth 的 growthEvent 保持官方格式。 |
+| wbMeter / wbBillingRequest | 普通积分/账单使用 WorkBuddy/<app>；两条签到接口使用官方 Electron Windows UA（Chrome 138.0.7204.251 / Electron 37.10.3）；summary/paid/free packages 使用 zh/en Accept-Language。成长任务的 desktop/web/mp 通道保持各自客户端协议。 |
+
+国内版 endpoint 为 copilot.tencent.com，app 5.13.2、appName WorkBuddy、CLI 2.185.0；国际版为 www.workbuddy.ai，app 5.12.5、appName workbuddy-ai、CLI 2.181.0。聊天 SDK 头为 7.39.0 / v22.21.1 / Windows / x64 / node / Retry-Count 0 / Timeout 1200 / Lang js。0.4.1 修正目录头和签到 UA 后仅做离线协议验证，未用真实账号重新请求上游。
+
+### 每账号转发身份（0.4.2）
+
+账号卡片的「转发身份」使用胶囊按钮切换桌面端 / VSCode / CLI，选中项高亮，切换中暂时禁用以避免连点；国内版 CLI 以警示描边标记，选中后在按钮下方显示风险说明。旧账号未设置时和新账号默认都是桌面端。选择持久保存在账号对象 identity 中，续期、积分刷新和同账号重新登录保留，删除账号随对象清理。切换后下一次转发生效，一条已经开始的请求连同重试和上报会固定使用启动时的身份。accounts 工具同时显示 identity 和国内 CLI 风险提示。
+
+这是整套匹配的身份头，不随机更换 UA，也不因 429/其它错误自动切换。只影响聊天（含 400 纠错重试）、转发目录（聊天前 config、模型目录刷新、GET /v1/models）与国际版回答完成后的 /v2/report；签到、积分与成长任务仍使用原来的官方客户端通道。
+
+协议参考 [workbuddy2api-hub backend/wb_identity.py](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/backend/wb_identity.py)。本轮读取用户提供的本机参考副本，没有下载或调用该网关，也没有把该源码副本放入项目。
+
+| 身份 | UA / IDE | 专用头、会话与端点 |
+| --- | --- | --- |
+| desktop（默认） | 国内 WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0；国际 WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0。IDE Type/Name 为 WorkBuddy，Version 为各站点 app。 | 保留 0.4.1 的完整集合：runtime local-agent、SDK 7.39.0、稳定 conversation/turn，X-Request-ID = message ID，X-Private-Data true；不添加参考 hub 额外的桌面 X-Client/B3/root 头。国内保持 copilot.tencent.com，国际 www.workbuddy.ai。 |
+| vscode | VSCode/1.151.1 CodeBuddy/4.12.44272834；IDE Type/Name VSCode，Version 1.151.1。 | X-Product-Version 4.12.44272834、X-Env-ID production、X-Agent-Intent craft / Type main；32hex conversation/request/message，X-Request-ID = conversation request ID；独立 UUIDv4 X-Request-Trace-Id，B3 四段且父 span 同源，无 traceparent/root/Stainless/runtime/core/purpose。聊天附 X-Model-ID 与官方监控时间戳 monitor_promptPrepareStartTime / monitor_httpSendTime，辅助目录/上报不带这些头。X-Private-Data 仅国际版带 true，国内不带。国内端点与 X-Domain 为 www.workbuddy.cn，国际为 www.workbuddy.ai。 |
+| cli | CLI/2.191.3 CodeBuddy/2.191.3；IDE Type/Name CLI，Version 2.191.3。 | Intent craft、Purpose conversation、Runtime other、Core agent-cli、Type main；SDK 7.2.0（其余 Stainless 与桌面一致）；稳定派生带连字符 conversation ID、稳定 turn/root ID，X-Root-Request-ID = conversation request ID；X-Request-ID = 每次发送的新 message ID；B3 四段含父 span，并带匹配 traceparent。X-Private-Data 企业 true / 个人 false。国内 copilot.tencent.com，国际 www.workbuddy.ai。 |
+
+三者均由账号 Bearer、X-User-Id、X-Domain、X-Product SaaS 与企业头签名。custom/custom-local 模型继续同时去掉 X-Private-Data 和 X-Agent-Intent。目录与上报使用账号的同一身份；默认桌面模式保留这些辅助端点原有精简头集合，VSCode/CLI 使用各自匹配头族。国内 app 保持本项目已核对的 5.13.2，不回退参考文件的 5.13.1。
+
+**国内独立 CLI 风险**：参考 [issue #199](https://github.com/niyouqianma/workbuddy2api-hub/issues/199) 的用户报告，一批国内账号在旧独立 CLI UA 与自动切换、集中刷新等行为叠加后，续期令牌被上游以 12153 / invalid_grant 吊销；不能据此认定某一个头就是原因。本插件默认桌面端，选择国内 CLI 时在选项、账号卡片和工具输出明确提示「国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险」，没有自动身份兜底。
+
+**已知差异**：VSCode 身份的两个官方监控头 `monitor_promptPrepareStartTime` / `monitor_httpSendTime` 带下划线，Kettu 在域名白名单网络权限下只接受 `^[A-Za-z0-9-]{1,100}$` 的请求头名；为完整保留它们，插件额外声明 `network:*` 权限，使宿主按 `^[A-Za-z0-9!#$%&'*+.^_\`|~-]{1,100}$` 放行下划线头名（`network:*` 只用于放宽头名校验，插件代码实际仍只向 WorkBuddy 官方域名发请求）。这些模式仅构造已核对的头部语义，并不运行真实 VSCode/CLI，也不模拟其 TLS 指纹或设备 SDK。Windows/x64/node v22.21.1 为本机固定协议值；B3 父子 span 是合成关系。沙箱无 gzip，VSCode/CLI 都发送原有 JSON，不增加 Content-Encoding，也不注入 CLI cache_retention、会话正文标记或额外字段剔除规则。活跃事件 body 保留现有 WorkBuddy 协议，未声称完整复刻其它客户端内部埋点。独立 CLI 国际版使用 www.workbuddy.ai 而非官方产品默认的 www.codebuddy.ai，沿用参考网关的端点差异。新增身份仅离线验证，真实上游接受情况留待父会话重载后核验。
+
+### 实时请求记录
+
+打开「实时 / Live」可看最近 200 条聊天转发（包含准备阶段拒绝的请求），按开始时间倒序显示为紧凑列表。每行按列展示状态点、模型、结果状态、时间、耗时、路由、HTTP/阶段/错误摘要、tokens 和积分；过长内容省略并可悬停查看，点击整行展开完整详情。窄屏自动折行并收起 tokens 列，完整 tokens 和积分来源仍可在详情查看。列表上方是**路由决策视图**（单页纵向，默认跟随真正最新一条）：
+
+- **请求路由**：KETTU / 客户端 → 模型 → 版本（国内版 / 国际版）→ 账号（含 UID 尾号）→ 结果，节点间用内联 SVG 箭头连接；旁边显示该请求摘要（时间 · 耗时 · HTTP 状态 · tokens · 积分）。窄屏自动纵向堆叠。
+- **KPI**：请求数、成功、失败、进行中、成功率（成功 /（成功+失败））、平均耗时（不含进行中）、累计积分（当前列表内已返回的积分合计）。
+- **时间花在哪里**：按阶段耗时绘制堆叠条与明细列表——准备 / 路由（`tPreparedMs`：开始处理到路由与请求包装完成）、上游连接（`tOpenMs`：路由完成到上游响应头返回）、首字节（`tFirstByteMs`：路由完成到收到首个上游数据）与流式输出（`tFirstByteMs` 到结束）、完成（`tEndMs` 总耗时，等于 `durationMs`）；失败请求高亮停下的阶段；进行中请求按当前已用时间延伸最后阶段；旧记录缺少阶段时间戳时显示占位。
+- **上下文窗口**：按请求体 `messages` / `tools` 估算各类 token 占用量——系统提示词（role=system/developer 与 `system`）、工具定义（`tools` 的 JSON）、工具结果（role=tool 与 `tool_result` 内容）、对话内容（其余文本）——以堆叠条 + 图例显示估算 token 与占比；上游返回 `prompt_tokens` 时并列对照。**估算口径**：CJK 字符约 1.5 字符/token，其余约 4 字符/token，向上取整；仅保存各分类 token 数字、消息数、工具数，**绝不保存对话正文**。请求体缺失或旧记录没有统计时显示「暂无上下文统计」。
+- 点击列表行会把它设为选中请求（同时展开详情），上方四块随之切换；选中项被清空或移出列表时回退到最新一条。保留全部 / 成功 / 失败 / 进行中查找、清空与 2 秒刷新。
+
+记录包含请求 ID、起止时间、耗时、请求模型 → 解析模型 → 国内/国际版 → 账号名与 UID 尾号、路径、消息/工具数量、stream/max tokens、准备/路由/上游连接/响应/完成或失败阶段、阶段时间戳（`tPreparedMs` / `tOpenMs` / `tFirstByteMs` / `tEndMs`）、上下文组成估算（`context` 数字字段）、HTTP 状态、脱敏错误，以及上游实际返回的 prompt/completion/total tokens。只记录受限元数据，不存消息正文、工具内容、请求头、令牌或原始上游响应。
+
+**今日已用积分（合计）**：账号页顶部统计条显示「今日已用积分（合计）」，按北京时间自然日累计当天 `state=done` 转发的积分（`upstream` 上游返回与 `balance-delta` 余额差估算都计入，并在下方标注含估算值与次数），失败请求不计。累计保存在插件存储 `credit-daily`（`{ day, total, estimated, count, byAccount }`，只含数字、日期与账号名），跨天自动从零开始；清空实时列表（`live.clear`）不会清空当日累计，记录超过 200 条窗口也不影响。旧版本升级后首次启动会从当日实时记录汇总填充一次，之后只按转发完成累加，不重复计算；不为此额外请求上游计费接口。
+
+积分优先取 SSE 顶层或 usage 内明确的数值 credit/credits/credits_used/credits_consumed/credit_cost，标为「上游返回」；没有时仅在请求期间账号存储的积分余额确实更新后，显示前后差并标为「余额差估算」。余额差可能包含同时发生的其他请求或任务，不是精确计费。没有可用数据时显示「积分未返回」，不会用 tokens 或目录倍率编造扣费。插件不会为了记录额外请求计费接口。
+
+脚本通过独立队列把受限字段写入 storage 的 forward-live（最多 200 条、字段长度受限），阶段变化时广播 ui.postMessage；无打开页面时 API 返回 0。面板 hello 快照只携带最近 50 条实时记录、账号 / 任务 / 设置 / 供应商等数据并行读取，页面先渲染顶栏、页签与加载占位再等快照到达；打开实时页时 `live.poll` 拉取完整 200 条，此后每 2 秒补齐；脚本不新增周期循环。中间阶段（路由 / 上游连接 / 首字节）的 `forward-live` 写盘合并节流，开始与结束立即写入。进行中记录在插件重新加载后标为已中断。清空不会取消请求，清空时尚在进行中的记录结束后也不会重新出现。存储或推送失败不会导致聊天失败。
+
+HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调用方断开可能保留 HTTP 200，但记录仍标为失败，并注明 response 阶段。响应已经完整接收并写出后，调用方正常关闭导致的 `network.finish` 句柄已结束错误不会改成失败，成功统计与活跃上报继续执行；已有上游错误也不会被收尾错误覆盖。usage 仅显示收到的部分；无上游 usage 时不推算 tokens。沙箱不支持 gzip，仍使用原有 4 MB 请求限制、25 秒响应头期限和分块上传；SDK Timeout 1200 是协议头，不代表宿主允许等待 1200 秒。此收尾修复已离线验证，真实客户端重载验证留待父会话完成。
+
+### 账号过期通知
+
+首次进入过期状态会发送一次「WorkBuddy 账号已过期」系统通知，包含账号名、国内/国际版本、插件版本与脱敏原因。通知按账号持久去重，同一状态不会因每分钟唤醒或重复请求重弹；重新登录成功后重置，移除账号时随账号对象一起删除。关闭「系统通知」时不弹窗，重新开启也不补发这一轮通知。无续期令牌、续期令牌过期/被拒和聊天鉴权被拒会标记过期；临时断网或刷新服务 500 不会被当成账号过期。
 
 ## 设置
 
@@ -130,14 +306,14 @@
 
 | 面板位置 | 项 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| 设置 | 每日自动签到 `autoCheckin` | 开 | 每天在签到时间（北京时间）为每个可用账号签到一次 |
-| 设置 | 签到时间 `checkinTime` | `09:05` | `HH:MM`，北京时间 |
-| 设置 | 自动执行成长任务 `autoTasks` | 关 | 到任务时段时执行「执行全部」 |
-| 设置 | 任务时段 `taskTimes` | `09:15,21:15` | `HH:MM` 逗号分隔，北京时间 |
-| 设置 | 自动分享技能给好友 `skillShare` | 关 | 允许自动执行 `skill_share` |
-| 设置 | 旅行后自动开 Buddy 盲盒 `buddyAuto` | 关 | 消耗成长能量 |
+| 任务 | 每日自动签到 `autoCheckin` | 开 | 每天在签到时间（北京时间）为每个可用账号签到一次 |
+| 任务 | 签到时间 `checkinTime` | `09:05` | `HH:MM`，北京时间 |
+| 任务 | 自动执行成长任务 `autoTasks` | 关 | 到任务时段时执行「执行全部」 |
+| 任务 | 任务时段 `taskTimes` | `09:15,21:15` | `HH:MM` 逗号分隔，北京时间 |
+| 任务 | 自动分享技能给好友 `skillShare` | 关 | 允许自动执行 `skill_share` |
+| 任务 | 旅行后自动开 Buddy 盲盒 `buddyAuto` | 关 | 消耗成长能量 |
 | 设置 | 系统通知 `notify` | 开 | 签到 / 任务完成、需要重新登录时通知 |
-| 设置 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
+| 模型 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
 | 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
 
 插件页只剩一个设置：**本机模型转发地址** `relay_origin`（url，默认已预填 `http://127.0.0.1:57675`）。它供 Kettu 的 `network.custom` 放行本机回环供应商地址，由 Kettu 的安全设计要求用户点一次保存（脚本与助手无权修改 url 设置）；端口固定所以地址不变，保存一次即可。
@@ -155,9 +331,10 @@
 | `network:www.workbuddy.cn` | 国内版任务接口、网页端事件上报 |
 | `network:www.codebuddy.cn` | 国内版小程序任务、账单（补偿 / 礼包）、技能市场 |
 | `network:open.workbuddy.cn` | 技能分享渠道 |
+| `network:*` | 让 Kettu 宿主放行官方 VSCode 身份带下划线的监控请求头（`monitor_promptPrepareStartTime` / `monitor_httpSendTime`）；插件代码实际仍只向上面列出的 WorkBuddy 官方域名发请求 |
 | `network.listen` | 本机 OpenAI 兼容模型转发监听 |
 | `network.custom` | 允许 Kettu 供应商访问本机转发地址（`relay_origin` 设置） |
-| `background` | 每分钟唤醒一次：轮询未完成的登录、执行定时签到 / 任务、更新模型目录；同时让脚本在 Kettu 启动时常驻 |
+| `background` | 每分钟唤醒一次：轮询未完成的登录、执行定时签到 / 任务、按 60 分钟周期更新模型目录；同时让脚本在 Kettu 启动时常驻 |
 | `providers.register` | 注册 / 更新 / 注销 WorkBuddy 模型供应商 |
 | `system.open` | 只在面板点击后打开浏览器登录页 |
 | `system.notify` | 任务 / 签到完成与需要重新登录的通知 |
@@ -172,8 +349,11 @@
 
 ## 已知限制与待真号实测
 
+- 0.4.7 路由、额度分类、缓存 usage 和设置迁移仅做离线 / 演示预览验证，未安装、重载或使用真号请求。上游 reset 字段、免费促销和模型限额形状仍待授权真号核验。业务接口路径和任务流程未改；聊天 config 取消内部 429 重试。fit 使用文本估算，不能保证多模态或服务端 tokenizer 精确 token 数；余额快照可能滞后，不能预留并发真实消耗。已有 400 正文兼容纠错保留，403 与风控不触发切换或正文纠错。
+
 - **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、运营活动任务（`/v2/as/conversations/` App 对话）、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）。
 - 请求包装与真号实测：2026-12-24 父会话正式重载后，使用已登录国内版账号完成了修复实例的 `glm-5.3-flash` 流式、非流式及官方 Claude → OpenAI 协议桥接工具历史请求，均成功；源码生成内容、构建与安装脚本 SHA-256 一致。历史 502 EOF 尚未原样复现，具体触发原因仍未确认；较大请求、慢回答、断开路径及国际版仍未进行修复后真实验证，不能据最小探测宣称全部场景已恢复。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
+- 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
 - 定时与「今天」统一使用北京时间（未提供自定义时区）。
 - Kettu 自定义页面无法用 `confirm()`，移除账号采用按钮二次确认；面板同时适配宽（侧栏页面）与窄（会话侧边栏）两种宽度。
@@ -184,7 +364,7 @@
 
 ```sh
 npm run build        # src/*.js → sh.kettu/main.js（单文件脚本）
-npm test             # build + node --test test/*.test.mjs（75 个离线测试，含生命周期、官方插件对齐与上架信息校验）
+npm test             # build + node --test test/*.test.mjs（离线测试，含生命周期、官方插件对齐、60 分钟目录刷新与上架信息校验）
 npm run validate     # 校验 manifest、权限、视图、图标、大小等打包规则
 npm run icon         # assets/icon.svg → assets/icon.png（需要 Edge 或 Chrome）
 npm run screenshots  # 用预览面板渲染 .kettu/screenshots/*.png（需要 Edge 或 Chrome）
@@ -204,6 +384,9 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  10-store.js           账号、待登录、状态、任务记录、日志的存储封装
  20-auth.js            浏览器登录、令牌续期、带重试与 401 续期的请求层、账单 meter
  30-events.js          任务事件形状、客户端通道（desktop / web / mp）、技能分享
+ 33-identity.js        每账号转发身份（desktop / vscode / cli）的站点、版本、请求头与会话 ID
+ 34-live.js            「实时」页转发记录存储（forward-live，最近 200 条脱敏元数据）
+ 34-routing.js         同模型账号路由、串行调度、额度阻塞与近期速度元数据
  35-forward.js         模型转发：请求包装、流式转发、400 重试、/v2/report 上报
  40-api.js             签到、积分、连登、模型目录
  50-tasks.js           任务引擎（成长任务、补领、旅行、福利等）
@@ -219,6 +402,21 @@ test/                   node:test 测试与模拟 Kettu 测试夹具
 
 维护规则、模块边界与安全红线见 [AGENTS.md](AGENTS.md)。
 
-## 许可与来源
+## 参考与致谢（开源协议引用）
 
-MIT。登录、续期、签到与请求头细节参考 [magpie-community/plugins `packages/workbuddy`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)（MIT）；任务动作、事件形状与客户端通道参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)（MIT）及其致谢的 workbuddy2api-hub、workbuddy2api-panel、WorkBuddy-Daily。本项目是社区实现，不代表 WorkBuddy / 腾讯官方。
+本项目以 **MIT** 许可发布，是社区独立实现，**不代表 WorkBuddy / 腾讯官方**。以下是开发过程中参考（或移植、对齐）的开源项目与文档；各项目的著作权归原作者所有，此处按其许可证致谢。
+
+| 参考项目 | 许可证 | 本项目中参考的内容 |
+| --- | --- | --- |
+| [magpie-community/plugins · `packages/workbuddy`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy) | MIT | 浏览器登录与令牌续期、每日签到、请求头（`sign` / `chatHeaders` / `cliAgent` / `checkinAgent` / `liveModels` / `sendReports`）、请求包装（`systemOn` / `fitTools` / `withDefaultEffort`）与 `/v3/config` 模型目录解析；`src/20-auth.js`、`src/35-forward.js`（移植自 `packages/workbuddy/index.mjs`）与 `src/40-api.js` 的注释中标注了来源。 |
+| [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus) | MIT | 成长任务与福利的动作流程、任务事件形状（`events.mjs`）、`desktop / web / mp` 客户端通道与技能分享（`skills.mjs`）；对应 `src/30-events.js` 与 `src/50-tasks.js`。 |
+| ↳ workbuddy2api-hub、workbuddy2api-panel、WorkBuddy-Daily | — | 上述 `magpie-workbuddy-plus` 在 README / 源码中致谢并参考的上游项目；本项目沿用其任务事件形状与客户端通道约定，未直接复制其代码。 |
+| [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)（`backend/wb_identity.py` 及 [issue #199](https://github.com/niyouqianma/workbuddy2api-hub/issues/199)） | 以仓库实际声明为准 | 每账号转发身份（VSCode 扩展 / 独立 CLI）的 UA、IDE、专用头、B3 链路与会话 ID 语义，见 `src/33-identity.js`；国内独立 CLI 的风控风险提示也参考其 issue #199。仅作协议参考，未把其源码放入本项目。 |
+| [yetone/magpie](https://github.com/yetone/magpie) 与 [usemagpie.ai 文档](https://usemagpie.ai/docs/zh/start) | MIT | Magpie 官方 WorkBuddy 插件的请求格式与架构参考（与 `magpie-community/plugins` 的 WorkBuddy 插件对应）。 |
+| [KettuAI/Kettu](https://github.com/KettuAI/Kettu) | AGPL-3.0（`@kettuai/plugin-api` 为 MIT） | Kettu 插件 API（`packages/plugin-api`）、`network.listen` / `network.fetch`、`providers.register`、自定义页面与槽位规范，以及离线测试沙盒夹具的建模依据；本项目仅以插件形式调用这些 API，不包含 Kettu 宿主源码。另见 [插件 API 文档](https://www.kettu.sh/docs/plugins/llms-full.txt)。 |
+
+补充说明：
+
+- **品牌与图标**：WorkBuddy 的名称、鲸鱼 logo 与相关商标归腾讯 / 原厂所有；`assets/icon.svg` / `assets/icon.png` 与 `sh.kettu/icon.svg` 仅用于标识本插件对接的服务，不代表官方认可或合作。
+- **演示数据**：`.kettu/screenshots/` 与 `scripts/demo-models.json` 中的账号、模型名、积分与转发记录为虚构或由公开接口整理，不含任何真实账号信息。
+- **第三方上游**：模型目录、签到、积分与任务数据均来自 WorkBuddy 官方接口，上游协议可能随时变化；本项目不对上游可用性作任何保证。

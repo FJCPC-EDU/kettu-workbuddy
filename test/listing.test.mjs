@@ -34,9 +34,12 @@ test('the listing has English and Chinese names and one-line descriptions', () =
   }
   const manifest = read('plugin.json')
   const ext = manifest.extensions['sh.kettu']
+  assert.ok(manifest.description && manifest.description.length <= 2000, 'manifest description within 2000 chars')
   assert.ok(manifest.locales.en.title && manifest.locales.en.description)
   assert.ok(width(manifest.locales.en.description) <= 60)
   assert.ok(width(manifest.locales['zh-CN'].description) <= 60)
+  assert.ok(typeof manifest.locales.en.about === 'string' && manifest.locales.en.about.length <= 4000, 'locales.en.about <= 4000 chars: ' + (manifest.locales.en.about || '').length)
+  assert.ok(typeof manifest.locales['zh-CN'].about === 'string' && manifest.locales['zh-CN'].about.length <= 4000, 'locales.zh-CN.about <= 4000 chars: ' + (manifest.locales['zh-CN'].about || '').length)
   assert.ok(ext.description.en && ext.description.zh && width(ext.description.en) <= 60 && width(ext.description.zh) <= 60)
 })
 

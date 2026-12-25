@@ -39,6 +39,12 @@ function wbCliAgent(site) {
   return 'WorkBuddy/' + site.app + ' ' + site.appName + '/' + site.app + ' CLI/' + site.cli
 }
 
+function wbCheckinAgent(site) {
+  const e = site.electron
+  const names = e.name.toLowerCase() === site.appName.toLowerCase() ? e.name + '/' + site.app : e.name + '/' + site.app + ' ' + site.appName + '/' + site.app
+  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' + names + ' Chrome/' + e.chrome + ' Electron/' + e.version + ' Safari/537.36'
+}
+
 /** Calls the plugin API of a build (login, renewal). Answers {code, msg, data}. */
 async function wbPluginApi(site, method, path, opts) {
   const options = opts || {}
@@ -104,14 +110,29 @@ function wbRefreshable(account) {
   return !!account.refresh && !(account.refreshExpiresAt && Date.now() >= account.refreshExpiresAt)
 }
 
+const wbExpiring = new Map()
+
 async function wbMarkExpired(account, reason) {
+  if (wbExpiring.has(account.id)) return wbExpiring.get(account.id)
+  const task = wbMarkExpiredOnce(account, reason).finally(() => wbExpiring.delete(account.id))
+  wbExpiring.set(account.id, task)
+  return task
+}
+
+async function wbMarkExpiredOnce(account, reason) {
   try {
-    const latest = (await wbLoadAccount(account.id)) || account
+    const latest = await wbLoadAccount(account.id)
+    if (!latest || latest.access !== account.access) return
+    const notify = !latest.expiredNotifiedAt
     latest.expired = true
-    latest.expiredAt = Date.now()
+    latest.expiredAt = latest.expiredAt || Date.now()
     latest.expiredReason = wbScrubText(reason || '登录已过期', account)
+    latest.expiredNotifiedAt = latest.expiredNotifiedAt || Date.now()
     latest.updatedAt = Date.now()
     await wbStoreSet('account:' + latest.id, latest)
+    if (notify) await wbNotify('WorkBuddy 账号已过期', wbScrubText(
+      (latest.name || latest.id) + '（' + wbSite(latest.site).nameZh + '，插件 ' + WB_VERSION + '）：' + latest.expiredReason, latest),
+      'kettu-workbuddy-expired-' + latest.id)
   } catch (e) {
     console.error('mark expired failed: ' + (e && e.message))
   }
@@ -131,11 +152,11 @@ async function wbEnsureFresh(account, opts) {
   if (force && account.access && current.access && current.access !== account.access) return current
   const near = wbTokenNear(current, now)
   if (!force && !near) return current.expired === true ? failExpired(current) : current
-  if (current.expired === true) failExpired(current)
+  if (current.expired === true) return failExpired(current)
   if (!current.refresh) {
     if (current.access && !near && !force) return current
     await wbMarkExpired(current, '没有续期令牌，请重新登录')
-    failExpired(current)
+    return failExpired(current)
   }
   if (!wbRefreshable(current)) {
     if (current.access && !near && !force) return current
@@ -144,7 +165,7 @@ async function wbEnsureFresh(account, opts) {
       throw wbErr('登录已过期：' + String(current.expiredReason || '') + '，' + String(current.lastError || ''), { signInGone: true, status: 401, said: current.lastError || current.expiredReason })
     }
     await wbMarkExpired(current, '续期令牌已过期，请重新登录')
-    failExpired(current)
+    return failExpired(current)
   }
   const key = current.id
   if (wbRefreshing.has(key)) {
@@ -172,6 +193,7 @@ async function wbEnsureFresh(account, opts) {
       next.expired = false
       delete next.expiredReason
       delete next.expiredAt
+      delete next.expiredNotifiedAt
       next.lastError = ''
       await wbSaveAccount(next)
       return next
@@ -193,7 +215,8 @@ async function wbEnsureFresh(account, opts) {
   return task
 }
 
-function failExpired(account) {
+async function failExpired(account) {
+  await wbMarkExpired(account, account.expiredReason || '登录已过期，请重新登录')
   throw wbErr('账号登录已过期，请在 WorkBuddy 面板重新登录：' + (account.name || account.uid || ''), { signInGone: true, status: 401 })
 }
 
@@ -206,12 +229,8 @@ async function wbNoteAccountError(account, error) {
     const latest = (await wbLoadAccount(account.id)) || account
     latest.lastError = wbScrubText(error && error.message ? error.message : String(error), account)
     latest.lastErrorAt = Date.now()
-    if (error && (error.signInGone === true || wbSignInGone(error))) {
-      latest.expired = true
-      latest.expiredAt = Date.now()
-      latest.expiredReason = latest.lastError
-    }
     await wbStoreSet('account:' + latest.id, latest)
+    if (error && (error.signInGone === true || wbSignInGone(error))) await wbMarkExpired(account, latest.lastError)
   } catch (e) {
     console.error('note account error failed: ' + (e && e.message))
   }
@@ -342,12 +361,15 @@ async function wbLoginPoll(login) {
     expires: a.expires || 0,
     refreshExpiresAt: a.refreshExpiresAt || 0,
     createdAt: existing ? existing.createdAt || now : now,
+    loginAt: now,
     updatedAt: now,
     expired: false,
+    identity: wbIdentityOf(existing),
     lastError: '',
   })
   delete account.expiredReason
   delete account.expiredAt
+  delete account.expiredNotifiedAt
   await wbSaveAccount(account)
   await wbRemoveLogin(login.id)
   await wbLog('已登录账号 ' + account.name + '（' + site.nameZh + '）', 'ok', account)
@@ -438,6 +460,16 @@ async function wbRequest(account, method, path, opts) {
       headers = Object.assign({}, ch.headers, options.extra || {})
     } else {
       headers = Object.assign({}, wbTaskHeaders(site, a), options.extra || {})
+      if (path === '/v3/config') {
+        headers.Accept = 'application/json'
+        // liveModels(): sign() + Accept, without growth-center web headers.
+        for (const key of ['Origin', 'Referer', 'Content-Type', 'X-No-Enterprise-Id']) delete headers[key]
+        const identityAccount = Object.assign({}, a, { identity: options.forwardIdentity || wbIdentityOf(account) })
+        if (wbIdentityOf(identityAccount) !== 'desktop') {
+          headers = await wbBuildIdentityHeaders(wbForwardSite(identityAccount), identityAccount)
+          delete headers['Content-Type']
+        }
+      }
     }
     const init = { method: method, headers: headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
@@ -445,7 +477,7 @@ async function wbRequest(account, method, path, opts) {
     const env = wbParseEnvelope(res)
     const code = env.code !== undefined ? Number(env.code) : 0
     if (res.status === 429) {
-      if (rateLimited >= 2) {
+      if (options.noRetry || rateLimited >= 2) {
         throw wbErr(path + ': 上游限流（HTTP 429），稍后会自动重试', { status: 429, code: env.code, said: env.msg || env.message, limited: true })
       }
       await wbSleep(wbBackoffMs(res.headers, rateLimited))
@@ -488,11 +520,12 @@ const wbMeterResourcePaths = ['get-user-resource-summary', 'get-user-resource-pa
 
 function wbMeterHeaders(site, account, path) {
   const resource = wbMeterResourcePaths.some((p) => path.indexOf(p) >= 0)
+  const checkin = path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
   return Object.assign(
     {
       'Content-Type': 'application/json',
       Accept: 'application/json',
-      'User-Agent': 'WorkBuddy/' + site.app,
+      'User-Agent': checkin ? wbCheckinAgent(site) : 'WorkBuddy/' + site.app,
       Authorization: 'Bearer ' + account.access,
       'X-User-Id': account.uid || '',
       'X-Domain': wbDomainOf(account),

@@ -4,12 +4,23 @@
 
 'use strict'
 
-const WB_VERSION = '0.4.0'
+const WB_VERSION = '0.4.8'
+const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
+const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
+
+function wbIdentityOf(account) {
+  return account && WB_IDENTITIES.indexOf(account.identity) >= 0 ? account.identity : 'desktop'
+}
+
+function wbIdentityRisk(account) {
+  return !!account && account.site === 'workbuddy' && wbIdentityOf(account) === 'cli'
+}
 const WB_FORWARD_LISTENER = 'WorkBuddy models'
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
 const WB_MODEL_PLACEHOLDER_LOGIN = 'workbuddy-login'
 const WB_MODEL_PLACEHOLDER_NONE = 'workbuddy-no-model'
+const WB_MODEL_PLACEHOLDER_ERROR = 'workbuddy-catalog-error'
 // Scheduling and "today" use Beijing time (UTC+8), the day boundary of both WorkBuddy builds.
 const WB_BJ_MS = 8 * 3600 * 1000
 const WB_EARLY_MS = 60 * 1000 // refresh an access token this close to its end
@@ -17,48 +28,6 @@ const WB_LOGIN_TTL_MS = 5 * 60 * 1000 // a browser sign-in waits this long
 const WB_DAY_MS = 24 * 3600 * 1000
 const WB_LOG_LIMIT = 150
 const WB_RESULT_LIMIT = 60
-
-// Model lists used when no signed-in account's /v3/config catalogue is available.
-// [id, display name, context window, max output tokens?] — taken from the official
-// magpie-community WorkBuddy plugin (packages/workbuddy/index.mjs, CN_MODELS / AI_MODELS).
-const WB_CN_MODELS = [
-  ['auto', 'Auto', 168000],
-  ['hy4-preview-f', 'Hy4 preview', 1000000],
-  ['hy3', 'Hy3', 192000],
-  ['hy3-x', 'Hy3-X', 192000],
-  ['deepseek-v4.1-flash', 'Deepseek-V4.1-Flash', 1000000, 128000],
-  ['glm-5.3', 'GLM-5.3', 1000000],
-  ['glm-5.3-flash', 'GLM-5.3-Flash', 1000000, 131072],
-  ['glm-5.2', 'GLM-5.2', 1000000],
-  ['glm-5.1', 'GLM-5.1', 200000],
-  ['glm-5v-turbo', 'GLM-5v-Turbo', 200000],
-  ['minimax-m3', 'MiniMax-M3', 512000],
-  ['kimi-k3.1-pro', 'Kimi-K3.1-Pro', 1000000, 32000],
-  ['kimi-k3.1-pro-highspeed', 'Kimi-K3.1-Pro-Highspeed', 1000000, 32000],
-  ['kimi-k3-1', 'Kimi-K3', 1000000],
-  ['kimi-k2.7', 'Kimi-K2.7-Code', 256000],
-  ['kimi-k2.6', 'Kimi-K2.6', 256000],
-  ['deepseek-v4-pro', 'Deepseek-V4-Pro', 1000000, 128000],
-]
-
-const WB_AI_MODELS = [
-  ['default-model', 'Default', 176000, 24000],
-  ['fast-model', 'Fast', 200000, 32000],
-  ['balanced-model', 'Balanced', 256000],
-  ['primary-model', 'Primary', 272000, 72000],
-  ['deep-model', 'Deep', 176000],
-  ['gpt-5.5', 'GPT-5.5', 1000000],
-  ['gpt-5.4', 'GPT-5.4', 272000],
-  ['gpt-5.3-codex', 'GPT-5.3-Codex', 272000],
-  ['gemini-3.1-pro', 'Gemini-3.1-Pro', 400000],
-  ['gemini-3.5-flash', 'Gemini-3.5-Flash', 1000000, 65536],
-  ['glm-5.3', 'GLM-5.3', 1000000],
-  ['glm-5.2', 'GLM-5.2', 1000000, 48000],
-  ['hy3', 'Hy3', 192000, 64000],
-  ['kimi-k3', 'Kimi-K3', 1000000, 32000],
-  ['kimi-k2.6', 'Kimi-K2.6', 256000],
-  ['minimax-m3', 'MiniMax-M3', 512000],
-]
 
 // The two builds. Hosts listed here are the only ones the manifest asks network permission for.
 const WB_SITES = {
@@ -85,7 +54,6 @@ const WB_SITES = {
     keysUrl: 'https://www.workbuddy.cn/profile/keys',
     billingLanguage: 'zh',
     electron: { name: 'WorkBuddy', chrome: '138.0.7204.251', version: '37.10.3' },
-    models: WB_CN_MODELS,
     providerId: 'cn',
     providerName: 'WorkBuddy (国内版)',
     keySetting: 'api_key_cn',
@@ -113,7 +81,6 @@ const WB_SITES = {
     keysUrl: 'https://www.workbuddy.ai/profile/keys',
     billingLanguage: 'en',
     electron: { name: 'WorkBuddyAI', chrome: '138.0.7204.251', version: '37.10.3' },
-    models: WB_AI_MODELS,
     providerId: 'ai',
     providerName: 'WorkBuddy AI (国际版)',
     keySetting: 'api_key_ai',

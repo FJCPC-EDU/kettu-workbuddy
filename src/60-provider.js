@@ -11,7 +11,10 @@
 
 const WB_PROVIDER_STATE_KEY = 'providers'
 const WB_PREFS_KEY = 'prefs'
-const WB_CATALOG_TTL_MS = 24 * 3600 * 1000
+// The model catalogue is re-read from /v3/config every 60 minutes, measured from the
+// last attempt (success or failure). Failed attempts are retried on the same schedule,
+// never once per background wake.
+const WB_CATALOG_TTL_MS = 60 * 60 * 1000
 
 const WB_PREFS_DEFAULT = {
   autoCheckin: true,
@@ -22,6 +25,7 @@ const WB_PREFS_DEFAULT = {
   buddyAuto: false,
   notify: true,
   registerProviders: true,
+  routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
 }
 
@@ -43,6 +47,7 @@ function wbNormalizePrefs(saved) {
     const picked = models[siteId]
     prefs.models[siteId] = Array.isArray(picked) ? picked.filter((x) => typeof x === 'string') : null
   }
+  prefs.routing = wbRoutePrefs(src.routing)
   return prefs
 }
 
@@ -51,10 +56,17 @@ async function wbLoadPrefs() {
   return wbNormalizePrefs(saved)
 }
 
-async function wbSavePrefs(patch) {
+let wbPrefsQueue = Promise.resolve()
+function wbSavePrefs(patch) {
+  const task = wbPrefsQueue.then(() => wbSavePrefsInner(patch))
+  wbPrefsQueue = task.catch(() => {})
+  return task
+}
+async function wbSavePrefsInner(patch) {
   const current = await wbLoadPrefs()
-  const next = wbNormalizePrefs(Object.assign({}, current, patch || {}, {
-    models: Object.assign({}, current.models, patch && patch.models ? patch.models : {}),
+  const resolved = typeof patch === 'function' ? patch(current) : patch
+  const next = wbNormalizePrefs(Object.assign({}, current, resolved || {}, {
+    models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
   await wbStoreSet(WB_PREFS_KEY, next)
   return next
@@ -69,22 +81,6 @@ async function wbReadSettings() {
   })
 }
 
-function wbStaticProviderModels(site) {
-  const rows = site.models.map((row) =>
-    wbCatalogRow({
-      id: row[0],
-      name: row[1],
-      contextWindow: row[2],
-      maxOutputTokens: row[3] || 0,
-      rate: null,
-      desc: '',
-      isNew: false,
-      promos: [],
-    }),
-  )
-  return wbFinishCatalog(rows)
-}
-
 /** The relay base URL for a build, or '' when the listener is not up. */
 function wbRelayBaseUrl(site) {
   const full = String(wbForwardUrl || '')
@@ -95,6 +91,7 @@ function wbRelayBaseUrl(site) {
 
 function wbPlaceholderModels(kind) {
   if (kind === 'no-model') return [{ id: WB_MODEL_PLACEHOLDER_NONE, name: '未选择模型（在 WorkBuddy 面板勾选）', contextWindow: 128000 }]
+  if (kind === 'error') return [{ id: WB_MODEL_PLACEHOLDER_ERROR, name: '模型目录读取失败（在 WorkBuddy 面板重试）', contextWindow: 128000 }]
   return [{ id: WB_MODEL_PLACEHOLDER_LOGIN, name: '请先在 WorkBuddy 面板登录', contextWindow: 128000 }]
 }
 
@@ -149,33 +146,40 @@ async function wbSyncProviders(opts) {
       continue
     }
     const usable = accounts.filter((a) => a.site === siteId && !a.expired)
-    // Model catalogue: refresh when asked, when missing, when older than a day with an
-    // account signed in, or when a stored catalogue predates the metadata columns.
+    // Model catalogue: only what a signed-in account really returned from /v3/config.
+    // There is no built-in fallback list. When a refresh is due (explicit, missing, or
+    // older than WB_CATALOG_TTL_MS since the last attempt) it is read now; a failed read
+    // keeps the last real catalogue marked with the error, and is retried after the TTL.
     let catalog =
-      record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length && record.catalog.models.every((m) => m && m.dev !== undefined)
+      usable.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length && record.catalog.models.every((m) => m && m.dev !== undefined)
         ? record.catalog
         : null
-    const stale = !catalog || now - (catalog.at || 0) > WB_CATALOG_TTL_MS
+    const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
     let catalogError = ''
-    if (usable.length && (options.refreshCatalog || stale)) {
+    let attempted = false
+    if (usable.length && (options.refreshCatalog || due)) {
+      attempted = true
       const personal = usable.filter((a) => !a.enterpriseId).concat(usable.filter((a) => a.enterpriseId))
+      let got = null
       for (const acc of personal) {
         try {
           const models = await wbModelCatalog(acc)
           if (models.length) {
-            catalog = { models: models, at: now }
+            got = { models: models, at: now }
             break
           }
         } catch (e) {
           catalogError = wbScrubText(e.message || String(e), acc)
         }
       }
+      if (got) {
+        catalog = got
+        catalogError = ''
+      } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
+    } else if (usable.length && record.catalogError) {
+      catalogError = String(record.catalogError)
     }
-    const available = usable.length
-      ? catalog && catalog.models && catalog.models.length
-        ? catalog.models
-        : wbStaticProviderModels(site)
-      : []
+    const available = usable.length && catalog && catalog.models && catalog.models.length ? catalog.models : []
     const selection = settings.models[siteId]
     const picked = selection === null ? available : available.filter((m) => selection.indexOf(m.id) >= 0)
     let chosen = picked.map(wbProviderModelOf)
@@ -183,6 +187,11 @@ async function wbSyncProviders(opts) {
     if (!usable.length) {
       chosen = wbPlaceholderModels('login')
       placeholder = 'login'
+    } else if (!available.length) {
+      // No real catalogue yet (failed read, empty config, or no account reached it):
+      // never write a made-up model list; Kettu still needs at least one model.
+      chosen = wbPlaceholderModels(catalogError ? 'error' : 'no-model')
+      placeholder = catalogError ? 'error' : 'no-model'
     } else if (!chosen.length) {
       chosen = wbPlaceholderModels('no-model')
       placeholder = 'no-model'
@@ -194,6 +203,9 @@ async function wbSyncProviders(opts) {
       baseUrl: baseUrl,
       models: chosen,
     }
+    const catalogAt = catalog ? catalog.at || 0 : 0
+    const catalogAttemptAt = attempted ? now : usable.length ? record.catalogAttemptAt || 0 : 0
+    const errorText = catalogError ? (catalog ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) : ''
     try {
       if (record.registered) {
         try {
@@ -209,14 +221,17 @@ async function wbSyncProviders(opts) {
         viaRelay: true,
         updatedAt: now,
         models: placeholder ? 0 : chosen.length,
-        source: placeholder ? '' : catalog && catalog.models && catalog.models.length ? 'catalog' : 'static',
+        source: !placeholder && catalog && catalog.models && catalog.models.length ? 'catalog' : '',
         placeholder: placeholder,
         hasAccounts: usable.length > 0,
         available: available,
+        availableAt: catalogAt,
         selected: selection,
-        catalogAt: catalog ? catalog.at || 0 : 0,
+        catalogAt: catalogAt,
+        catalogAttemptAt: catalogAttemptAt,
+        catalogError: catalogError,
         catalog: catalog,
-        lastError: catalogError ? '模型目录读取失败，使用内置列表：' + catalogError : '',
+        lastError: errorText,
         needsRelayOrigin: false,
       }
     } catch (e) {
@@ -226,11 +241,15 @@ async function wbSyncProviders(opts) {
         baseUrl: baseUrl,
         updatedAt: now,
         available: available,
+        availableAt: catalogAt,
         hasAccounts: usable.length > 0,
+        catalogAt: catalogAt,
+        catalogAttemptAt: catalogAttemptAt,
+        catalogError: catalogError,
+        catalog: catalog,
         lastError: message,
         needsRelayOrigin: /private network|network\.custom|url setting|not among the domains/i.test(message),
-      })
-    }
+      })    }
   }
   const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
   for (const siteId of WB_SITE_IDS) next[siteId] = result[siteId]
@@ -238,22 +257,33 @@ async function wbSyncProviders(opts) {
   return next
 }
 
-/** Reconciles providers with the current preferences when something changed (or when forced). */
+/** Reconciles providers with the current preferences when something changed, the catalogue TTL came due, or when forced. */
 async function wbEnsureProviders(refreshCatalog) {
   const settings = await wbReadSettings()
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
   const fingerprint = wbProviderFingerprint(settings)
   let need = refreshCatalog === true || !state.__init || state.fingerprint !== fingerprint
+  let refreshNow = refreshCatalog === true
   const accounts = need ? null : await wbListAccounts()
+  const now = Date.now()
   if (!need && refreshCatalog !== true) {
     for (const siteId of WB_SITE_IDS) {
-      const site = WB_SITES[siteId]
       const record = state[siteId]
       if (!settings.registerProviders) continue
+      if (!record) {
+        need = true
+        continue
+      }
       // A signed-in account appeared or expired: the model list must follow.
       const hasAccounts = accounts ? accounts.some((a) => a.site === siteId && !a.expired) : false
-      if (record && !!record.hasAccounts !== hasAccounts) need = true
-      if (hasAccounts && record && record.registered && Date.now() - (record.catalogAt || 0) > WB_CATALOG_TTL_MS) need = true
+      if (record && !!record.hasAccounts !== hasAccounts) {
+        need = true
+        // A new signed-in account reads the catalogue once right away.
+        if (hasAccounts) refreshNow = true
+      }
+      // Every 60 minutes the catalogue is read again (measured from the last attempt,
+      // so a failed read is retried on the same schedule, not once per wake).
+      if (hasAccounts && record && (!record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS)) need = true
       // A selection saved before the catalogue carried developer/rate metadata is rebuilt once.
       if (record && Array.isArray(record.available) && record.available.some((m) => m && m.dev === undefined)) need = true
       // A failed registration (e.g. relay_origin not confirmed yet) is retried on the next
@@ -262,7 +292,7 @@ async function wbEnsureProviders(refreshCatalog) {
   }
   if (!need) return state
   try {
-    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshCatalog === true })
+    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow })
   } catch (e) {
     console.error('provider sync failed: ' + (e && e.message))
     return state
@@ -287,9 +317,14 @@ function wbProviderPublic(state, settings, now) {
       hasAccounts: !!record.hasAccounts,
       models: Number(record.models) || 0,
       available: Array.isArray(record.available) ? record.available.map((row) => wbModelOption(row, at)).filter(Boolean) : [],
+      availableAt: Number(record.availableAt !== undefined ? record.availableAt : record.catalogAt) || 0,
       selected: record.selected === null || record.selected === undefined ? null : record.selected,
       source: record.source || '',
       catalogAt: Number(record.catalogAt) || 0,
+      catalogAttemptAt: Number(record.catalogAttemptAt) || 0,
+      catalogError: record.catalogError ? String(record.catalogError) : '',
+      catalogStale: !!(record.catalogError && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length),
+      catalogTtlMinutes: Math.round(WB_CATALOG_TTL_MS / 60000),
       updatedAt: Number(record.updatedAt) || 0,
       lastError: record.lastError ? String(record.lastError) : '',
       needsRelayOrigin: !!record.needsRelayOrigin,

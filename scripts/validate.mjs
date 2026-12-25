@@ -16,6 +16,13 @@ const ext = manifest.extensions && manifest.extensions['sh.kettu']
 if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(manifest.name || '') || manifest.name.includes('--') || manifest.name.includes('..')) fail('manifest.name is not a valid plugin name')
 if (!/^\d+\.\d+\.\d+$/.test(manifest.version || '')) fail('manifest.version must be semver')
 if (!manifest.description || manifest.description.length > 2000) fail('manifest.description is required and at most 2000 characters')
+const displayWidth = (text) => [...String(text || '')].reduce((n, ch) => n + (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f\u2018-\u201f\u2026]/.test(ch) ? 2 : 1), 0)
+for (const [locale, entry] of Object.entries(manifest.locales || {})) {
+  if (!entry || typeof entry !== 'object') { fail(`manifest.locales.${locale} must be an object`); continue }
+  if (entry.title && displayWidth(entry.title) > 60) fail(`manifest.locales.${locale}.title is wider than 60`)
+  if (!entry.description || entry.description.length > 2000 || displayWidth(entry.description) > 60) fail(`manifest.locales.${locale}.description must be present and fit within 60 display width`)
+  if (typeof entry.about === 'string' && entry.about.length > 4000) fail(`manifest.locales.${locale}.about exceeds 4000 characters (${entry.about.length})`)
+}
 if (manifest.$schema !== 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json' && manifest.$schema !== 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json') fail('manifest.$schema is not the Agent Plugins schema')
 if (!ext || ext.format !== 1 || ext.api !== 1) fail('extensions["sh.kettu"] needs format 1 and api 1')
 
@@ -46,7 +53,7 @@ if (existsSync(join(root, script))) {
 }
 
 const allowedPermissions = new Set([
-  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:open.workbuddy.cn',
+  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:open.workbuddy.cn', 'network:*',
   'background', 'providers.register', 'system.open', 'system.notify', 'tools', 'network.listen', 'network.custom'
 ])
 for (const permission of ext.permissions || []) {

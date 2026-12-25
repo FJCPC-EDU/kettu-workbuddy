@@ -47,11 +47,13 @@ test('after sign-in the real model catalogue is written to the provider', async 
   assert.equal(snap.data.providers['workbuddy-ai'].registered, true)
   assert.equal(snap.data.providers['workbuddy-ai'].placeholder, '')
   assert.equal(snap.data.providers['workbuddy-ai'].source, 'catalog')
+  assert.equal(snap.data.providers['workbuddy-ai'].catalogStale, false)
+  assert.equal(snap.data.providers['workbuddy-ai'].catalogTtlMinutes, 60)
   assert.deepEqual(snap.data.providers['workbuddy-ai'].available.map((m) => m.id), ['glm-5.3', 'gpt-5.5'])
   assert.equal(snap.data.providers['workbuddy-ai'].selected, null)
 })
 
-test('a failing catalogue falls back to the built-in list and says why', async () => {
+test('a failing catalogue writes no made-up model list, keeps the error and a placeholder', async () => {
   const account = makeAccount()
   const plugin = loadPlugin({
     storage: storageWithAccounts([account]),
@@ -59,10 +61,15 @@ test('a failing catalogue falls back to the built-in list and says why', async (
   })
   await plugin.waitFor(() => plugin.providers.has('cn'))
   const provider = plugin.providers.get('cn')
-  assert.ok(provider.models.length > 5)
+  assert.deepEqual(provider.models.map((m) => m.id), ['workbuddy-catalog-error'])
   const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
-  assert.equal(snap.data.providers.workbuddy.source, 'static')
+  assert.equal(snap.data.providers.workbuddy.source, '')
+  assert.equal(snap.data.providers.workbuddy.placeholder, 'error')
+  assert.deepEqual(snap.data.providers.workbuddy.available, [])
   assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
+  assert.ok(snap.data.providers.workbuddy.lastError.includes('boom'))
+  const status = await plugin.exports.status({})
+  assert.ok(status.includes('模型目录读取失败'), status)
 })
 
 test('model selection: only ticked models are written to Kettu', async () => {
@@ -135,7 +142,7 @@ test('the panel gets developer, rate, context and live 新 / 限时 / 免费 bad
     agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'step-5', 'space-bunny'] }],
     models: [
       { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', credits: 'x0.11', maxInputTokens: 1000000, maxOutputTokens: 128000, descriptionZh: 'DeepSeek 旗舰' },
-      { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', credits: 'x0.10', maxInputTokens: 1000000 },
+      { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', credits: 'x0.10', maxInputTokens: 1000000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.00', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', credits: 'x0.03', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4std', name: 'Hy4', credits: 'x0.29', maxInputTokens: 960000 },
@@ -165,7 +172,7 @@ test('the panel gets developer, rate, context and live 新 / 限时 / 免费 bad
   assert.deepEqual(ds.tags, ['promo'])
   assert.ok(ds.promoNote.includes('5折'))
   assert.equal(ds.contextWindow, 1000000)
-  // Curated "new" for Kimi K3.2 Flash, config tag for Hy4.1 flash.
+  // Config tag for Kimi K3.2 Flash and Hy4.1 flash (no hard-coded model ids mark "new").
   assert.deepEqual(byId['kimi-k3.2-flash'].tags, ['new'])
   assert.equal(byId['kimi-k3.2-flash'].title, 'Kimi K3.2 Flash')
   assert.equal(byId['kimi-k3.2-flash'].rate, 0.1)
@@ -211,4 +218,144 @@ test('provider.sync refreshes the model catalogue on demand', async () => {
   const snap = await plugin.sendFromPanel({ type: 'provider.sync' }, (m) => m.type === 'snapshot' && m.data.providers.workbuddy.models === 2)
   assert.equal(snap.data.providers.workbuddy.models, 2)
   assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3', 'hy3'])
+})
+
+async function wake(plugin) {
+  await plugin.emit('background.wake', { name: 'default' })
+}
+
+const configFetcher = (state) => async (url) => {
+  const path = pathOf(url)
+  if (path === '/v3/config') {
+    state.calls++
+    if (state.fail) return { status: 500, headers: {}, body: JSON.stringify({ code: 5000, msg: 'boom' }) }
+    const ids = state.ids
+    return apiResponse({ agents: [{ name: 'cli', models: ids }], models: ids.map((id) => ({ id, name: state.names[id] || id, maxInputTokens: 100000 })) })
+  }
+  return apiResponse({})
+}
+
+test('the model catalogue is re-read every 60 minutes, not on every wake', async () => {
+  const start = Date.parse('2026-12-24T10:00:00+08:00')
+  const state = { calls: 0, fail: false, ids: ['glm-5.3'], names: { 'glm-5.3': 'GLM-5.3' } }
+  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount({ expires: Date.parse('2027-06-01T00:00:00Z'), refreshExpiresAt: Date.parse('2027-07-01T00:00:00Z') })]), fetch: configFetcher(state), now: start })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  assert.equal(state.calls, 1)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3'])
+  // 30 minutes later: no refresh yet.
+  plugin.clock.now = start + 30 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 1)
+  // 60 minutes after launch: the build with an account refreshes; the account-less one is not read.
+  state.ids = ['glm-5.3', 'hy3']
+  plugin.clock.now = start + 60 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3', 'hy3'])
+  // 59 minutes after that: no extra call.
+  plugin.clock.now = start + 119 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  // The next minute crosses the 60-minute mark again.
+  state.ids = ['glm-5.3', 'hy3', 'deepseek-v4.1-flash']
+  plugin.clock.now = start + 120 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 3)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3', 'hy3', 'deepseek-v4.1-flash'])
+})
+
+test('a failed refresh keeps the last real catalogue, reports the error and waits for the next 60-minute window', async () => {
+  const start = Date.parse('2026-12-24T10:00:00+08:00')
+  const state = { calls: 0, fail: false, ids: ['glm-5.3'], names: { 'glm-5.3': 'GLM-5.3' } }
+  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount({ expires: Date.parse('2027-06-01T00:00:00Z'), refreshExpiresAt: Date.parse('2027-07-01T00:00:00Z') })]), fetch: configFetcher(state), now: start })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  state.fail = true
+  plugin.clock.now = start + 60 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  // The last real catalogue stays (not a static list) and the error is visible.
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3'])
+  let snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.providers.workbuddy.source, 'catalog')
+  assert.equal(snap.data.providers.workbuddy.catalogStale, true)
+  assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
+  assert.ok(snap.data.providers.workbuddy.catalogError.includes('boom'))
+  // Failing attempts are not repeated on the next minute's wake, only after another 60 minutes.
+  plugin.clock.now = start + 61 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  // After another 60 minutes the failed read is retried; a clear error stays when it still fails.
+  plugin.clock.now = start + 120 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 3)
+  // A later success clears the error and updates the list.
+  state.fail = false
+  state.ids = ['glm-5.3', 'kimi-k3.1-pro']
+  plugin.clock.now = start + 180 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 4)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3', 'kimi-k3.1-pro'])
+  snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.providers.workbuddy.catalogStale, false)
+  assert.equal(snap.data.providers.workbuddy.lastError, '')
+})
+
+test('when a selected model leaves the catalogue the selection falls back to the existing placeholder semantics', async () => {
+  const start = Date.parse('2026-12-24T10:00:00+08:00')
+  const state = { calls: 0, fail: false, ids: ['glm-5.3', 'gpt-5.5'], names: { 'glm-5.3': 'GLM-5.3', 'gpt-5.5': 'GPT-5.5' } }
+  const plugin = loadPlugin({
+    storage: storageWithAccounts([makeAccount({ expires: Date.parse('2027-06-01T00:00:00Z'), refreshExpiresAt: Date.parse('2027-07-01T00:00:00Z') })]),
+    fetch: configFetcher(state),
+    prefs: { models: { workbuddy: ['gpt-5.5'], 'workbuddy-ai': null } },
+    now: start,
+  })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['gpt-5.5'])
+  state.ids = ['glm-5.3']
+  plugin.clock.now = start + 60 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['workbuddy-no-model'])
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.providers.workbuddy.placeholder, 'no-model')
+  assert.deepEqual(snap.data.providers.workbuddy.available.map((m) => m.id), ['glm-5.3'])
+})
+
+test('the first failed read is retried after 60 minutes, not on every wake', async () => {
+  const start = Date.parse('2026-12-24T10:00:00+08:00')
+  const state = { calls: 0, fail: true, ids: ['glm-5.3'], names: { 'glm-5.3': 'GLM-5.3' } }
+  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount({ expires: Date.parse('2027-06-01T00:00:00Z'), refreshExpiresAt: Date.parse('2027-07-01T00:00:00Z') })]), fetch: configFetcher(state), now: start })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  assert.equal(state.calls, 1)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['workbuddy-catalog-error'])
+  plugin.clock.now = start + 59 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 1)
+  state.fail = false
+  plugin.clock.now = start + 60 * 60000
+  await wake(plugin)
+  assert.equal(state.calls, 2)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['glm-5.3'])
+  // A retried provider with an account-less build still registers the placeholder for that build.
+  assert.deepEqual(plugin.providers.get('ai').models.map((m) => m.id), ['workbuddy-login'])
+})
+
+test('provider.sync reports an error toast when the catalogue read still fails', async () => {
+  const account = makeAccount()
+  const plugin = loadPlugin({
+    storage: storageWithAccounts([account]),
+    fetch: async () => ({ status: 500, headers: {}, body: JSON.stringify({ code: 5000, msg: 'boom' }) }),
+  })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  const toast = await plugin.sendFromPanel({ type: 'provider.sync' }, (m) => m.type === 'toast')
+  assert.equal(toast.tone, 'error')
+  assert.ok(toast.message.includes('模型目录读取失败'), toast.message)
+  assert.deepEqual(plugin.providers.get('cn').models.map((m) => m.id), ['workbuddy-catalog-error'])
+  // Fixed upstream: a manual sync clears the placeholder and writes the real list.
+  const okFetch = async (url) => (pathOf(url) === '/v3/config' ? apiResponse({ agents: [{ name: 'cli', models: ['glm-5.3'] }], models: [{ id: 'glm-5.3', name: 'GLM-5.3' }] }) : apiResponse({}))
+  const fixed = loadPlugin({ storage: storageWithAccounts([account]), fetch: okFetch })
+  await fixed.waitFor(() => fixed.providers.has('cn'))
+  const okToast = await fixed.sendFromPanel({ type: 'provider.sync' }, (m) => m.type === 'toast')
+  assert.equal(okToast.tone, 'ok')
+  assert.deepEqual(fixed.providers.get('cn').models.map((m) => m.id), ['glm-5.3'])
 })

@@ -77,11 +77,11 @@ async function wbBroadcast(message) {
   }
 }
 
-async function wbNotify(title, body) {
+async function wbNotify(title, body, id) {
   try {
     const prefs = await wbLoadPrefs()
     if (!prefs.notify) return
-    await kettu.call('system.notify', { id: 'kettu-workbuddy', title: wbHead(title, 120), body: wbHead(body, 500) })
+    await kettu.call('system.notify', { id: id || 'kettu-workbuddy', title: wbHead(wbScrubText(title), 120), body: wbHead(wbScrubText(body), 500) })
   } catch (e) {
     // Notifications are best effort.
   }
@@ -301,20 +301,54 @@ async function wbBootJob() {
   return stored
 }
 
-/** Keeps the line under the plugin's name: accounts, job, next scheduled run. */
+let wbStatusLast = { set: false, text: null }
+
+/** Keeps the line under the plugin's name: accounts, job, next scheduled run. Writes only when it changes. */
 async function wbUpdateStatus(snapshot) {
   try {
     const snap = snapshot || (await wbBuildSnapshot())
     const alive = snap.accounts.filter((a) => !a.expired).length
-    if (!snap.accounts.length) await kettu.call('status.set', null)
-    else if (snap.busy && snap.job) await kettu.call('status.set', '正在执行：' + (WB_ACTION_LABELS[snap.job.action] || (snap.job.kind === 'checkin' ? '签到' : '任务')) + ' ' + snap.job.progress.done + '/' + snap.job.progress.total)
-    else await kettu.call('status.set', alive + '/' + snap.accounts.length + ' 个账号可用')
+    let text = null
+    if (!snap.accounts.length) text = null
+    else if (snap.busy && snap.job) text = '正在执行：' + (WB_ACTION_LABELS[snap.job.action] || (snap.job.kind === 'checkin' ? '签到' : '任务')) + ' ' + snap.job.progress.done + '/' + snap.job.progress.total
+    else text = alive + '/' + snap.accounts.length + ' 个账号可用'
+    if (wbStatusLast.set && wbStatusLast.text === text) return
+    await kettu.call('status.set', text)
+    wbStatusLast = { set: true, text: text }
   } catch (e) {
     // status is cosmetic
   }
 }
 
-/** The per-minute scheduler: pending sign-ins, providers, due check-in and task slots. */
+const WB_AUTO_RENEW_WINDOW_MS = 30 * 60 * 1000
+let wbAutoRenewBusy = null
+
+/** Quietly renews tokens nearing expiry for all non-expired accounts (including routing-disabled ones). */
+async function wbAutoRenewNear(now) {
+  if (wbAutoRenewBusy) return wbAutoRenewBusy
+  const task = (async () => {
+    const accounts = (await wbListAccounts()).filter((a) => !a.expired)
+    let renewed = 0
+    for (const account of accounts) {
+      if (!wbRefreshable(account)) continue
+      const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - WB_AUTO_RENEW_WINDOW_MS)
+      if (!near) continue
+      try {
+        await wbEnsureFresh(account, { force: !wbTokenNear(account, now) })
+        renewed++
+      } catch (e) {
+        await wbNoteAccountError(account, e)
+      }
+    }
+    return renewed
+  })().finally(() => {
+    wbAutoRenewBusy = null
+  })
+  wbAutoRenewBusy = task
+  return task
+}
+
+/** The per-minute scheduler: pending sign-ins, providers, near-expiry renewal, due check-in and task slots. */
 async function wbTick() {
   const now = Date.now()
   try {
@@ -328,8 +362,17 @@ async function wbTick() {
     console.error('forward listener: ' + (e && e.message))
   }
   try {
+    // Runs every minute: reconciles provider state and triggers the 60-minute
+    // catalogue refresh internally when its TTL is due (not once per wake).
     await wbEnsureProviders(false)
-  } catch (e) {}
+  } catch (e) {
+    console.error('provider sync: ' + (e && e.message))
+  }
+  try {
+    await wbAutoRenewNear(now)
+  } catch (e) {
+    console.error('auto renew: ' + (e && e.message))
+  }
   if (wbJob && wbJob.state === 'running') return { busy: true }
   const settings = await wbReadSettings()
   const accounts = (await wbListAccounts()).filter((a) => !a.expired)

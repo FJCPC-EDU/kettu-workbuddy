@@ -57,6 +57,7 @@ async function wbListAccounts() {
 }
 
 async function wbSaveAccount(account) {
+  account.identity = wbIdentityOf(account)
   account.updatedAt = Date.now()
   const ids = await wbAccountIds()
   if (ids.indexOf(account.id) < 0) {
@@ -86,6 +87,9 @@ function wbPublicAccount(a) {
   return {
     id: a.id,
     site: a.site,
+    identity: wbIdentityOf(a),
+    identityRisk: wbIdentityRisk(a),
+    identityWarning: wbIdentityRisk(a) ? WB_CN_CLI_RISK : '',
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,

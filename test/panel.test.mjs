@@ -20,13 +20,16 @@ const panelFetch = async (url) => {
 test('hello returns the snapshot without any token', async () => {
   const cn = makeAccount({ id: 'wb_cn', credits: { total: 88, at: Date.now() }, checkin: { day: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10), outcome: 'claimed', credit: 10 }, streak: { days: 3 } })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际账号', access: 'secret-ai-access-token', refresh: 'secret-ai-refresh-token' })
-  const plugin = loadPlugin({ storage: storageWithAccounts([cn, ai]), fetch: panelFetch })
+  const plugin = loadPlugin({ storage: { ...storageWithAccounts([cn, ai]), 'forward-live': [{ id: 'safe-live', state: 'failed', requestedModel: cn.access, error: ai.refresh, access: ai.access, usage: { total_tokens: 3, refresh: cn.refresh } }] }, fetch: panelFetch })
   await plugin.settle()
   const reply = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(reply.data.accounts.length, 2)
   assert.equal(reply.data.accounts[0].credits.total, 88)
   assert.equal(reply.data.accounts[1].siteName, 'WorkBuddy AI 国际版')
   assert.equal(reply.data.settings.autoCheckin, true)
+  assert.equal(reply.data.live.length, 1)
+  assert.equal(reply.data.live[0].access, undefined)
+  assert.deepEqual(reply.data.live[0].usage, { total_tokens: 3 })
   assert.deepEqual(reply.data.settings.checkinTimes, ['09:05'])
   assert.ok(reply.data.providers.workbuddy && reply.data.providers['workbuddy-ai'])
   assert.equal(reply.data.providers.workbuddy.registered, true)
@@ -103,7 +106,8 @@ test('the native fallback list, action and tools answer from the same state', as
   assert.deepEqual(action[0], { open: { view: 'panel' } })
   const status = await plugin.exports.status({})
   assert.ok(status.includes('WorkBuddy 账号：1 个，可用 1 个'))
-  assert.ok(status.includes('模型供应商 WorkBuddy (国内版)：已接入转发'))
+  // The default fixture's /v3/config returns no models, so no real list is written and the failure placeholder is shown.
+  assert.ok(status.includes('模型供应商 WorkBuddy (国内版)：已注入占位（模型目录读取失败'), status)
   const checkin = await plugin.exports.checkin({ account: 'wb_cn' })
   assert.ok(checkin.includes('签到成功，+25 积分'))
 })
@@ -118,4 +122,53 @@ test('panel login flow adds an account through the panel messages', async () => 
   const snap = await plugin.waitFor(() => [...plugin.posted].reverse().map((p) => p.message).find((m) => m.type === 'snapshot' && m.data.accounts.length === 1))
   assert.equal(snap.data.accounts[0].name, '面板账号')
   assert.equal(plugin.notifications[0].title, 'WorkBuddy 已登录')
+})
+
+test('account.toggle persists routingEnabled while preserving order, weight and models, and reflects in tools', async () => {
+  const cn = makeAccount({ id: 'wb_cn', name: '国内主号' })
+  const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际辅号' })
+  const plugin = loadPlugin({
+    storage: storageWithAccounts([cn, ai]),
+    prefs: {
+      routing: {
+        mode: 'weight',
+        accounts: {
+          wb_cn: { enabled: true, order: 3, weight: 7, models: { 'glm-5.3': { price: 1.5, contextWindow: 128000 } } },
+        },
+        manual: { workbuddy: 'wb_cn', 'workbuddy-ai': '' },
+      },
+    },
+    fetch: panelFetch,
+  })
+  await plugin.settle()
+
+  const offSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: false }, (m) => m.type === 'snapshot')
+  assert.equal(offSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, false)
+  assert.equal(offSnap.data.accounts.find((a) => a.id === 'wb_ai').routingEnabled, true)
+  const savedOff = plugin.store.get('prefs').routing
+  assert.equal(savedOff.mode, 'weight')
+  assert.equal(savedOff.accounts.wb_cn.enabled, false)
+  assert.equal(savedOff.accounts.wb_cn.order, 3)
+  assert.equal(savedOff.accounts.wb_cn.weight, 7)
+  assert.deepEqual(savedOff.accounts.wb_cn.models['glm-5.3'], { price: 1.5, contextWindow: 128000 })
+
+  const toolText = await plugin.exports.accounts({})
+  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/任务/续签）'), toolText)
+  assert.ok(toolText.includes('国际辅号') && toolText.includes('已启用路由'), toolText)
+
+  // Check-in and tasks still run for the routing-disabled account.
+  const checkinRes = await plugin.exports.checkin({ account: 'wb_cn' })
+  assert.ok(checkinRes.includes('签到成功，+25 积分'), checkinRes)
+  const started = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity', id: 'wb_cn' }, (m) => m.type === 'job.started')
+  assert.equal(started.job.progress.total, 1)
+  const done = await plugin.waitFor(() => {
+    const job = plugin.store.get('job')
+    return job && job.state === 'done' && job.finishedAt ? job : null
+  })
+  assert.ok(done.message.includes('连登活跃：连续 4 天'), done.message)
+
+  // Toggling back on restores routingEnabled while keeping routing config intact.
+  const onSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: true }, (m) => m.type === 'snapshot')
+  assert.equal(onSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, true)
+  assert.equal(plugin.store.get('prefs').routing.accounts.wb_cn.weight, 7)
 })

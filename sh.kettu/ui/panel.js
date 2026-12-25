@@ -5,8 +5,15 @@
 
 const STR = {
   zh: {
+    liveModel: '模型', liveStatus: '状态', liveTime: '时间', liveElapsed: '耗时', liveResult: '结果', liveUsage: '↑输入 ↓输出',
     refresh: '刷新',
     tabAccounts: '账号',
+    identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到、积分与任务不受影响。', identityRisk: '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险。默认建议使用桌面端。',
+    tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
+    liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}',
+    liveKpiTotal: '请求数', liveKpiSuccess: '成功', liveKpiFailed: '失败', liveKpiRunning: '进行中', liveKpiRate: '成功率', liveKpiAvg: '平均耗时', liveKpiCredits: '累计积分',
+    liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
+    liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     tabTasks: '任务',
     tabProvider: '模型',
     tabLog: '记录',
@@ -15,8 +22,11 @@ const STR = {
     headlineBusy: '正在执行…',
     statAccounts: '账号',
     statAlive: '可用',
+    statRoutingSub: '路由 {n}',
     statChecked: '今日已签到',
     statCredits: '积分合计',
+    statUsedToday: '今日已用积分（合计）', statUsedTodayEst: '含估算 {n}', statUsedTodayCount: '{n} 次',
+    bootLoading: '正在加载…',
     addCn: '添加国内版账号',
     addIntl: '添加国际版账号',
     checkinAll: '一键签到',
@@ -43,13 +53,19 @@ const STR = {
     checkinIneligible: '今日不可签到',
     checkinFailed: '今日签到失败',
     expired: '已过期',
-    normal: '正常',
+    normal: '已启用',
+    routingOffBadge: '未启用 · 仅签到任务',
+    routingOnBtn: '已启用',
+    routingOffBtn: '未启用',
+    routingToggleAria: '切换账号 {name} 的会话路由启用状态',
+    routingOnTitle: '当前已启用会话路由，点击改为未启用（仅签到、任务和自动续签）',
+    routingOffTitle: '当前未启用会话路由（仅签到、任务和自动续签），点击启用会话路由',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
     neverChecked: '今日未签到',
     privacyNote: '账号令牌只保存在本机插件存储中，不会显示在面板、日志或通知里。',
     tasksTitle: '执行任务',
-    tasksHint: '会向 WorkBuddy 上报模拟客户端事件；分享技能与开盲盒会消耗积分或成长能量，默认关闭，可在面板「设置」里开启。',
+    tasksHint: '会向 WorkBuddy 上报模拟客户端事件；分享技能与开盲盒会消耗积分或成长能量，默认关闭，可在本页下方开启。',
     taskAll: '执行全部',
     taskTasks: '成长任务',
     taskSweep: '补领奖励',
@@ -85,18 +101,23 @@ const STR = {
     providerNotRegistered: '未注入',
     providerPlaceholderLogin: '已注入（等待登录）',
     providerPlaceholderNone: '已注入（未勾选模型）',
+    providerPlaceholderError: '已注入（模型目录读取失败）',
+    providerCatalogStale: '已注入（目录刷新失败）',
     providerWaitingConfirm: '待确认本机地址',
     providerOff: '未启用',
     providerFailed: '注入失败',
     models: '已注入模型',
-    modelSource: '模型来源',
-    sourceCatalog: '账号模型目录',
-    sourceStatic: '内置列表',
-    catalogAt: '目录更新',
+    catalogAt: '目录读取',
+    catalogNext: '下次自动刷新',
+    catalogTtlNote: '每 60 分钟自动重新读取',
+    retryCatalog: '重试',
     endpoint: '接口地址',
     syncCatalog: '同步模型目录',
     providerLimit: '转发方式：插件在本机开一个 OpenAI 兼容接口，Kettu 的模型供应商指向它。你向这个模型发消息时，插件用已登录账号的令牌把请求包装成官方客户端的请求再发到 WorkBuddy，并原样转发回答。',
-    providerModelsNote: '模型列表优先使用已登录账号读取的 /v3/config 目录，读取失败时使用内置列表。',
+    providerModelsNote: '模型列表只来自已登录账号读取的 /v3/config 模型目录，每 60 分钟自动重新读取一次；没有内置模型列表。读取失败时不会写入假模型，会显示错误并可在下方重试。',
+    modelCatalogEmpty: '尚未读取到模型目录。请检查账号状态后点「同步模型目录」重试。',
+    modelCatalogErrorHint: '无法读取 /v3/config 模型目录，因此没有写入真实模型列表。',
+    modelCatalogStaleHint: '最近一次刷新失败，当前列表是上次成功读取的目录：{reason}',
     modelPickTitle: '选择要让 Kettu 看到的模型',
     modelPickHint: '点选模型即可切换是否写入 Kettu；按模型开发商分组，可搜索和筛选。',
     modelSearchPh: '搜索模型名称或 ID…',
@@ -142,7 +163,7 @@ const STR = {
     failReason: '原因：{reason}',
     tabSettings: '设置',
     settingsTitle: '设置',
-    settingsHint: '所有日常设置都在这里（保存在插件存储中）；插件页只剩一个预填好的「本机模型转发地址」。',
+    settingsHint: '自动签到与任务偏好保存在插件存储中；模型页管理路由和供应商，设置页管理通知。时间均为北京时间。',
     secAuto: '自动任务',
     secOptions: '选项',
     secGeneral: '通知与模型',
@@ -175,8 +196,15 @@ const STR = {
     openedLogin: '已在浏览器打开登录页',
   },
   en: {
+    liveModel: 'Model', liveStatus: 'Status', liveTime: 'Time', liveElapsed: 'Duration', liveResult: 'Result', liveUsage: '↑In ↓Out',
     refresh: 'Refresh',
     tabAccounts: 'Accounts',
+    identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in, credits and tasks keep their client profile.', identityRisk: 'Using the standalone CLI identity with a China account risks upstream restrictions or forced sign-in. Desktop is the recommended default.',
+    tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
+    liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}',
+    liveKpiTotal: 'Requests', liveKpiSuccess: 'Succeeded', liveKpiFailed: 'Failed', liveKpiRunning: 'Running', liveKpiRate: 'Success rate', liveKpiAvg: 'Avg duration', liveKpiCredits: 'Total credits',
+    liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
+    liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     tabTasks: 'Tasks',
     tabProvider: 'Models',
     tabLog: 'Log',
@@ -185,8 +213,11 @@ const STR = {
     headlineBusy: 'Running…',
     statAccounts: 'Accounts',
     statAlive: 'Ready',
+    statRoutingSub: 'Routing {n}',
     statChecked: 'Checked in today',
     statCredits: 'Total credits',
+    statUsedToday: 'Credits used today', statUsedTodayEst: 'incl. est. {n}', statUsedTodayCount: '{n} req',
+    bootLoading: 'Loading…',
     addCn: 'Add China account',
     addIntl: 'Add International account',
     checkinAll: 'Check in all',
@@ -213,13 +244,19 @@ const STR = {
     checkinIneligible: 'Not eligible today',
     checkinFailed: 'Check-in failed today',
     expired: 'Expired',
-    normal: 'Active',
+    normal: 'Enabled',
+    routingOffBadge: 'Routing off · Tasks only',
+    routingOnBtn: 'Enabled',
+    routingOffBtn: 'Disabled',
+    routingToggleAria: 'Toggle chat routing for account {name}',
+    routingOnTitle: 'Chat routing enabled; click to disable (check-in, tasks and token renewal still run)',
+    routingOffTitle: 'Chat routing disabled (check-in, tasks and token renewal still run); click to enable',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
     neverChecked: 'Not checked in today',
     privacyNote: 'Tokens stay in the plugin storage on this computer and never appear in the panel, log or notifications.',
     tasksTitle: 'Run tasks',
-    tasksHint: 'Reports simulated client events to WorkBuddy. Sharing a skill and opening Buddy boxes spend credits or growth energy, so both are off by default and can be turned on in this panel\'s Settings tab.',
+    tasksHint: 'Reports simulated client events to WorkBuddy. Sharing a skill and opening Buddy boxes spend credits or growth energy, so both are off by default and can be enabled below.',
     taskAll: 'Run all',
     taskTasks: 'Growth tasks',
     taskSweep: 'Claim only',
@@ -255,18 +292,23 @@ const STR = {
     providerNotRegistered: 'Not injected',
     providerPlaceholderLogin: 'Injected (waiting for sign-in)',
     providerPlaceholderNone: 'Injected (no model ticked)',
+    providerPlaceholderError: 'Injected (catalogue read failed)',
+    providerCatalogStale: 'Injected (catalogue refresh failed)',
     providerWaitingConfirm: 'Confirm loopback address',
     providerOff: 'Off',
     providerFailed: 'Injection failed',
     models: 'Injected models',
-    modelSource: 'Model source',
-    sourceCatalog: 'Account catalogue',
-    sourceStatic: 'Built-in list',
-    catalogAt: 'Catalogue updated',
+    catalogAt: 'Catalogue read',
+    catalogNext: 'Next automatic refresh',
+    catalogTtlNote: 'Re-read every 60 minutes',
+    retryCatalog: 'Retry',
     endpoint: 'Endpoint',
     syncCatalog: 'Sync catalogue',
     providerLimit: 'How it works: the plugin runs an OpenAI-compatible loopback relay and Kettu\'s WorkBuddy provider points at it. Chats to that model are wrapped as the official desktop client\'s request and relayed to WorkBuddy.',
-    providerModelsNote: 'The model list comes from a signed-in account\'s /v3/config catalogue when available, else from the built-in list.',
+    providerModelsNote: 'The model list comes only from the /v3/config catalogue read with a signed-in account; it is re-read every 60 minutes. There is no built-in model list. A failed read never writes made-up models; the error is shown and can be retried below.',
+    modelCatalogEmpty: 'No model catalogue has been read yet. Check the account and click "Sync catalogue" to retry.',
+    modelCatalogErrorHint: 'The /v3/config model catalogue could not be read, so no real model list was written.',
+    modelCatalogStaleHint: 'The last refresh failed; this list is the last catalogue read successfully: {reason}',
     modelPickTitle: 'Choose the models Kettu should see',
     modelPickHint: 'Click a model to toggle whether it is written to Kettu; grouped by developer, with search and filters.',
     modelSearchPh: 'Search model name or ID…',
@@ -312,7 +354,7 @@ const STR = {
     failReason: 'Reason: {reason}',
     tabSettings: 'Settings',
     settingsTitle: 'Settings',
-    settingsHint: 'All day-to-day settings live here in the plugin storage; the plugin page keeps only the prefilled relay origin setting.',
+    settingsHint: 'Check-in and task preferences are stored in the plugin. Models manages routing and providers; Settings manages notifications. Schedule times use Beijing time.',
     secAuto: 'Automatic tasks',
     secOptions: 'Options',
     secGeneral: 'Notifications and models',
@@ -347,6 +389,7 @@ const STR = {
 }
 
 const ICONS = {
+  activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 5v6h-6"/>',
   check: '<path d="m5 12.5 4.2 4.2L19 7"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
@@ -374,15 +417,23 @@ const ICONS = {
 
 const state = {
   snap: null,
+  liveFilter: 'all',
+  liveExpanded: new Set(),
+  liveSelected: '',
+  liveFollowing: true,
   tab: 'accounts',
   taskCode: '',
   startingLogin: false,
   polling: new Map(),
   refreshing: new Set(),
+  togglingRouting: new Set(),
   clearingLog: false,
   confirmRemove: '',
   prefsDraft: null,
   prefsDirty: false,
+  prefsDirtyKeys: new Set(),
+  routingDraft: null,
+  routingDirty: false,
   savingPrefs: false,
   savingModels: false,
   rendering: false,
@@ -535,7 +586,7 @@ function jobHeadline(job) {
 
 function renderHeader() {
   const snap = state.snap
-  document.getElementById('version').textContent = snap ? 'v' + snap.version : ''
+  document.getElementById('version').textContent = snap ? 'v' + snap.version : 'v…'
   const title = document.getElementById('title')
   title.textContent = lang() === 'zh' ? 'WorkBuddy' : 'WorkBuddy'
   const headline = document.getElementById('headline')
@@ -560,6 +611,7 @@ function renderTabs() {
     ['provider', 'layers', 'tabProvider', snap ? Object.keys(snap.providers || {}).filter((k) => snap.providers[k].registered).length : 0],
     ['settings', 'gear', 'tabSettings', 0],
     ['log', 'clock', 'tabLog', 0],
+    ['live', 'activity', 'tabLive', 0],
   ]
   for (const [id, ic, labelKey, count] of tabs) {
     const btn = document.getElementById('tab-' + id)
@@ -568,7 +620,7 @@ function renderTabs() {
     if (count) kids.push(el('span', { class: 'count', text: String(count) }))
     btn.replaceChildren.apply(btn, kids)
   }
-  for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log']) {
+  for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log', 'live']) {
     const panel = document.getElementById('panel-' + name)
     if (name === state.tab) panel.removeAttribute('hidden')
     else panel.setAttribute('hidden', '')
@@ -638,15 +690,59 @@ function renderLoginCard(login) {
   return card
 }
 
+function accountRoutingEnabled(a) {
+  if (typeof a.routingEnabled === 'boolean') return a.routingEnabled
+  const accounts = state.snap && state.snap.settings && state.snap.settings.routing && state.snap.settings.routing.accounts
+  const opt = accounts && accounts[a.id]
+  return !opt || opt.enabled !== false
+}
+
 function renderAccountCard(a) {
   const expired = !!a.expired
+  const routingOn = accountRoutingEnabled(a)
+  const toggling = state.togglingRouting.has(a.id)
+  const identityGroup = el('div', { class: 'identity-pills', role: 'group', 'aria-label': t('identityLabel') + ' · ' + a.name })
+  let switchingIdentity = false
+  for (const [value, key] of [['desktop', 'identityDesktop'], ['vscode', 'identityVscode'], ['cli', 'identityCli']]) {
+    const risk = value === 'cli' && !a.intl
+    identityGroup.append(el('button', {
+      class: 'identity-pill' + (risk ? ' risk' : ''), type: 'button',
+      text: t(key), 'aria-pressed': String(value === (a.identity || 'desktop')),
+      title: risk ? t('identityRisk') : t(key),
+      on: { click: () => {
+        if (switchingIdentity || value === (a.identity || 'desktop')) return
+        switchingIdentity = true
+        for (const button of identityGroup.children) button.disabled = true
+        post({ type: 'account.identity', id: a.id, identity: value })
+      } },
+    }))
+  }
   const badges = [
     el('span', { class: 'badge ' + (a.intl ? 'info' : 'accent'), text: a.siteShort }),
     expired
       ? el('span', { class: 'badge danger', text: t('expired') })
-      : el('span', { class: 'badge success', text: t('normal') }),
+      : routingOn
+        ? el('span', { class: 'badge success', text: t('normal') })
+        : el('span', { class: 'badge warning', text: t('routingOffBadge') }),
   ]
   if (a.enterprise) badges.push(el('span', { class: 'badge warning', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
+
+  const routingToggle = el('button', {
+    class: 'routing-toggle ' + (routingOn ? 'is-on' : 'is-off'),
+    type: 'button',
+    disabled: toggling,
+    'aria-pressed': String(routingOn),
+    'aria-label': t('routingToggleAria', { name: a.name }),
+    title: t(routingOn ? 'routingOnTitle' : 'routingOffTitle'),
+    on: {
+      click: () => {
+        if (state.togglingRouting.has(a.id)) return
+        state.togglingRouting.add(a.id)
+        post({ type: 'account.toggle', id: a.id, enabled: !routingOn })
+        render()
+      },
+    },
+  }, el('span', { class: 'routing-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: toggling ? '…' : t(routingOn ? 'routingOnBtn' : 'routingOffBtn') }))
 
   const meta = []
   if (a.credits) meta.push(el('span', null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
@@ -720,9 +816,12 @@ function renderAccountCard(a) {
 
   return el(
     'article',
-    { class: 'card account-card' },
-    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), badges),
+    { class: 'card account-card' + (!expired && !routingOn ? ' routing-disabled' : '') },
+    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), badges, routingToggle),
     el('div', { class: 'account-meta' }, meta),
+    el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
+    el('p', { class: 'identity-hint', text: t('identityHint') }),
+    a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
     el('div', { class: 'account-actions' }, actions),
   )
@@ -733,18 +832,36 @@ function renderAccounts(panel) {
   const kids = []
   const accounts = snap.accounts
   const alive = accounts.filter((a) => !a.expired).length
+  const routingActive = accounts.filter((a) => !a.expired && accountRoutingEnabled(a)).length
   const checked = accounts.filter(accountCheckedToday).length
   const credited = accounts.filter((a) => a.credits)
   const total = credited.reduce((sum, a) => sum + (Number(a.credits.total) || 0), 0)
+  const used = snap.creditUsage
+  const usedTotal = used && typeof used.total === 'number' && Number.isFinite(used.total) ? used.total : null
+  const usedEst = used && typeof used.estimated === 'number' && Number.isFinite(used.estimated) ? used.estimated : 0
+  const usedCount = used && typeof used.count === 'number' && Number.isFinite(used.count) ? used.count : 0
+  const round2 = (n) => String(Math.round(n * 100) / 100)
+  const usedSub = []
+  if (usedCount > 0) usedSub.push(t('statUsedTodayCount', { n: usedCount }))
+  if (usedEst > 0) usedSub.push(t('statUsedTodayEst', { n: round2(usedEst) }))
 
   kids.push(
     el(
       'div',
-      { class: 'stats' },
+      { class: 'stats stats-5' },
       el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: String(accounts.length) }), el('div', { class: 'stat-label', text: t('statAccounts') })),
-      el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: String(alive) }), el('div', { class: 'stat-label', text: t('statAlive') })),
+      el('div', { class: 'stat' },
+        el('div', { class: 'stat-value', text: String(alive) }),
+        el('div', { class: 'stat-label', text: t('statAlive') }),
+        alive > 0 ? el('div', { class: 'stat-sub', text: t('statRoutingSub', { n: routingActive }) }) : null,
+      ),
       el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: checked + '/' + accounts.length }), el('div', { class: 'stat-label', text: t('statChecked') })),
       el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: credited.length ? String(Math.round(total * 100) / 100) : '—' }), el('div', { class: 'stat-label', text: t('statCredits') })),
+      el('div', { class: 'stat stat-used', title: t('statUsedToday') },
+        el('div', { class: 'stat-value', text: usedTotal === null ? '—' : round2(usedTotal) }),
+        el('div', { class: 'stat-label', text: t('statUsedToday') }),
+        usedSub.length ? el('div', { class: 'stat-sub', text: usedSub.join(' · ') }) : null,
+      ),
     ),
   )
 
@@ -955,6 +1072,9 @@ function renderTasks(panel) {
       ),
     ),
   )
+  const settings = el('div')
+  renderSettings(settings, 'tasks')
+  kids.push(settings)
   panel.replaceChildren.apply(panel, kids)
 }
 
@@ -967,7 +1087,9 @@ function providerStatus(p) {
     return { text: t('providerFailed'), cls: 'danger' }
   }
   if (p.placeholder === 'login') return { text: t('providerPlaceholderLogin'), cls: 'info' }
+  if (p.placeholder === 'error') return { text: t('providerPlaceholderError'), cls: 'danger' }
   if (p.placeholder === 'no-model') return { text: t('providerPlaceholderNone'), cls: 'warning' }
+  if (p.catalogStale) return { text: t('providerCatalogStale'), cls: 'warning' }
   return { text: t('providerRegistered'), cls: 'success' }
 }
 
@@ -1282,6 +1404,84 @@ function repaintPicker(siteId) {
   host.replaceChildren(renderModelPicker(siteId, p))
 }
 
+const ROUTE_LABELS = {
+  smart: ['智能', 'Smart', '有余量账号中，积分最早到期优先', 'Available credit expiring soonest first'],
+  order: ['顺序', 'Order', '按配置顺序，不可用换下一个', 'Configured order, skip unavailable accounts'],
+  drain: ['用完再换', 'Drain', '持续使用当前账号，恢复的前者不抢回', 'Stay until unavailable; no switch back on recovery'],
+  'pace-drain': ['均衡用完', 'Pace drain', '按余额/距到期小时选中后持续使用', 'Select by credit per remaining hour, then stay'],
+  rotate: ['轮询', 'Rotate', '每个新轮次轮流，同轮工具结果保持', 'Round robin each new turn; keep tool results together'],
+  usage: ['余量最多', 'Usage', '已知剩余额度最多优先', 'Most known remaining credit first'],
+  pace: ['均衡', 'Pace', '余额/距最近积分到期小时优先', 'Most credit per hour until credit expiry'],
+  weight: ['权重', 'Weight', '1–1000 平滑加权轮询', 'Smooth weighted round robin, weights 1–1000'],
+  fast: ['最快', 'Fast', '近期真实流式首字节/输出速度，定期探索未知账号', 'Recent real stream latency/output speed; explore unknowns'],
+  cheap: ['最便宜', 'Cheap', '用户配置的真实价格最低优先，未知最后', 'Lowest user supplied real price; unknown last'],
+  expiring: ['免费将到期', 'Expiring', '已知免费额度最早到期，再付费智能', 'Known free quota expiring first, then paid smart'],
+  'free-cheap': ['免费再低价', 'Free cheap', '已知免费优先，再按用户配置真实价格', 'Known free first, then user supplied real prices'],
+  fit: ['刚好装下', 'Fit', '已知能装下请求的最小上下文容量', 'Smallest known context that fits the request'],
+  free: ['免费优先', 'Free', '仅以真实目录免费标记或用户配置判断', 'Use real catalog free flags or user supplied facts'],
+  manual: ['手动', 'Manual', '只使用该版本手动指定账号', 'Only use the selected account for each build'],
+}
+
+function renderRouting() {
+  const zh = lang() === 'zh', snap = state.snap
+  if (!state.routingDraft) state.routingDraft = JSON.parse(JSON.stringify((snap.settings || {}).routing || { mode: 'smart', accounts: {}, manual: {} }))
+  const draft = state.routingDraft
+  draft.accounts = draft.accounts || {}; draft.manual = draft.manual || {}
+  const change = () => { state.routingDirty = true }
+  const card = el('section', { class: 'card routing-card' }, el('h2', { class: 'section-title', text: zh ? '多账号路由策略' : 'Account routing' }))
+  const modes = el('div', { class: 'route-modes', role: 'group', 'aria-label': zh ? '路由模式' : 'Routing mode' })
+  for (const [id, labels] of Object.entries(ROUTE_LABELS)) modes.append(el('button', { class: 'btn small ' + (draft.mode === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': String(draft.mode === id), title: labels[zh ? 2 : 3], text: labels[zh ? 0 : 1], on: { click: () => { draft.mode = id; change(); render() } } }))
+  card.append(modes, el('p', { class: 'hint', text: (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
+  card.append(el('p', { class: 'hint', text: zh ? '当前账号数据不足 / 同模型无差异时按顺序处理。余额与最近到期时间来自积分刷新；免费套餐、真实价格、容量无法推测。以下属性均为用户配置，仅影响路由。' : 'Insufficient account data / no difference for the same model: use order. Credit and nearest expiry come from balance refresh. Free quotas, real prices and capacity are never inferred. Properties below are user supplied and only affect routing.' }))
+  for (const site of ['workbuddy', 'workbuddy-ai']) {
+    const accounts = snap.accounts.filter((a) => a.site === site)
+    card.append(el('h3', { class: 'pref-title', text: site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International') }))
+    if (draft.mode === 'manual') {
+      const select = el('select', { class: 'input', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
+      select.append(el('option', { value: '', text: zh ? '请选择账号' : 'Select account' }))
+      for (const a of accounts) select.append(el('option', { value: a.id, text: a.name, selected: draft.manual[site] === a.id }))
+      select.addEventListener('change', () => { draft.manual[site] = select.value; change() })
+      card.append(select)
+    }
+    for (const [index, a] of accounts.entries()) {
+      if (!draft.accounts[a.id]) draft.accounts[a.id] = { enabled: true, order: index, weight: 1, models: {} }
+      const opt = draft.accounts[a.id], row = el('div', { class: 'route-account' })
+      const enabled = el('input', { type: 'checkbox', checked: opt.enabled !== false, 'aria-label': (zh ? '启用 ' : 'Enable ') + a.name })
+      enabled.addEventListener('change', () => { opt.enabled = enabled.checked; change() })
+      row.append(el('label', { class: 'route-account-title' }, enabled, el('strong', { text: a.name })), el('span', { class: 'hint', text: a.expired ? (zh ? '登录过期' : 'Expired') : a.credits && Number.isFinite(a.credits.total) ? (zh ? '余额 ' : 'Credit ') + a.credits.total : (zh ? '余额未知' : 'Credit unknown') }))
+      const number = (label, key, source, min, max, placeholder) => {
+        const input = el('input', { class: 'input', type: 'number', min: String(min), max: String(max), step: 'any', value: source[key] === undefined ? '' : String(source[key]), placeholder: placeholder || '', 'aria-label': label + ' ' + a.name })
+        input.addEventListener('input', () => { if (input.value === '') delete source[key]; else if (Number.isFinite(Number(input.value))) source[key] = Number(input.value); change() })
+        return el('label', { class: 'route-field' }, el('span', { text: label }), input)
+      }
+      row.append(number(zh ? '顺序' : 'Order', 'order', opt, 0, 10000), number(zh ? '权重' : 'Weight', 'weight', opt, 1, 1000))
+      const facts = el('details', { class: 'route-facts' }, el('summary', { text: zh ? '用户配置：模型价格 / 容量 / 免费到期' : 'User supplied: model price / context / free expiry' }))
+      const provider = snap.providers[site] || {}, models = provider.available || []
+      const select = el('select', { class: 'input', 'aria-label': (zh ? '配置模型 ' : 'Configure model ') + a.name })
+      select.append(el('option', { value: '', text: zh ? '选择模型以配置' : 'Select model to configure' }))
+      for (const m of models) select.append(el('option', { value: m.id, text: m.name || m.id }))
+      const fields = el('div', { class: 'route-fact-fields' })
+      select.addEventListener('change', () => {
+        fields.replaceChildren()
+        if (!select.value) return
+        opt.models = opt.models || {}
+        const value = opt.models[select.value] || (opt.models[select.value] = {})
+        fields.append(number(zh ? '真实价格（统一单位）' : 'Real price (same unit)', 'price', value, 0, 1e12), number(zh ? '上下文 tokens' : 'Context tokens', 'contextWindow', value, 1, 1e8))
+        const date = el('input', { class: 'input', type: 'datetime-local', 'aria-label': zh ? '免费额度到期（本地时间）' : 'Free quota expiry (local time)' })
+        if (value.freeUntil) { const d = new Date(value.freeUntil); date.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
+        date.addEventListener('change', () => { const at = Date.parse(date.value); if (Number.isFinite(at)) value.freeUntil = at; else delete value.freeUntil; change() })
+        fields.append(el('label', { class: 'route-field' }, el('span', { text: zh ? '免费额度到期（本地时间）' : 'Free quota expiry (local time)' }), date))
+      })
+      facts.append(select, fields); row.append(facts); card.append(row)
+    }
+  }
+  card.append(el('p', { class: 'hint', text: zh ? '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。' : 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.' }))
+  card.append(el('div', { class: 'btn-row' },
+    el('button', { class: 'btn primary', type: 'button', text: zh ? '保存路由策略' : 'Save routing', on: { click: () => { state.routingDirty = false; post({ type: 'routing.save', routing: draft }) } } }),
+    el('button', { class: 'btn ghost', type: 'button', text: t('resetDefaults'), on: { click: () => { state.routingDraft = { mode: 'smart', accounts: {}, manual: {} }; change(); render() } } })))
+  return card
+}
+
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
@@ -1316,6 +1516,9 @@ function renderProvider(panel) {
     ),
   )
   kids.push(el('p', { class: 'hint', text: t('providerHint') }))
+  const settings = el('div')
+  renderSettings(settings, 'models')
+  kids.push(settings, renderRouting())
 
   for (const siteId of ['workbuddy', 'workbuddy-ai']) {
     const p = snap.providers[siteId]
@@ -1334,18 +1537,53 @@ function renderProvider(panel) {
     dl.append(el('dt', { text: t('endpoint') }), el('dd', { class: 'mono', text: p.baseUrl }))
     if (p.registered && !p.placeholder) {
       dl.append(el('dt', { text: t('models') }), el('dd', { text: String(p.models) }))
-      dl.append(el('dt', { text: t('modelSource') }), el('dd', { text: p.source === 'catalog' ? t('sourceCatalog') : t('sourceStatic') }))
-      if (p.catalogAt) dl.append(el('dt', { text: t('catalogAt') }), el('dd', { text: fmtTime(p.catalogAt) }))
+    }
+    if (p.enabled && p.registered && p.hasAccounts) {
+      if (p.availableAt) dl.append(el('dt', { text: t('catalogAt') }), el('dd', { text: fmtTime(p.availableAt) + ' · ' + t('catalogTtlNote') }))
+      if (p.catalogAttemptAt && p.catalogTtlMinutes) dl.append(el('dt', { text: t('catalogNext') }), el('dd', { text: fmtTime(p.catalogAttemptAt + p.catalogTtlMinutes * 60000) }))
     }
     card.append(dl)
-    if (p.lastError) card.append(el('div', { class: 'account-error', text: t('failReason', { reason: p.lastError }) }))
+    if (p.lastError && !p.needsRelayOrigin && (p.placeholder === 'error' || p.catalogStale)) {
+      card.append(
+        el(
+          'div',
+          { class: 'account-error provider-error' },
+          el('span', { text: t('failReason', { reason: p.lastError }) }),
+          el('button', {
+            class: 'btn small',
+            type: 'button',
+            disabled: !!snap.busy,
+            on: {
+              click: () => post({ type: 'provider.sync' }),
+            },
+          }, icon('refresh', 13), el('span', { text: t('retryCatalog') })),
+        ),
+      )
+    } else if (p.lastError) card.append(el('div', { class: 'account-error', text: t('failReason', { reason: p.lastError }) }))
 
     if (!p.enabled) {
       // Nothing to pick while provider injection is off.
     } else if (!p.hasAccounts) {
       card.append(el('p', { class: 'hint', text: t('modelLoginFirst') }))
     } else if (p.available && p.available.length) {
+      if (p.catalogStale) card.append(el('p', { class: 'hint provider-stale-hint', text: t('modelCatalogStaleHint', { reason: p.catalogError || p.lastError }) }))
       card.append(el('div', { class: 'mp-slot', 'data-site': siteId }, renderModelPicker(siteId, p)))
+    } else {
+      card.append(
+        el(
+          'div',
+          { class: 'provider-empty' },
+          el('p', { class: 'hint', text: p.placeholder === 'error' ? t('modelCatalogErrorHint') : t('modelCatalogEmpty') }),
+          el('button', {
+            class: 'btn small',
+            type: 'button',
+            disabled: !!snap.busy,
+            on: {
+              click: () => post({ type: 'provider.sync' }),
+            },
+          }, icon('refresh', 13), el('span', { text: t('syncCatalog') })),
+        ),
+      )
     }
     kids.push(card)
   }
@@ -1391,18 +1629,19 @@ function prefsFromSnapshot(snap) {
   }
 }
 
-function renderSettings(panel) {
+function renderSettings(panel, section = 'general') {
   const snap = state.snap
   if (!state.prefsDraft) state.prefsDraft = prefsFromSnapshot(snap)
   const draft = state.prefsDraft
   const kids = []
-  kids.push(el('h2', { class: 'section-title', text: t('settingsTitle') }))
-  kids.push(el('p', { class: 'hint', text: t('settingsHint') }))
+  if (section === 'general') kids.push(el('h2', { class: 'section-title', text: t('settingsTitle') }))
+  if (section === 'tasks') kids.push(el('p', { class: 'hint', text: t('settingsHint') }))
 
   const toggle = (key) => {
     const box = el('input', { type: 'checkbox', checked: !!draft[key] })
     box.addEventListener('change', () => {
       draft[key] = box.checked
+      state.prefsDirtyKeys.add(key)
       state.prefsDirty = true
       render()
     })
@@ -1421,6 +1660,7 @@ function renderSettings(panel) {
       toggle(key),
     )
 
+  if (section === 'tasks') {
   // Automatic tasks
   kids.push(el('h2', { class: 'section-title', text: t('secAuto') }))
   const autoCard = el('div', { class: 'card pref-card' })
@@ -1428,6 +1668,7 @@ function renderSettings(panel) {
   const checkinInput = el('input', { class: 'input', type: 'text', value: draft.checkinTime, placeholder: t('setCheckinTimePh'), 'aria-label': t('setCheckinTime'), maxlength: '120' })
   checkinInput.addEventListener('input', () => {
     draft.checkinTime = checkinInput.value
+    state.prefsDirtyKeys.add('checkinTime')
     state.prefsDirty = true
   })
   autoCard.append(el('div', { class: 'pref-row pref-inline' }, el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setCheckinTime') })), checkinInput))
@@ -1435,6 +1676,7 @@ function renderSettings(panel) {
   const taskInput = el('input', { class: 'input', type: 'text', value: draft.taskTimes, placeholder: t('setTaskTimesPh'), 'aria-label': t('setTaskTimes'), maxlength: '200' })
   taskInput.addEventListener('input', () => {
     draft.taskTimes = taskInput.value
+    state.prefsDirtyKeys.add('taskTimes')
     state.prefsDirty = true
   })
   autoCard.append(el('div', { class: 'pref-row pref-inline' }, el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setTaskTimes') })), taskInput))
@@ -1447,27 +1689,30 @@ function renderSettings(panel) {
   optCard.append(switchRow('buddyAuto', 'setBuddyAuto', 'setBuddyAutoDesc'))
   kids.push(optCard)
 
+  }
   // Notifications and models
-  kids.push(el('h2', { class: 'section-title', text: t('secGeneral') }))
+  if (section !== 'tasks') kids.push(el('h2', { class: 'section-title', text: section === 'models' ? t('setRegisterProviders') : t('setNotify') }))
   const genCard = el('div', { class: 'card pref-card' })
-  genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
-  genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
-  kids.push(genCard)
+  if (section === 'general') genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
+  if (section === 'models') genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
+  if (section !== 'tasks') kids.push(genCard)
 
+  const fields = section === 'tasks' ? ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'] : section === 'models' ? ['registerProviders'] : ['notify']
   const save = () => {
     const res1 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.checkinTime || '').trim())
     const res2 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.taskTimes || '').trim())
-    if (!res1 || !res2) {
+    if (section === 'tasks' && (!res1 || !res2)) {
       showToast(t('timeInvalid'), 'error')
       return
     }
     state.savingPrefs = true
-    state.prefsDirty = false
-    post({ type: 'prefs.save', prefs: Object.assign({}, draft) })
+    for (const key of fields) state.prefsDirtyKeys.delete(key)
+    state.prefsDirty = state.prefsDirtyKeys.size > 0
+    post({ type: 'prefs.save', scope: section, prefs: Object.fromEntries(fields.map((key) => [key, draft[key]])) })
     render()
   }
   const reset = () => {
-    state.prefsDraft = Object.assign({}, PREF_DEFAULTS)
+    for (const key of fields) { draft[key] = PREF_DEFAULTS[key]; state.prefsDirtyKeys.add(key) }
     state.prefsDirty = true
     render()
   }
@@ -1532,6 +1777,367 @@ function renderLog(panel) {
 }
 
 // ---- render all ------------------------------------------------------------
+const liveDuration = (r) => ((r.durationMs === undefined ? Math.max(0, Date.now() - r.startedAt) : r.durationMs) / 1000).toFixed(1) + 's'
+const liveMs = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms')
+const livePct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0)
+const liveTokenText = (n) => (n >= 1000 ? (Math.round(n / 100) / 10) + 'K' : String(Math.round(n)))
+const liveNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+// Only a manual history selection pauses following. Pick by time even for older unsorted data.
+function liveSelectedRow(rows) {
+  const list = Array.isArray(rows) ? rows : []
+  if (!state.liveFollowing && state.liveSelected) {
+    const hit = list.find((r) => r.id === state.liveSelected)
+    if (hit) return hit
+    state.liveSelected = ''
+    state.liveFollowing = true
+  }
+  const pick = list.reduce((latest, row) => !latest || row.startedAt > latest.startedAt ? row : latest, null)
+  if (pick && !state.liveExpanded.has(pick.id) && state.livePickedId !== pick.id) {
+    // A new selected request opens its detail once; the user can still collapse it afterwards.
+    state.livePickedId = pick.id
+    state.liveExpanded.add(pick.id)
+  }
+  if (pick) state.liveSelected = pick.id
+  return pick
+}
+
+function liveStageLabel(row) {
+  return t({ prepare: 'livePrepare', route: 'liveRoute', open: 'liveOpen', response: 'liveResponse', complete: 'liveComplete', headers: 'liveHeaders', interrupted: 'liveInterrupted' }[row.stage] || 'liveFailed')
+}
+
+// Buckets the selected request's timestamps into prepare / open / first byte / stream.
+// tPreparedMs = route+prepare done; tOpenMs = upstream headers; tFirstByteMs = first data; tEndMs = total.
+function liveTimingOf(row) {
+  const duration = liveNum(row.durationMs)
+  const endMark = liveNum(row.tEndMs)
+  const prepared = liveNum(row.tPreparedMs)
+  const opened = liveNum(row.tOpenMs)
+  const firstByte = liveNum(row.tFirstByteMs)
+  const running = row.state === 'running'
+  const now = running ? Math.max(0, Date.now() - row.startedAt) : 0
+  let total = endMark === null ? duration : duration === null ? endMark : Math.max(endMark, duration)
+  if (prepared === null && opened === null && firstByte === null && total === null) return null
+  if (running) total = Math.max(total === null ? 0 : total, now)
+  // Reached checkpoints, clamped to non-decreasing order within the measured span.
+  // Each mark is the END of its stage: prepare [0,tPrepared], open [tPrepared,tOpen],
+  // firstByte [tOpen,tFirstByte], stream [tFirstByte,tEnd].
+  const span = total === null ? Math.max(prepared || 0, opened || 0, firstByte || 0) : total
+  const marks = {}
+  let prev = 0
+  for (const [key, value] of [['prepare', prepared], ['open', opened], ['firstByte', firstByte]]) {
+    if (value === null) continue
+    prev = Math.max(prev, Math.min(value, span))
+    marks[key] = prev
+  }
+  const end = total === null ? span : total
+  const values = { prepare: 0, open: 0, firstByte: 0, stream: 0 }
+  if (marks.prepare === undefined && marks.open === undefined && marks.firstByte === undefined) values.prepare = end
+  let from = 0
+  for (const key of ['prepare', 'open', 'firstByte']) {
+    if (marks[key] === undefined) continue
+    values[key] = Math.max(0, marks[key] - from)
+    from = marks[key]
+  }
+  if (marks.firstByte !== undefined) values.stream = Math.max(0, end - marks.firstByte)
+  const stages = []
+  for (const key of ['prepare', 'open', 'firstByte', 'stream']) {
+    if (key === 'stream') {
+      if (marks.firstByte === undefined) continue
+    } else if (marks[key] === undefined) continue
+    stages.push({ key: key, ms: values[key] })
+  }
+  // Failed rows highlight the stage they stopped in (the last stage that ran).
+  let failedStage = ''
+  if (!running && row.state === 'failed') failedStage = stages.length ? stages[stages.length - 1].key : ''
+  return { total: end, prepared: prepared, open: opened, firstByte: firstByte, stages: stages, failedStage: failedStage, running: running }
+}
+
+function liveSvg(tag, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  if (attrs) for (const key of Object.keys(attrs)) if (attrs[key] !== undefined && attrs[key] !== null) node.setAttribute(key, String(attrs[key]))
+  return node
+}
+
+function liveChevron() {
+  const svg = liveSvg('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true', class: 'live-flow-arrow' })
+  svg.append(liveSvg('path', { d: 'M3 8h9M8.5 4.5 12 8l-3.5 3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
+  return svg
+}
+
+// 1. Route overview: KETTU / client → model → version → account → result.
+function liveRouteSection(row) {
+  const card = el('section', { class: 'live-card live-flow-card' })
+  card.append(el('div', { class: 'live-card-head' }, el('h3', { class: 'live-card-title', text: t('liveRouteTitle') }),
+    row ? el('span', { class: 'live-card-sub' }, document.createTextNode(new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false }) + ' · '), el('span', { class: 'live-duration', 'data-live-id': row.id, text: liveDuration(row) })) : null))
+  if (!row) {
+    card.append(el('p', { class: 'live-empty', text: t('liveRoutePick') }))
+    return card
+  }
+  const statusKey = row.state === 'running' ? 'liveRunning' : row.status === 429 ? 'liveLimited' : row.status === 401 ? 'liveExpired' : row.state === 'done' ? 'liveDone' : 'liveFailed'
+  const statusTone = row.state === 'running' ? 'running' : row.status === 429 || row.status === 401 ? 'warning' : row.state === 'done' ? 'success' : 'danger'
+  const flow = el('div', { class: 'live-flow' })
+  const node = (kind, label, value, sub, tone) => {
+    const box = el('div', { class: 'live-flow-node ' + kind + (tone ? ' ' + tone : '') },
+      el('div', { class: 'live-flow-label', text: label }),
+      el('div', { class: 'live-flow-value', text: value || '—', title: value || '' }),
+      sub ? el('div', { class: 'live-flow-sub', text: sub, title: sub }) : null)
+    return box
+  }
+  const requested = row.requestedModel || row.model || '—'
+  const resolved = row.model || ''
+  const resolvedSub = resolved && resolved !== requested ? t('liveRouteResolved', { model: resolved }) : row.path || ''
+  const site = row.site ? (row.site === 'workbuddy-ai' ? t('liveIntl') : t('liveChina')) : t('livePending')
+  const accountSub = row.uidTail ? 'UID …' + row.uidTail : ''
+  const status = row.status ? 'HTTP ' + row.status : t(statusKey)
+  const resultValue = row.state === 'running' ? t('liveRunning') : row.state === 'done' ? t('liveDone') + ' · ' + status : t(statusKey) + (row.status ? ' · ' + status : '')
+  const resultSub = liveStageLabel(row) + (row.error ? ' · ' + row.error : '')
+  const steps = [
+    node('client', t('liveRouteClient'), 'KETTU', row.path || ''),
+    node('model', t('liveRouteModel'), requested, resolvedSub),
+    node('site', t('liveRouteSite'), site, row.stream ? 'stream' : 'json'),
+    node('account', t('liveRouteAccount'), row.accountName || '—', accountSub),
+    node('result', t('liveRouteResult'), resultValue, resultSub, 'tone-' + statusTone),
+  ]
+  for (let i = 0; i < steps.length; i++) {
+    if (i) flow.append(el('span', { class: 'live-flow-link', 'aria-hidden': 'true' }, liveChevron()))
+    flow.append(steps[i])
+  }
+  card.append(flow)
+  // Request summary: time · duration · HTTP · tokens · credits.
+  const usage = row.usage || {}
+  const summary = el('div', { class: 'live-flow-summary' })
+  const bits = [
+    new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false }),
+    liveDuration(row),
+    row.status ? 'HTTP ' + row.status : 'HTTP —',
+    (usage.total_tokens !== undefined ? usage.total_tokens : '—') + ' tokens',
+    row.credits === undefined ? t('liveNoCredits') : row.credits + ' ' + t('liveCredits') + ' · ' + t(row.creditSource === 'balance-delta' ? 'liveDelta' : 'liveUpstream'),
+  ]
+  for (const text of bits) summary.append(el('span', { class: 'live-summary-bit', text }))
+  card.append(summary)
+  if (row.routing) {
+    const r = row.routing, zh = lang() === 'zh'
+    card.append(el('p', { class: 'hint', text: (zh ? '模式：' : 'Mode: ') + ((ROUTE_LABELS[r.mode] || [r.mode, r.mode])[zh ? 0 : 1]) + ' · ' + (zh ? '候选 ' : 'Candidates ') + r.candidates + ' · ' + routeReason(r.reason) }))
+    if (r.note) card.append(el('p', { class: 'hint', text: routeReason(r.note) }))
+    for (const [group, title] of [['skips', zh ? '跳过' : 'Skipped'], ['attempts', zh ? '尝试' : 'Attempt']]) for (const a of r[group] || []) card.append(el('p', { class: 'live-ctx-note', text: title + ' · ' + a.account + ' · ' + routeReason(a.reason) + (a.status ? ' · HTTP ' + a.status : '') + (a.durationMs !== undefined ? ' · ' + liveMs(a.durationMs) : '') + (a.until ? ' · ' + (zh ? '恢复 ' : 'Reset ') + fmtTime(a.until) : ['balance-exhausted', 'model-quota', 'restricted'].includes(a.reason) ? (zh ? ' · 恢复时间未知' : ' · Reset unknown') : '') }))
+  }
+  return card
+}
+
+function routeReason(reason) {
+  const names = { 'quota-state-capacity': ['路由限制记录已满，保守暂停', 'Quota state capacity reached; paused conservatively'], 'pool-exhausted': ['可用候选已耗尽', 'Available candidates exhausted'], 'no-candidates': ['没有可用候选', 'No eligible candidates'], 'same-turn': ['同轮保持', 'Same turn'], 'continue-until-unavailable': ['继续用完再换', 'Continue until unavailable'], 'insufficient-data': ['当前账号数据不足', 'Insufficient account data'], 'same-model-no-difference': ['同模型无差异', 'No difference for the same model'], 'balance-exhausted': ['积分耗尽', 'Credit exhausted'], 'balance-empty': ['已知余额为零', 'Known empty balance'], 'model-quota': ['模型额度耗尽', 'Model quota exhausted'], 'rate-limit': ['频率冷却', 'Rate cooldown'], restricted: ['渠道或风控限制', 'Channel/risk restriction'], revoked: ['登录已撤销', 'Sign-in revoked'], authentication: ['鉴权暂不可用', 'Authentication unavailable'], 'model-unavailable': ['模型不可用', 'Model unavailable'], 'context-too-small': ['上下文容量不足', 'Context too small'], disabled: ['已禁用', 'Disabled'], expired: ['登录过期', 'Expired'], 'manual-other': ['未手动选中', 'Not selected manually'], 'already-attempted': ['本请求已尝试', 'Already attempted'], accepted: ['已接收', 'Accepted'], stopped: ['停止重试', 'Stopped'] }
+  return (names[reason] || ROUTE_LABELS[reason] || [reason, reason])[lang() === 'zh' ? 0 : 1]
+}
+
+// 2. KPI strip computed from the live rows.
+function liveKpiSection(rows) {
+  const done = rows.filter((r) => r.state === 'done').length
+  const failed = rows.filter((r) => r.state === 'failed').length
+  const running = rows.filter((r) => r.state === 'running').length
+  const settled = done + failed
+  const rate = settled ? Math.round((done / settled) * 1000) / 10 + '%' : '—'
+  const timed = rows.filter((r) => r.state !== 'running' && liveNum(r.durationMs) !== null)
+  const avg = timed.length ? liveMs(timed.reduce((sum, r) => sum + liveNum(r.durationMs), 0) / timed.length) : '—'
+  const credits = rows.reduce((sum, r) => sum + (liveNum(r.credits) || 0), 0)
+  const kpis = [
+    ['liveKpiTotal', String(rows.length)],
+    ['liveKpiSuccess', String(done)],
+    ['liveKpiFailed', String(failed)],
+    ['liveKpiRunning', String(running)],
+    ['liveKpiRate', rate],
+    ['liveKpiAvg', avg],
+    ['liveKpiCredits', String(Math.round(credits * 100) / 100)],
+  ]
+  const grid = el('div', { class: 'live-kpi' })
+  for (const [key, value] of kpis) grid.append(el('div', { class: 'live-kpi-item' }, el('strong', { class: 'live-kpi-value', text: value }), el('span', { class: 'live-kpi-label', text: t(key) })))
+  return grid
+}
+
+// 3. Stacked timing bar: where the selected request's milliseconds went.
+function liveTimingSection(row) {
+  const card = el('section', { class: 'live-card live-timing-card' })
+  card.append(el('div', { class: 'live-card-head' }, el('h3', { class: 'live-card-title', text: t('liveTimingTitle') })))
+  const timing = row ? liveTimingOf(row) : null
+  if (!timing) {
+    card.append(el('p', { class: 'live-empty', text: t('liveTimingMissing') }))
+    return card
+  }
+  const meta = { prepare: ['liveTimingPrepare', 'var(--focus)'], open: ['liveTimingOpen', 'var(--warning)'], firstByte: ['liveTimingFirstByte', 'var(--attention-dot)'], stream: ['liveTimingStream', 'var(--success)'] }
+  const total = timing.total > 0 ? timing.total : 0
+  const bar = el('div', { class: 'live-timing-bar', role: 'img', 'aria-label': t('liveTimingTitle') })
+  const legend = el('div', { class: 'live-timing-legend' })
+  for (const stage of timing.stages) {
+    const [key, color] = meta[stage.key]
+    const pct = total > 0 ? livePct(stage.ms, total) : 0
+    if (stage.ms > 0 || timing.stages.length === 1) {
+      const seg = el('span', { class: 'live-timing-seg seg-' + stage.key, title: t(key) + ' ' + liveMs(stage.ms) })
+      seg.style.width = pct + '%'
+      seg.style.background = color
+      bar.append(seg)
+    }
+    legend.append(el('span', { class: 'live-timing-key' },
+      el('i', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:' + color }),
+      el('span', { text: t(key) }),
+      el('b', { text: liveMs(stage.ms) }),
+      el('em', { class: 'live-muted', text: pct + '%' }),
+    ))
+  }
+  card.append(bar, legend)
+  // Stage list: prepare / route / upstream connect / first byte / streaming / complete with share bars.
+  const list = el('div', { class: 'live-timing-list' })
+  const failureStage = timing.failedStage
+  const rowsDef = []
+  for (const stage of timing.stages) rowsDef.push([stage.key, t(meta[stage.key][0]), stage.ms])
+  rowsDef.push(['total', t('liveTimingTotal'), timing.total])
+  for (const [key, label, share] of rowsDef) {
+    const isTotal = key === 'total'
+    const color = isTotal ? 'var(--text-secondary)' : meta[key][1]
+    const isFailure = !isTotal && key === failureStage
+    const pct = total > 0 ? livePct(Math.max(0, share), total) : 0
+    const line = el('div', { class: 'live-timing-row' + (isTotal ? ' total' : '') + (isFailure ? ' failed' : '') },
+      el('span', { class: 'live-timing-name' }, isTotal ? null : el('i', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:' + color }), el('span', { text: label }), isFailure ? el('span', { class: 'live-badge danger', text: t('liveTimingFailed') }) : null),
+      isTotal ? el('span') : el('span', { class: 'live-timing-track' }, (() => { const inner = el('span', { class: 'live-timing-fill' }); inner.style.width = pct + '%'; inner.style.background = color; return inner })()),
+      el('span', { class: 'live-timing-ms', text: liveMs(Math.max(0, share)) + (isTotal ? '' : ' · ' + pct + '%') }),
+    )
+    list.append(line)
+  }
+  card.append(list)
+  return card
+}
+
+// 4. Context window composition: estimated tokens per category, stacked bar + legend.
+function liveContextSection(row) {
+  const card = el('section', { class: 'live-card live-context-card' })
+  const head = el('div', { class: 'live-card-head' }, el('h3', { class: 'live-card-title', text: t('liveContextTitle') }))
+  const cache = row && row.usage ? liveNum(row.usage.cached_tokens) : null
+  const promptTokens = row && row.usage ? liveNum(row.usage.prompt_tokens) : null
+  card.append(el('p', { class: 'live-ctx-note', text: (lang() === 'zh' ? '输入缓存命中：' : 'Input cache hit: ') + (cache !== null ? cache + (promptTokens > 0 ? ' / ' + promptTokens + ' · ' + livePct(cache, promptTokens) + '%' : '') : row && row.cacheObserved ? (lang() === 'zh' ? '未返回' : 'Not returned') : (lang() === 'zh' ? '旧记录未保留 / 未知' : 'Legacy record / unknown')) }))
+  const ctx = row && row.context && typeof row.context === 'object' ? row.context : null
+  const parts = ctx ? [['system', 'liveCtxSystem', 'var(--focus)'], ['tools', 'liveCtxTools', '#8b5cf6'], ['toolResults', 'liveCtxToolResults', 'var(--attention-dot)'], ['conversation', 'liveCtxConversation', 'var(--success)']] : []
+  const total = ctx ? ['system', 'tools', 'toolResults', 'conversation'].reduce((sum, k) => sum + (liveNum(ctx[k]) || 0), 0) || liveNum(ctx.total) || 0 : 0
+  if (!ctx || !total) {
+    head.append(el('span', { class: 'live-badge', text: t('liveCtxEstimated') }))
+    card.append(head, el('p', { class: 'live-empty', text: t('liveCtxEmpty') }))
+    return card
+  }
+  const prompt = row.usage && liveNum(row.usage.prompt_tokens) !== null ? row.usage.prompt_tokens : null
+  head.append(el('span', { class: 'live-badge accent', text: t('liveCtxEstimated') }))
+  card.append(head)
+  const totalLine = el('div', { class: 'live-ctx-total' },
+    el('strong', { text: '≈ ' + liveTokenText(total) + ' token' }),
+    el('span', { class: 'live-muted', text: t('liveCtxMeta', { messages: liveNum(ctx.messageCount) || 0, tools: liveNum(ctx.toolCount) || 0 }) }),
+  )
+  card.append(totalLine)
+  const bar = el('div', { class: 'live-ctx-bar', role: 'img', 'aria-label': t('liveContextTitle') })
+  const legend = el('div', { class: 'live-ctx-legend' })
+  for (const [key, labelKey, color] of parts) {
+    const value = liveNum(ctx[key]) || 0
+    const pct = livePct(value, total)
+    if (value > 0) {
+      const seg = el('span', { class: 'live-ctx-seg', title: t(labelKey) + ' ≈ ' + value + ' token' })
+      seg.style.width = pct + '%'
+      seg.style.background = color
+      bar.append(seg)
+    }
+    legend.append(el('span', { class: 'live-ctx-key' },
+      el('i', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:' + color }),
+      el('span', { class: 'live-ctx-key-name', text: t(labelKey) }),
+      el('b', { text: '≈' + liveTokenText(value) }),
+      el('em', { class: 'live-muted', text: pct + '%' }),
+    ))
+  }
+  card.append(bar, legend)
+  if (prompt !== null) {
+    const diff = total > 0 ? Math.round((Math.abs(prompt - total) / Math.max(prompt, total)) * 100) : 0
+    card.append(el('p', { class: 'live-ctx-note', text: t('liveCtxUpstream') + '：' + prompt + ' · ' + t('liveCtxEstimated') + ' ' + liveTokenText(total) + (diff ? ' (±' + diff + '%)' : '') }))
+  }
+  card.append(el('p', { class: 'live-ctx-note', text: t('liveCtxPrivacy') }))
+  return card
+}
+
+function renderLive(panel) {
+  const rows = state.snap.live || []
+  const selected = liveSelectedRow(rows)
+  const elapsed = (r) => el('span', { class: 'live-duration', 'data-live-id': r.id, text: liveDuration(r) })
+  const route = (r) => [r.model || r.requestedModel || '—', r.site ? t(r.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') : t('livePending'), r.accountName || '—'].join(' → ')
+  const kids = []
+  // Overview blocks follow the selected request; the compact list below selects it.
+  kids.push(liveRouteSection(selected))
+  kids.push(liveKpiSection(rows))
+  kids.push(liveTimingSection(selected))
+  kids.push(liveContextSection(selected))
+  const controls = el('div', { class: 'btn-row live-controls' })
+  for (const [id, key] of [['all', 'liveAll'], ['done', 'liveDone'], ['failed', 'liveFailed'], ['running', 'liveRunning']]) {
+    controls.append(el('button', { class: 'btn small ' + (state.liveFilter === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': state.liveFilter === id ? 'true' : 'false', text: t(key), on: { click: () => { state.liveFilter = id; renderLive(panel) } } }))
+  }
+  controls.append(el('button', { class: 'btn small primary', type: 'button', text: lang() === 'zh' ? (state.liveFollowing ? '实时 · 跟随最新' : '恢复实时跟随') : (state.liveFollowing ? 'Live · Following' : 'Follow latest'), 'aria-pressed': String(state.liveFollowing), on: { click: () => { state.liveFollowing = true; state.liveSelected = ''; renderLive(panel) } } }))
+  controls.append(el('button', { class: 'btn small ghost', type: 'button', text: t('liveClear'), disabled: !rows.length, on: { click: () => { state.liveExpanded.clear(); state.liveSelected = ''; state.liveFollowing = true; post({ type: 'live.clear' }) } } }))
+  kids.push(controls)
+  const shown = rows.filter((r) => state.liveFilter === 'all' || r.state === state.liveFilter)
+  if (!shown.length) kids.push(el('div', { class: 'note', text: t('liveEmpty') }))
+  const list = el('div', { class: 'live-list' })
+  const heading = el('div', { class: 'live-row live-heading', 'aria-hidden': 'true' }, el('span'))
+  for (const [cls, key] of [['live-model', 'liveModel'], ['live-status', 'liveStatus'], ['live-time', 'liveTime'], ['live-duration', 'liveElapsed'], ['live-route', 'liveRoute'], ['live-result', 'liveResult'], ['live-usage', 'liveUsage'], ['live-credit', 'liveCredits']]) heading.append(el('span', { class: cls, text: t(key) }))
+  if (shown.length) { list.append(heading); kids.push(list) }
+  for (const row of shown) {
+    const statusKey = row.state === 'running' ? 'liveRunning' : row.status === 429 ? 'liveLimited' : row.status === 401 ? 'liveExpired' : row.state === 'done' ? 'liveDone' : 'liveFailed'
+    const stage = liveStageLabel(row)
+    const usage = row.usage || {}
+    const result = [row.status ? 'HTTP ' + row.status : '', stage, row.error].filter(Boolean).join(' · ')
+    const tokens = t('liveTokens') + '：' + [usage.prompt_tokens, usage.completion_tokens, usage.total_tokens].map((n) => n === undefined ? '—' : n).join(' / ')
+    const credits = row.credits === undefined ? t('liveNoCredits') : t('liveCredits') + '：' + row.credits + ' · ' + t(row.creditSource === 'balance-delta' ? 'liveDelta' : 'liveUpstream')
+    const cell = (cls, text, title = text) => el('span', { class: cls, text, title })
+    const active = selected && selected.id === row.id
+    const details = el('details', { class: 'live-entry ' + row.state + (row.status === 429 ? ' limited' : '') + (row.status === 401 ? ' expired' : '') + (active ? ' selected' : ''), open: state.liveExpanded.has(row.id) })
+    const summary = el('summary', { class: 'live-row', title: t('liveDetails'), 'aria-current': active ? 'true' : undefined },
+      el('span', { class: 'live-dot', 'aria-hidden': 'true' }),
+      cell('live-model', row.model || row.requestedModel || '—'),
+      cell('live-status', t(statusKey)),
+      el('time', { class: 'live-time', text: new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false }), dateTime: new Date(row.startedAt).toISOString() }),
+      elapsed(row), cell('live-route', route(row)), cell('live-result', result),
+      cell('live-usage', Object.keys(usage).length ? '↑' + (usage.prompt_tokens ?? '—') + ' ↓' + (usage.completion_tokens ?? '—') : '—', tokens),
+      cell('live-credit', row.credits === undefined ? '—' : row.credits + ' ' + t('liveCredits'), credits),
+    )
+    summary.addEventListener('click', () => {
+      // Clicking a row selects it for the overview blocks above and expands its details.
+      const same = state.liveSelected === row.id
+      state.liveFollowing = row.id === (rows.reduce((latest, r) => !latest || r.startedAt > latest.startedAt ? r : latest, null) || {}).id
+      state.liveSelected = row.id
+      if (!same) {
+        state.liveExpanded.add(row.id)
+        renderLive(panel)
+      }
+    })
+    details.append(summary)
+    const body = el('div', { class: 'live-detail' })
+    for (const text of [row.id + ' · ' + (row.path || ''), route(row),
+      t('liveModel') + '：' + (row.requestedModel || '—') + (row.model && row.model !== row.requestedModel ? ' → ' + row.model : ''),
+      t('liveSummary') + '：' + [row.messages ?? 0, row.tools ?? 0, row.maxTokens ?? '—'].join(' / ') + ' · stream: ' + String(row.stream),
+      'UID: …' + (row.uidTail || '—') + ' · ' + stage,
+      new Date(row.startedAt).toLocaleString(lang()) + ' → ' + t('liveEnded') + '：' + (row.endedAt ? new Date(row.endedAt).toLocaleString(lang()) : '—'),
+      result, tokens, credits]) body.append(el('p', { text }))
+    details.append(body)
+    details.addEventListener('toggle', () => { if (details.open) state.liveExpanded.add(row.id); else state.liveExpanded.delete(row.id) })
+    list.append(details)
+  }
+  panel.replaceChildren(...kids)
+}
+
+function renderBoot() {
+  renderHeader()
+  renderTabs()
+  if (state.tab === 'live') post({ type: 'live.poll' })
+  const main = document.getElementById('main')
+  if (main && main.querySelector('.boot-skeleton')) {
+    const target = document.getElementById('panel-' + state.tab)
+    if (target) {
+      target.replaceChildren(el('div', { class: 'boot-skeleton', role: 'status', 'aria-live': 'polite' },
+        el('span', { class: 'boot-skeleton-bar' }), el('span', { class: 'boot-skeleton-bar short' }),
+        el('span', { class: 'boot-skeleton-text', text: t('bootLoading') })))
+    }
+  }
+}
 
 function render() {
   if (!state.snap) return
@@ -1543,6 +2149,7 @@ function render() {
   renderProvider(document.getElementById('panel-provider'))
   renderSettings(document.getElementById('panel-settings'))
   renderLog(document.getElementById('panel-log'))
+  renderLive(document.getElementById('panel-live'))
 }
 
 // ---- login polling ---------------------------------------------------------
@@ -1576,14 +2183,45 @@ function pollOnce() {
 kettu.onMessage((msg) => {
   if (!msg || typeof msg !== 'object') return
   switch (msg.type) {
+    case 'live': {
+      if (state.snap) {
+        const nextCredits = msg.creditUsage && typeof msg.creditUsage === 'object' ? msg.creditUsage : null
+        const creditsChanged = nextCredits && JSON.stringify(state.snap.creditUsage) !== JSON.stringify(nextCredits)
+        if (nextCredits) state.snap.creditUsage = nextCredits
+        if (JSON.stringify(state.snap.live) === JSON.stringify(msg.rows || [])) {
+          for (const node of document.querySelectorAll('.live-duration')) {
+            const row = state.snap.live.find((r) => r.id === node.dataset.liveId)
+            if (row) node.textContent = liveDuration(row)
+          }
+          if (creditsChanged && state.tab === 'accounts') renderAccounts(document.getElementById('panel-accounts'))
+          break
+        }
+        state.snap.live = msg.rows || []
+        if (state.tab === 'accounts' && creditsChanged) render()
+        else renderLive(document.getElementById('panel-live'))
+      }
+      break
+    }
     case 'snapshot': {
       state.snap = msg.data
       state.startingLogin = false
       state.refreshing.clear()
+      state.togglingRouting.clear()
       state.clearingLog = false
       state.savingPrefs = false
       state.savingModels = false
-      if (!state.prefsDirty) state.prefsDraft = prefsFromSnapshot(msg.data)
+      const fresh = prefsFromSnapshot(msg.data)
+      if (!state.prefsDraft) state.prefsDraft = fresh
+      else for (const key of Object.keys(fresh)) if (!state.prefsDirtyKeys.has(key)) state.prefsDraft[key] = fresh[key]
+      if (!state.routingDirty) state.routingDraft = null
+      else if (state.routingDraft && state.routingDraft.accounts && msg.data && msg.data.settings && msg.data.settings.routing) {
+        const freshRouting = msg.data.settings.routing.accounts || {}
+        for (const a of msg.data.accounts || []) {
+          if (state.routingDraft.accounts[a.id]) {
+            state.routingDraft.accounts[a.id].enabled = !freshRouting[a.id] || freshRouting[a.id].enabled !== false
+          }
+        }
+      }
       syncPolling()
       render()
       break
@@ -1626,6 +2264,8 @@ kettu.onMessage((msg) => {
     }
     case 'error': {
       state.startingLogin = false
+      state.refreshing.clear()
+      state.togglingRouting.clear()
       state.clearingLog = false
       state.savingPrefs = false
       state.savingModels = false
@@ -1646,18 +2286,27 @@ kettu.onLocale(() => {
 
 function switchTab(tab) {
   state.tab = tab
+  if (!state.snap) { renderBoot(); return }
+  if (tab === 'live') post({ type: 'live.poll' })
   render()
+  const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
+  if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
+  else if (button.offsetLeft < nav.scrollLeft) nav.scrollLeft = button.offsetLeft
 }
 
-for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log']) {
+for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log', 'live']) {
   document.getElementById('tab-' + name).addEventListener('click', () => switchTab(name))
 }
 
 document.getElementById('refresh-btn').addEventListener('click', () => {
-  if (!state.snap) return
+  if (!state.snap) { post({ type: 'hello' }); return }
   if (state.snap.accounts.some((a) => !a.expired)) post({ type: 'refresh.run' })
   else post({ type: 'snapshot' })
 })
 
 // The script does not know that a page opened, so the page speaks first.
+// Paint the chrome and a loading placeholder immediately, before the snapshot arrives.
+renderBoot()
 post({ type: 'hello' })
+// A page may miss broadcasts while closed; polling only runs in an open page.
+setInterval(() => { if (!document.hidden && state.tab === 'live') post({ type: 'live.poll' }) }, 2000)

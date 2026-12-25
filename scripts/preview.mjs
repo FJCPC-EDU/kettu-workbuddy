@@ -16,12 +16,22 @@ const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const snapshot = {
-  version: '0.4.0',
+  version: '0.4.8',
   now,
   busy: false,
+  creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
+  live: [
+    { id: 'live-demo-6', startedAt: now - 8000, endedAt: now - 3200, durationMs: 4800, tPreparedMs: 240, tOpenMs: 760, tFirstByteMs: 1260, tEndMs: 4800, state: 'done', stage: 'complete', requestedModel: 'workbuddy:deepseek-v4.1-flash', model: 'deepseek-v4.1-flash', site: 'workbuddy', accountName: '157****5332 · 演示账号', uidTail: 'demo01', path: '/v1/cn/chat/completions', status: 200, messages: 24, tools: 12, stream: true, maxTokens: 8192, context: { system: 9800, tools: 5600, toolResults: 55300, conversation: 4300, total: 75000, estimated: true, messageCount: 24, toolCount: 12 }, usage: { prompt_tokens: 442394, completion_tokens: 536, total_tokens: 442930 }, credits: 0.4, creditSource: 'upstream', error: '' },
+    { id: 'live-demo-3', startedAt: now - 1500, state: 'running', stage: 'response', requestedModel: 'workbuddy:glm-5.3-flash', model: 'glm-5.3-flash', site: 'workbuddy', accountName: '示例账号 · 演示团队', uidTail: 'a1b2c3', path: '/v1/cn/chat/completions', status: 200, messages: 8, tools: 3, stream: true, maxTokens: 4096, tPreparedMs: 180, tOpenMs: 640, tFirstByteMs: 1130, context: { system: 2100, tools: 1400, toolResults: 3200, conversation: 900, total: 7600, estimated: true, messageCount: 8, toolCount: 3 }, usage: {} },
+    { id: 'live-demo-2', startedAt: now - 15000, endedAt: now - 12500, durationMs: 2500, tPreparedMs: 210, tOpenMs: 890, tFirstByteMs: 1120, tEndMs: 2500, state: 'done', stage: 'complete', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy-ai', accountName: 'Demo AI Account', uidTail: 'd4e5f6', path: '/v1/intl/chat/completions', status: 200, messages: 4, tools: 1, stream: false, maxTokens: 2048, context: { system: 320, tools: 180, toolResults: 0, conversation: 640, total: 1140, estimated: true, messageCount: 4, toolCount: 1 }, usage: { prompt_tokens: 1280, completion_tokens: 320, total_tokens: 1600 }, credits: 0.25, creditSource: 'upstream' },
+    { id: 'live-demo-1', startedAt: now - 25000, endedAt: now - 24500, durationMs: 500, tPreparedMs: 160, tOpenMs: 500, tEndMs: 500, state: 'failed', stage: 'open', requestedModel: 'glm-5.3-flash', model: 'glm-5.3-flash', site: 'workbuddy', accountName: '示例账号 · 演示团队', path: '/v1/chat/completions', status: 429, messages: 2, tools: 0, stream: true, error: 'Too many requests', context: { system: 120, tools: 0, toolResults: 0, conversation: 420, total: 540, estimated: true, messageCount: 2, toolCount: 0 }, usage: {} },
+    { id: 'live-demo-error', startedAt: now - 35000, endedAt: now - 29000, durationMs: 6000, tPreparedMs: 230, tOpenMs: 1200, tFirstByteMs: 1950, tEndMs: 6000, state: 'failed', stage: 'response', requestedModel: 'deepseek-v4.1-flash', model: 'deepseek-v4.1-flash', site: 'workbuddy', accountName: '157****5332 · 演示账号', path: '/v1/cn/chat/completions', status: 200, messages: 8, tools: 2, stream: true, maxTokens: 4096, context: { system: 1600, tools: 900, toolResults: 8400, conversation: 1300, total: 12200, estimated: true, messageCount: 8, toolCount: 2 }, error: 'response: WorkBuddy 回答未完成（upstream EOF） · Incomplete upstream response before completion marker', usage: { prompt_tokens: 12000, completion_tokens: 150 } },
+    { id: 'live-demo-expired', startedAt: now - 45000, endedAt: now - 44800, durationMs: 200, tPreparedMs: 200, tEndMs: 200, state: 'failed', stage: 'open', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy-ai', accountName: 'Demo AI Account', path: '/v1/intl/chat/completions', status: 401, messages: 1, tools: 0, stream: false, error: 'Sign-in expired; please sign in again', usage: {} },
+  ],
   accounts: [
     {
       id: 'wb_demo1', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
+      identity: 'desktop', identityRisk: false, routingEnabled: true,
       name: '示例账号 · 演示团队', uidTail: 'a1b2c3', enterprise: true, enterpriseName: '演示团队',
       expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
       credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
@@ -29,6 +39,7 @@ const snapshot = {
     },
     {
       id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
+      identity: 'vscode', identityRisk: false, routingEnabled: false,
       name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '',
       expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
       credits: { total: 42, soonest: 0, at: now }, checkin: null,
@@ -36,6 +47,7 @@ const snapshot = {
     },
     {
       id: 'wb_demo3', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
+      identity: 'cli', identityRisk: true, routingEnabled: true,
       name: '旧账号', uidTail: '998877', enterprise: false, enterpriseName: '',
       expired: true, expiredReason: '续期令牌被 WorkBuddy 拒绝', expiresAt: now - 2 * 86400000, hasRefresh: true,
       credits: null, checkin: null, streak: null, lastError: 'WorkBuddy 拒绝了续期令牌，请重新登录：旧账号', lastErrorAt: now - 3600000, tasksAt: 0,
@@ -59,14 +71,22 @@ const snapshot = {
   relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
   forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, reports: 12, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
   providers: {
-    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, selected: demoSelected, source: 'catalog', catalogAt: now - 7200000, updatedAt: now - 7200000, lastError: '', needsRelayOrigin: false },
-    'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], selected: null, source: '', catalogAt: 0, updatedAt: now - 7200000, lastError: '', needsRelayOrigin: false },
+    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false },
+    'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], selected: null, source: '', updatedAt: now - 7200000, availableAt: 0, catalogAt: 0, catalogAttemptAt: 0, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false },
   },
   settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true },
   schedule: { nextCheckin: { at: now + 18 * 3600000, clock: '09:05' }, nextTasks: null },
   actions: [],
   sites: [],
 }
+
+// Synthetic route/cache examples, never a real account request.
+snapshot.settings.routing = { mode: 'smart', accounts: { wb_demo2: { enabled: false, order: 0, weight: 1, models: {} } }, manual: {} }
+snapshot.live[0].cacheObserved = true
+snapshot.live[0].usage.cached_tokens = 400000
+snapshot.live[0].routing = { mode: 'smart', reason: 'smart', candidates: 2, skips: [{ account: '旧账号', reason: 'expired', until: 0 }], attempts: [{ account: '示例账号 · 演示团队', status: 429, durationMs: 120, reason: 'balance-exhausted', until: 0 }, { account: snapshot.live[0].accountName, status: 200, durationMs: 640, reason: 'accepted', until: 0 }] }
+snapshot.live[1].startedAt = now - 12000
+snapshot.live.sort((a, b) => b.startedAt - a.startedAt)
 
 const stub = `
 <script>
@@ -93,11 +113,29 @@ const stub = `
     postMessage(message) {
       window.__sent = window.__sent || [];
       window.__sent.push(message);
-      const emit = (msg) => setTimeout(() => listeners.forEach((fn) => fn(msg)), 60);
+      // Match the real page IPC: the panel must not share mutable host objects.
+      const emit = (msg) => { const copy = JSON.parse(JSON.stringify(msg)); setTimeout(() => listeners.forEach((fn) => fn(copy)), 60); };
       if (message.type === 'hello' || message.type === 'snapshot') {
         emit({ type: 'snapshot', data: snapshot });
         const tab = params.get('tab');
         if (tab) setTimeout(() => { const btn = document.querySelector('[data-tab="' + tab + '"]'); if (btn) btn.click() }, 160);
+      }
+      else if (message.type === 'live.poll' || message.type === 'live.clear') {
+        if (message.type === 'live.clear') snapshot.live = [];
+        emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage });
+      }
+      else if (message.type === 'account.identity') {
+        const account = snapshot.accounts.find((a) => a.id === message.id);
+        if (account) { account.identity = message.identity; account.identityRisk = !account.intl && message.identity === 'cli'; }
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'account.toggle') {
+        const account = snapshot.accounts.find((a) => a.id === message.id);
+        const on = message.enabled === true;
+        if (account) account.routingEnabled = on;
+        snapshot.settings.routing.accounts = snapshot.settings.routing.accounts || {};
+        snapshot.settings.routing.accounts[message.id] = Object.assign({ order: 0, weight: 1, models: {} }, snapshot.settings.routing.accounts[message.id] || {}, { enabled: on });
+        emit({ type: 'snapshot', data: snapshot });
       }
       else if (message.type === 'login.start') {
         const login = { id: 'lg_demo', site: message.site, siteName: message.site === 'workbuddy' ? 'WorkBuddy 国内版' : 'WorkBuddy AI 国际版', url: 'https://copilot.tencent.com/login?state=demo', createdAt: Date.now(), expiresAt: Date.now() + 300000 };
@@ -120,6 +158,13 @@ const stub = `
       } else if (message.type === 'prefs.save') {
         Object.assign(snapshot.settings, message.prefs || {});
         emit({ type: 'toast', tone: 'ok', message: '设置已保存' });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'routing.save') {
+        snapshot.settings.routing = JSON.parse(JSON.stringify(message.routing));
+        for (const a of snapshot.accounts) {
+          const opt = snapshot.settings.routing.accounts && snapshot.settings.routing.accounts[a.id];
+          a.routingEnabled = !opt || opt.enabled !== false;
+        }
         emit({ type: 'snapshot', data: snapshot });
       } else if (message.type === 'models.save') {
         const p = snapshot.providers[message.site];

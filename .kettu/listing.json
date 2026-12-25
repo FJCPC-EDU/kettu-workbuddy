@@ -6,6 +6,8 @@
   "tags": ["workbuddy", "workbuddy-ai", "model-provider", "checkin", "tasks", "kettu"],
   "icon": "assets/icon.png",
   "screenshots": [
+    ".kettu/screenshots/live.png",
+    ".kettu/screenshots/live-mobile.png",
     ".kettu/screenshots/accounts.png",
     ".kettu/screenshots/models.png",
     ".kettu/screenshots/tasks.png",

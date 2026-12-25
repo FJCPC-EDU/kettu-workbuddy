@@ -28,20 +28,20 @@
 - 监听：`kettu.on(...)` 必须在顶层同步注册；脚本加载时顶层的网络调用只能“发射后不管”。
 - 权限只能声明 manifest 里已有的：`network:copilot.tencent.com`、`network:www.workbuddy.ai`、`network:www.workbuddy.cn`、`network:www.codebuddy.cn`、`network:open.workbuddy.cn`、`network.listen`、`network.custom`、`background`、`providers.register`、`system.open`、`system.notify`、`tools`。加新域名前先确认必要性并同步 `scripts/validate.mjs` 白名单与 README。
 - **设置分两处**：所有日常偏好（自动签到 / 任务时段 / 技能分享 / 盲盒 / 通知 / 是否注入供应商 / 模型选择）存在插件存储 `prefs` 里，由面板「设置」「模型」页通过 `prefs.save` / `models.save` 修改，`wbReadSettings()` 读取；manifest 的 `settings` 只保留 `relay_origin`（url，默认 `http://127.0.0.1:57675`），因为 Kettu 的 `network.custom` 只信任用户保存的 url 设置，且 url 设置不能被脚本或助手代写——不要试图删掉它。转发监听固定用 `WB_RELAY_DEFAULT_PORT`（57675）打开，端口被占用时才退回随机端口并在面板提示实际地址。
-- 供应商注入：安装（监听启动）即注册，无可用账号时用占位模型 `workbuddy-login`；登录后写入真实目录；`prefs.models[site]` 为 `null` 表示全部、数组表示只选这些、空数组用占位 `workbuddy-no-model`（Kettu 要求至少 1 个模型）。`providers.register` 失败时把错误记入 `lastError`，`needsRelayOrigin` 标记 url 尚未确认的情况供面板提示。设置键（如需新增 manifest 设置）只能用 `^[a-z][a-z0-9_]*$`（snake_case），`secret` 不能有 `default`。
-- 模型目录行（`wbCatalogRow`）：`id / name / title / sub / dev / rate / contextWindow / maxOutputTokens / reasoning / desc / isNew / promos`，由 `wbCatalogFromConfig(cfg, { lang })` 解析 `/v3/config`；面板快照经 `wbModelOption(row, now)` 按当前时间计算 `tags`（`new` / `promo`）、`free`、`promoNote`。写入 Kettu `providers.register/update` 的模型必须经过 `wbProviderModelOf(row)` 保持精简结构。面板模型选择是**点选胶囊**（`sh.kettu/ui/panel.js` 的 `renderModelPicker` / `renderModelGroups`），按 `dev` 分组、按 `DEV_ORDER` 排序，搜索/筛选只重绘 `.mp-list`，不要在模型选择里恢复复选框；测试数据在 `scripts/demo-models.json`（由真实 `/v3/config` 生成，供 `preview.mjs` 使用）。
+- 供应商注入：安装（监听启动）即注册，无可用账号时用占位模型 `workbuddy-login`；登录后只写入从 `/v3/config` 真实读取的目录，**没有任何内置静态模型表兜底**。`/v3/config` 读取失败且从未成功读到目录时使用占位模型 `workbuddy-catalog-error`（不写假模型），面板显示错误与重试；已有上次成功读取的真实目录时继续显示该目录并在面板标记 `catalogStale` 与错误，下次刷新窗口重试。`prefs.models[site]` 为 `null` 表示全部、数组表示只选这些、空数组或所选模型从目录消失后无剩余模型时用占位 `workbuddy-no-model`（Kettu 要求至少 1 个模型）。`providers.register` 失败时把错误记入 `lastError`，`needsRelayOrigin` 标记 url 尚未确认的情况供面板提示。目录按 `WB_CATALOG_TTL_MS = 60 * 60 * 1000` 刷新：从上一次尝试时间 `catalogAttemptAt` 起算（成功或失败都重新计时），在后台每分钟 `wbTick` → `wbEnsureProviders(false)` 中到期自动重读；失败不会每分钟打上游。登录后立即读一次。设置键（如需新增 manifest 设置）只能用 `^[a-z][a-z0-9_]*$`（snake_case），`secret` 不能有 `default`。
+- 模型目录行（`wbCatalogRow`）：`id / name / title / sub / dev / rate / contextWindow / maxOutputTokens / reasoning / desc / isNew / promos`，由 `wbCatalogFromConfig(cfg, { lang })` 解析 `/v3/config`（`isNew` 只取配置里的 `tags: badge:new`，没有模型 id 硬编码）；面板快照经 `wbModelOption(row, now)` 按当前时间计算 `tags`（`new` / `promo`）、`free`、`promoNote`。写入 Kettu `providers.register/update` 的模型必须经过 `wbProviderModelOf(row)` 保持精简结构。面板模型选择是**点选胶囊**（`sh.kettu/ui/panel.js` 的 `renderModelPicker` / `renderModelGroups`），按 `dev` 分组、按 `DEV_ORDER` 排序，搜索/筛选只重绘 `.mp-list`，不要在模型选择里恢复复选框；测试数据在 `scripts/demo-models.json`（由真实 `/v3/config` 生成，供 `preview.mjs`  / 截图演示使用，不是运行时兜底）。转发里的模型显示名（`wbWithGrowth` / `wbReportEvents` / `/v1/models`）只取实时 `/v3/config` 目录，拿不到时用 `step.model`（模型 id），不得引用静态表。
 
 ## 3. 模块边界
 
 | 文件 | 职责 | 不得做 |
 | --- | --- | --- |
-| `00-core.js` | 站点常量（版本号、端点、静态模型表）、北京时间、脱敏、错误 | 不做 IO |
+| `00-core.js` | 站点常量（版本号、端点、占位模型 id）、北京时间、脱敏、错误 | 不做 IO |
 | `10-store.js` | 账号 / 登录 / 状态 / job / 日志存储与 `wbPublicAccount` | 不发请求；不把令牌放进公开对象 |
 | `20-auth.js` | 登录流程、令牌续期（单飞 + 过期标记）、`wbRequest`（429 重试、401 `invalid_token` 续期一次）、`wbMeter` / `wbBillingRequest` | 不写业务任务逻辑 |
 | `30-events.js` | 任务码 → 事件形状、`desktop/web/mp` 客户端通道与 stamps、技能分享 | 不持有运行态 |
-| `40-api.js` | 签到（`wbCheckin`）、积分、连登、`/v3/config` 目录解析（倍率 / 开发商 / 促销 / 新模型）、`wbReport` | 不写任务编排 |
+| `40-api.js` | 签到（`wbCheckin`）、积分、连登、`/v3/config` 目录解析（倍率 / 开发商 / 促销 / 新模型标记）、`wbReport` | 不写任务编排；不写死模型 id 列表 |
 | `50-tasks.js` | 任务引擎（`wbPerformAction`、`wbActionSummary`） | 不直接读写 Kettu 事件或 UI |
-| `60-provider.js` | 偏好 `prefs`（`wbLoadPrefs` / `wbSavePrefs` / `wbReadSettings`）与模型供应商注入：安装占位 → 登录后目录 → 按点选过滤；目录缓存（24h） | 不在 `view.data` 里强制同步网络；不依赖已移除的 API Key 设置 |
+| `60-provider.js` | 偏好 `prefs`（`wbLoadPrefs` / `wbSavePrefs` / `wbReadSettings`）与模型供应商注入：安装占位 → 登录后目录（只读 `/v3/config`，无静态兜底）→ 按点选过滤；目录每 60 分钟重读（按 `catalogAttemptAt`）与失败状态 | 不在 `view.data` 里强制同步网络；不依赖已移除的 API Key 设置 |
 | `65-jobs.js` | 后台任务（一次一个）、调度 `wbTick`、通知、状态行 | 不直接拼面板消息（除进度广播） |
 | `70-panel.js` | 快照 `wbBuildSnapshot` 与 `ui.message` 协议 | 快照不得含令牌 / 原始上游响应 |
 | `80-main.js` | 视图、动作、事件接线、`exports.*` 工具、启动 | 不放业务规则 |
@@ -56,7 +56,21 @@
 - **页面安全**：`sh.kettu/ui/panel.js` 不得把任何动态文本写入 `innerHTML`（`icon()` 只写静态 SVG）；页面没有网络与存储，所有数据通过 `postMessage`；不能使用 `alert/confirm/prompt`（确认类操作用按钮二次确认）。
 - **上游协议变更需真号实测**：修改 `30-events.js` 的事件形状、`40-api.js` 的路径或 `50-tasks.js` 的流程时，在 README 的「已知限制与待真号实测」里注明未实测。
 
-## 5. 文档
+## 5. 实时记录与鉴权维护
+
+- 33-identity.js 只负责转发身份的站点、版本、请求头和 ID：desktop 保持原默认行为，vscode/cli 整套构造。wbIdentityOf 在 00-core.js，账号存储 identity 在 10-store.js 规范化；严禁在 429 或其它失败时自动切换身份。
+- account.identity 仅接受 desktop/vscode/cli；旧账号/新登录默认 desktop，同账号重新登录保留。快照暴露 identity/identityRisk/identityWarning；CN+cli 在面板与 accounts 工具显式提示风险。
+- 身份仅用于转发相关 config/chat/report，CN vscode 用 www.workbuddy.cn；业务签到/积分/任务不得读取 identity。每条转发锁定身份，面板切换从下一条生效。非桌面模式不能混入默认 WorkBuddy IDE/SDK 头，400 重试必须同步更新国际版 growthEvent 的 conversation ID。
+- 参考 hub 的 build_identity_headers / vscode_trace_headers / trace_headers 语义，不照搬头顺序、环境覆盖或 gzip/body 改动；维持 JSON、4 MB/25 秒和现有正文包装边界，文档注明与真实客户端差异。新增身份测试在 test/identity.test.mjs。
+
+- 34-live.js 管理 forward-live 存储：最近 200 条、字段白名单、字符串限长、有限数值；不得存正文、请求头、凭据或原始响应。记录队列独立于转发，IO 失败不能使聊天失败。清空后不得复活进行中记录。行字段含阶段时间戳 `tPreparedMs / tOpenMs / tFirstByteMs / tEndMs`（相对 startedAt 的 ms）与上下文组成 `context`（`system / tools / toolResults / conversation / total / estimated / messageCount / toolCount`，只存数字，`wbContextStats` 计算，估算口径 CJK 1.5 字符/token、其余 4 字符/token）；旧记录缺字段须仍可渲染。`wbLiveSafe(row, accounts)`/`wbLiveSafeRows(rows, accounts)` 用一次读取的账号列表脱敏，禁止每行再读账号。中间阶段写盘合并节流（开始与结束立即写）。`credit-daily`（`{ day, total, estimated, count, byAccount }`）按北京时间自然日累计成功转发的积分（含 balance-delta 并标 estimated），跨天重置，`live.clear` 不清；旧数据首次启动从当日 live 行填充一次。
+- 70-panel.js 的 `wbBuildSnapshot` 并行读取独立 storage，`hello` 快照只带 `WB_LIVE_SNAPSHOT_LIMIT`（50）条实时记录与 `creditUsage`，`live.poll` 返回完整 200 条；`wbUpdateStatus` 仅在状态文字变化时调用 `status.set`。面板页加载即渲染顶栏/页签与加载占位，不硬编码版本号。实时页顶部路由决策视图（请求路由、KPI、耗时拆解、上下文组成）随 `state.liveSelected` 切换，全部用原生 DOM/内联 SVG 构建，禁止 innerHTML 写动态文本。
+- 35-forward.js 负责 CLI 聊天包装、路由、上传、响应泵与上报；wbForwardStats 保持兼容。记录保留 HTTP 状态与最终结果两个维度，流内失败不能按 HTTP 200 计成功。
+- wbMarkExpired 按账号单飞，expiredNotifiedAt 持久去重；failExpired 与 wbNoteAccountError 统一经此入口。登录/成功续期后清除标记，移除账号随对象删除；通知尊重 prefs.notify，临时网络错误不能误标过期。
+- config 为 sign + Accept，不带成长中心网页头；report 保留官方上报集合；billing 普通 WorkBuddy/<app>，签到为 Electron UA。不要给所有端点盲目添加聊天专用头，改动后核对 parity.test.mjs。
+- 积分余额差必须有新的余额时间戳且标为估算；无数据时不伪造 0。hello/live.poll 返回已脱敏 live，live.clear 不取消请求；脚本不新增周期轮询，只有打开的页面定时补齐。
+
+## 6. 文档
 
 - 用户可见行为、设置项、权限、限制变化时同步更新 `README.md`（与 `plugin.json` 的 `description` / `locales.about` 保持信息等价）。
 - 发布：用户要求时再走 `marketplace_check` → `marketplace_publish`；日常修改不自动发布。
