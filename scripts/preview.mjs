@@ -16,7 +16,7 @@ const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const snapshot = {
-  version: '0.4.11',
+  version: '0.4.12',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
@@ -86,6 +86,25 @@ snapshot.live[0].cacheObserved = true
 snapshot.live[0].usage.cached_tokens = 400000
 snapshot.live[0].routing = { mode: 'smart', reason: 'smart', candidates: 2, skips: [{ account: '旧账号', reason: 'expired', until: 0 }], attempts: [{ account: '示例账号 · 演示团队', status: 429, durationMs: 120, reason: 'balance-exhausted', until: 0 }, { account: snapshot.live[0].accountName, status: 200, durationMs: 640, reason: 'accepted', until: 0 }] }
 snapshot.live[1].startedAt = now - 12000
+// Earlier-today demo rows so the hourly chart has a realistic spread (same shape as real live rows).
+const bjDayStart = Math.floor((now + 8 * 3600 * 1000) / 86400000) * 86400000 - 8 * 3600 * 1000
+const bjHourNow = Math.floor((now - bjDayStart) / 3600000)
+const earlier = [
+  ['07', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.4, 18000, 900],
+  ['09', 'glm-5.3', 'Demo AI Account', 'workbuddy-ai', 0.25, 4200, 640],
+  ['09', 'glm-5.3-flash', '示例账号 · 演示团队', 'workbuddy', 0.1, 8600, 1200],
+  ['11', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.35, 52000, 2400],
+  ['12', 'kimi-k3.1-pro', '示例账号 · 演示团队', 'workbuddy', 0.5, 31000, 1800],
+  ['12', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.6, 48000, 2100],
+  ['12', 'glm-5.3-flash', 'Demo AI Account', 'workbuddy-ai', 0.1, 5600, 800],
+  ['12', 'deepseek-v4.1-flash', '157****5332 · 演示账号', 'workbuddy', 0.3, 26000, 1100],
+  ['12', 'minimax-m4', '示例账号 · 演示团队', 'workbuddy', 0.2, 12000, 1500],
+  ['12', 'glm-5.3', '示例账号 · 演示团队', 'workbuddy', 0.2, 7000, 500],
+]
+earlier.filter(([h]) => Number(h) < bjHourNow).forEach(([h, model, accountName, site, credits, prompt, completion], i) => {
+  const startedAt = bjDayStart + Number(h) * 3600000 + (5 + i * 4) * 60000
+  snapshot.live.push({ id: 'live-demo-h' + i, startedAt, endedAt: startedAt + 2600 + i * 400, durationMs: 2600 + i * 400, tPreparedMs: 180, tOpenMs: 700, tFirstByteMs: 1150, tEndMs: 2600 + i * 400, state: i === 4 ? 'failed' : 'done', stage: i === 4 ? 'open' : 'complete', requestedModel: 'workbuddy:' + model, model, site, accountName, uidTail: 'd0e001', path: '/v1/chat/completions', status: i === 4 ? 429 : 200, messages: 6 + i, tools: 2, stream: true, error: i === 4 ? 'Too many requests' : '', usage: i === 4 ? {} : { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }, credits: i === 4 ? undefined : credits, creditSource: i === 4 ? undefined : 'upstream' })
+})
 snapshot.live.sort((a, b) => b.startedAt - a.startedAt)
 
 const stub = `
@@ -115,7 +134,8 @@ const stub = `
     const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, routingEnabled: a.routingEnabled !== false }));
     const live = { running: 0, done: 0, failed: 0, successRate: null, avgDurationMs: null, tokens: { prompt: 0, completion: 0, cached: 0, total: 0 } };
     const byModel = {}, byAccount = {};
-    let timed = 0, durationSum = 0;
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, calls: 0, ok: 0, credits: 0, tokens: 0 }));
+    let hourlyRows = 0, timed = 0, durationSum = 0;
     for (const r of rows) {
       if (r.state === 'running') live.running++;
       else if (r.state === 'done') live.done++;
@@ -126,6 +146,11 @@ const stub = `
       const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
       const cached = typeof usage.cached_tokens === 'number' ? usage.cached_tokens : 0;
       const total = typeof usage.total_tokens === 'number' ? usage.total_tokens : prompt + completion;
+      if (typeof r.startedAt === 'number' && new Date(r.startedAt + 8 * 3600 * 1000).toISOString().slice(0, 10) === day) {
+        const bucket = hourly[new Date(r.startedAt + 8 * 3600 * 1000).getUTCHours()];
+        hourlyRows++; bucket.calls++;
+        if (r.state === 'done') { bucket.ok++; bucket.credits = round(bucket.credits + (typeof r.credits === 'number' ? r.credits : 0)); bucket.tokens += total; }
+      }
       if (r.state === 'done') {
         live.tokens.prompt += prompt; live.tokens.completion += completion; live.tokens.cached += cached; live.tokens.total += total;
         const model = String(r.model || r.requestedModel || '').trim();
@@ -151,7 +176,7 @@ const stub = `
     live.successRate = live.done + live.failed ? Math.round((live.done / (live.done + live.failed)) * 1000) / 10 : null;
     live.avgDurationMs = timed ? Math.round(durationSum / timed) : null;
     const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8);
-    return { type: 'usage', version: snapshot.version, now: Date.now(), day, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), rows: rows.slice(0, 60) };
+    return { type: 'usage', version: snapshot.version, now: Date.now(), day, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), hourly, hourlyRows, rows: rows.slice(0, 60) };
   }
   window.kettu = {
     view: location.pathname.indexOf('live-usage') >= 0 ? 'live-usage' : 'panel', params: {}, locale, theme: { mode, tokens: THEMES[mode] },

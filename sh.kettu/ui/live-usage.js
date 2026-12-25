@@ -1,11 +1,11 @@
 // kettu-workbuddy — session side panel: "WorkBuddy live usage".
 // A narrow companion to the full WorkBuddy panel (panel.js), built for the session's
-// side panel (about 300–420 px wide): today's credits, request / token readouts,
-// per-model or per-account rank bars and a live request stream, auto-following the
-// newest request. It speaks the same ui.message protocol as the panel via
-// `usage.poll` (src/70-panel.js) and hears the same live broadcasts.
-// All text is inserted with textContent; the page builds every node from DOM APIs
-// and never assigns HTML markup from data or code.
+// side panel (about 300–420 px wide): today's credits with an hourly bar chart,
+// KPI cards, a model / account breakdown (donut + bars) and a live request stream
+// with status filters, auto-following the newest request. It speaks the same
+// ui.message protocol as the panel via `usage.poll` (src/70-panel.js) and hears the
+// same live broadcasts. All text is inserted with textContent; the page builds every
+// node from DOM APIs and never assigns HTML markup from data or code.
 
 const STR = {
   zh: {
@@ -27,55 +27,50 @@ const STR = {
     usedNone: '今日还没有完成的转发',
     liveNow: '{n} 个进行中',
     liveIdle: '暂无进行中',
-    statCredits: '今日积分',
-    statCalls: '今日调用',
-    statTokens: 'Tokens 合计',
-    statTokensSub: '↑{prompt} ↓{completion}',
-    statTokensCache: '缓存 {n}',
-    statAccounts: '可用账号',
-    statAccountsSub: '{total} 个账号',
-    statAccountsSubBlocked: '{n} 个受限 / 过期',
-    statRequests: '最近请求',
-    statRequestsSub: '成功 {ok} · 失败 {fail}',
-    statRequestsRunning: '{n} 个进行中',
-    statRequestsNone: '暂无记录',
-    statForward: '转发监听',
-    statForwardOn: '已启动 :{port}',
-    statForwardOff: '未启动',
-    statForwardSub: '{n} 个账号可路由',
-    // distinct headings per card
-    cardToday: '今日积分',
-    cardTodaySub: '成功请求累计',
+    hourlyTitle: '按小时',
+    hourlyNote: '最近 {n} 条',
+    hourTipCredits: '{h}:00 · {calls} 次请求 · {value} 积分',
+    hourTipTokens: '{h}:00 · {calls} 次请求 · {value} tok',
+    hourTipCalls: '{h}:00 · {calls} 次请求',
     cardCalls: '今日调用',
-    cardCallsSub: '最近 {n} 条内成功',
+    cardCallsSub: '成功 {ok} · 失败 {fail}',
     cardTokens: 'Token 汇总',
-    cardTokensSub: '最近 {n} 条成功请求',
+    statTokensSub: '↑{prompt} ↓{completion}',
+    cardTokenCache: '缓存 {n}',
     cardAccounts: '账号',
     cardAccountsSub: '可路由 {n}',
-    cardRequests: '最近请求',
-    cardRequestsSub: '成功 {ok} · 失败 {fail}',
-    cardForward: '转发监听',
-    cardForwardSub: '本机 :{port}',
-    cardForwardOffSub: '未启动',
-    cardForwardAccount: '可路由 {n}/{total}',
-    cardTokenCache: '缓存 {n}',
-    cardTokenTotal: '总 {n}',
+    cardAccountsSubBlocked: '{n} 个受限 / 过期',
+    relayOn: '转发 :{port}',
+    relayOff: '转发未启动',
     viewModels: '模型',
     viewAccounts: '账号',
     secUsage: '用量分布',
     secUsageNote: '最近 {n} 条',
     usageEmpty: '最近没有成功的转发记录',
+    usageEmptyDesc: '向 WorkBuddy 模型发送对话后，这里会显示模型与账号的用量分布。',
     usageTokensOnly: '按 Tokens 排序（积分未返回）',
     rankAccountsNote: '成功 / 失败 按调用次数占比',
-    callsUnit: '{n} 次',
+    donutCredits: '积分',
+    donutTokens: 'tok',
+    donutCalls: '次',
+    otherModels: '其他 {n} 个模型',
+    accountOk: '成功 {n}',
+    accountFail: '失败 {n}',
     creditsUnit: '{n} 积分',
     tokensUnit: '{n} tok',
-    secStream: '最近请求流',
+    callsUnit: '{n} 次',
+    secStream: '最近请求',
     secStreamNote: '自动跟随最新',
     streamEmpty: '还没有请求记录',
     streamEmptyDesc: '向 WorkBuddy 模型发送对话后，这里会实时显示每条转发。',
     streamMore: '显示最近 {shown} / {total} 条（完整记录在左侧 WorkBuddy 面板的「实时」页）',
     streamMoreShort: '仅显示最近 {shown} / {total} 条',
+    filterAll: '全部',
+    filterDone: '成功',
+    filterFailed: '失败',
+    filterRunning: '进行中',
+    filterLimited: '限流',
+    filterEmpty: '没有符合条件的请求',
     noCredits: '—',
     est: '估',
     creditSourceUpstream: '上游返回',
@@ -88,11 +83,12 @@ const STR = {
     siteCn: '国内版',
     siteIntl: '国际版',
     statusCredits: '{n} 积分',
+    creditShort: '{n} 积分',
     tokensMeta: '↑{prompt} ↓{completion}',
     tokensTotalMeta: '{n} tok',
-    tokensUnknown: '无 tokens',
     footUpdated: '更新于 {time}',
     footNever: '尚未更新',
+    footAuto: '每 2.5 秒自动刷新',
     footVersion: 'v{version}',
     footVersionUnknown: 'v…',
     durationMs: '{n} ms',
@@ -117,54 +113,50 @@ const STR = {
     usedNone: 'No completed relay yet today',
     liveNow: '{n} running',
     liveIdle: 'Nothing running',
-    statCredits: 'Credits today',
-    statCalls: 'Calls today',
-    statTokens: 'Tokens total',
-    statTokensSub: '↑{prompt} ↓{completion}',
-    statTokensCache: 'cache {n}',
-    statAccounts: 'Ready accounts',
-    statAccountsSub: '{total} accounts',
-    statAccountsSubBlocked: '{n} restricted / expired',
-    statRequests: 'Recent requests',
-    statRequestsSub: '{ok} ok · {fail} failed',
-    statRequestsRunning: '{n} running',
-    statRequestsNone: 'No records yet',
-    statForward: 'Relay listener',
-    statForwardOn: 'Up :{port}',
-    statForwardOff: 'Off',
-    statForwardSub: '{n} accounts routable',
-    cardToday: 'Credits today',
-    cardTodaySub: 'Sum of successful requests',
+    hourlyTitle: 'Hourly',
+    hourlyNote: 'last {n} rows',
+    hourTipCredits: '{h}:00 · {calls} calls · {value} credits',
+    hourTipTokens: '{h}:00 · {calls} calls · {value} tok',
+    hourTipCalls: '{h}:00 · {calls} calls',
     cardCalls: 'Calls today',
-    cardCallsSub: 'Done in last {n}',
+    cardCallsSub: '{ok} ok · {fail} failed',
     cardTokens: 'Tokens total',
-    cardTokensSub: 'Last {n} successful requests',
+    statTokensSub: '↑{prompt} ↓{completion}',
+    cardTokenCache: 'cache {n}',
     cardAccounts: 'Accounts',
     cardAccountsSub: '{n} routable',
-    cardRequests: 'Recent requests',
-    cardRequestsSub: '{ok} ok · {fail} failed',
-    cardForward: 'Relay listener',
-    cardForwardSub: 'Loopback :{port}',
-    cardForwardOffSub: 'Not running',
-    cardForwardAccount: '{n}/{total} routable',
-    cardTokenCache: 'cache {n}',
-    cardTokenTotal: 'Σ {n}',
+    cardAccountsSubBlocked: '{n} restricted / expired',
+    relayOn: 'Relay :{port}',
+    relayOff: 'Relay off',
     viewModels: 'Models',
     viewAccounts: 'Accounts',
     secUsage: 'Usage breakdown',
     secUsageNote: 'last {n}',
     usageEmpty: 'No successful relays recently',
+    usageEmptyDesc: 'Send a chat to a WorkBuddy model to see the model and account breakdown here.',
     usageTokensOnly: 'Sorted by tokens (credits not returned)',
     rankAccountsNote: 'ok / failed by call count',
-    callsUnit: '{n} calls',
+    donutCredits: 'credits',
+    donutTokens: 'tok',
+    donutCalls: 'calls',
+    otherModels: '{n} more models',
+    accountOk: '{n} ok',
+    accountFail: '{n} failed',
     creditsUnit: '{n} credits',
     tokensUnit: '{n} tok',
-    secStream: 'Request stream',
+    callsUnit: '{n} calls',
+    secStream: 'Recent requests',
     secStreamNote: 'following latest',
     streamEmpty: 'No requests yet',
     streamEmptyDesc: 'Send a chat to a WorkBuddy model and each relay shows up here live.',
     streamMore: 'Showing latest {shown} of {total} (full history in the WorkBuddy panel Live tab)',
     streamMoreShort: 'Latest {shown} of {total} shown',
+    filterAll: 'All',
+    filterDone: 'Done',
+    filterFailed: 'Failed',
+    filterRunning: 'Running',
+    filterLimited: 'Limited',
+    filterEmpty: 'No requests match this filter',
     noCredits: '—',
     est: 'est',
     creditSourceUpstream: 'from upstream',
@@ -177,11 +169,12 @@ const STR = {
     siteCn: 'China',
     siteIntl: 'International',
     statusCredits: '{n} credits',
+    creditShort: '{n} cr',
     tokensMeta: '↑{prompt} ↓{completion}',
     tokensTotalMeta: '{n} tok',
-    tokensUnknown: 'no tokens',
     footUpdated: 'Updated {time}',
     footNever: 'Not updated yet',
+    footAuto: 'Auto refresh every 2.5 s',
     footVersion: 'v{version}',
     footVersionUnknown: 'v…',
     durationMs: '{n} ms',
@@ -194,6 +187,7 @@ const ICONS = {
   refresh: [['path', { d: 'M20 11a8 8 0 1 0-2.3 6.7' }], ['path', { d: 'M20 5v6h-6' }]],
   activity: [['path', { d: 'M3 12h4l3-8 4 16 3-8h4' }]],
   empty: [['path', { d: 'M3 12h4l3-8 4 16 3-8h4' }]],
+  alert: [['path', { d: 'M12 3.5 2.5 20h19L12 3.5Z' }], ['path', { d: 'M12 10v4.5' }], ['path', { d: 'M12 17.2v.3' }]],
 }
 
 // Same whale mark as panel.html (static path data).
@@ -202,15 +196,38 @@ const WHALE_PATH =
 const WHALE_FIN =
   'M12.139 18.2a1.203 1.203 0 011.642.44l1.296 2.243a1.204 1.204 0 01-2.083 1.203l-1.296-2.243a1.203 1.203 0 01.44-1.644zM18.629 14.452a1.203 1.203 0 011.642.44l1.295 2.244a1.203 1.203 0 11-2.083 1.203l-1.295-2.243a1.203 1.203 0 01.44-1.644z'
 
+// Data palette shared with panel.css: blue / purple / teal / orange / pink / yellow.
+const PALETTE = [
+  'var(--wb-c-blue)',
+  'var(--wb-c-purple)',
+  'var(--wb-c-teal)',
+  'var(--wb-c-orange)',
+  'var(--wb-c-pink)',
+  'var(--wb-c-yellow)',
+]
+const FILTERS = [
+  ['all', 'filterAll'],
+  ['done', 'filterDone'],
+  ['failed', 'filterFailed'],
+  ['running', 'filterRunning'],
+  ['limited', 'filterLimited'],
+]
+const ORDER = ['head', 'banner', 'hero', 'kpis', 'usage', 'stream', 'foot']
+
 const state = {
   data: null,
   error: '',
   loading: true,
   pollInFlight: false,
   rankBy: 'model', // 'model' | 'account'
+  filter: 'all',
   now: Date.now(),
   timer: null,
 }
+
+// Section-level mounts: each part only rebuilds when its signature changes, so the
+// 2.5 s poll never rebuilds (or flickers) unchanged cards and keeps hover intact.
+const view = { app: null, mounts: {} }
 
 const lang = () => ((kettu.locale || 'zh-CN').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
 
@@ -262,6 +279,40 @@ function whaleEl() {
   return root
 }
 
+// ---- theme mode --------------------------------------------------------------
+// The design palette has its own light / dark layers (see live-usage.css). Kettu
+// exposes the active mode on kettu.theme; data-theme and the host --bg-app token are
+// fallbacks so the page still picks the right layer set in a plain preview.
+
+function applyTheme() {
+  let mode = ''
+  const theme = typeof kettu !== 'undefined' && kettu ? kettu.theme : null
+  if (theme && (theme.mode === 'dark' || theme.mode === 'light')) mode = theme.mode
+  if (!mode) {
+    const attr = document.documentElement.getAttribute('data-theme')
+    if (attr === 'dark' || attr === 'light') mode = attr
+  }
+  if (!mode) {
+    try {
+      const raw = String(getComputedStyle(document.documentElement).getPropertyValue('--bg-app') || '').trim().toLowerCase()
+      const m = /^#([0-9a-f]{6})$/.exec(raw)
+      if (m) {
+        const n = parseInt(m[1], 16)
+        const luma = (((n >> 16) & 255) * 0.2126 + ((n >> 8) & 255) * 0.7152 + (n & 255) * 0.0722) / 255
+        mode = luma < 0.45 ? 'dark' : 'light'
+      } else if (/^rgb\(/.test(raw)) {
+        const parts = raw.replace(/[^0-9.,]/g, '').split(',')
+        const luma = (Number(parts[0]) * 0.2126 + Number(parts[1]) * 0.7152 + Number(parts[2]) * 0.0722) / 255
+        if (Number.isFinite(luma)) mode = luma < 0.45 ? 'dark' : 'light'
+      }
+    } catch (e) {}
+  }
+  if (!mode) mode = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  if (document.documentElement.getAttribute('data-wb-theme') !== mode) document.documentElement.setAttribute('data-wb-theme', mode)
+}
+
+// ---- formatting --------------------------------------------------------------
+
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 function pad2(n) {
@@ -305,10 +356,17 @@ function durationText(ms) {
   return t('durationMs', { n: Math.round(v) })
 }
 
+function pctText(part, whole) {
+  if (!(whole > 0)) return '0%'
+  const p = (part / whole) * 100
+  if (p > 0 && p < 10) return (Math.round(p * 10) / 10) + '%'
+  return Math.round(p) + '%'
+}
+
 function statusOf(row) {
   if (row.state === 'running') return { key: 'running', label: t('stateRunning'), cls: 'running' }
   if (row.status === 429) return { key: 'limited', label: t('stateLimited'), cls: 'limited' }
-  if (row.status === 401) return { key: 'expired', label: t('stateExpired'), cls: 'failed' }
+  if (row.status === 401) return { key: 'failed', label: t('stateExpired'), cls: 'expired' }
   if (row.state === 'done') return { key: 'done', label: t('stateDone'), cls: 'done' }
   return { key: 'failed', label: t('stateFailed'), cls: 'failed' }
 }
@@ -320,22 +378,22 @@ function siteLabel(row) {
 
 // ---- polling ----------------------------------------------------------------
 
-let pollTimer = null
+function setSpinning(on) {
+  const btn = document.querySelector('.lu-refresh')
+  if (btn) btn.classList.toggle('spinning', !!on)
+}
 
 function poll() {
   if (state.pollInFlight) return
   state.pollInFlight = true
-  const refresh = document.getElementById('app')
-  if (refresh) {
-    const btn = refresh.querySelector('.lu-refresh')
-    if (btn) btn.classList.add('spinning')
-  }
+  setSpinning(true)
   kettu.postMessage({ type: 'usage.poll' })
 }
 
 function handleUsage(msg) {
   state.pollInFlight = false
   state.loading = false
+  setSpinning(false)
   if (msg && Array.isArray(msg.rows)) {
     state.data = msg
     state.error = ''
@@ -344,39 +402,79 @@ function handleUsage(msg) {
   render()
 }
 
-// ---- rendering --------------------------------------------------------------
+// ---- signatures --------------------------------------------------------------
 
-function renderHeader(data) {
-  const head = el('header', { class: 'lu-head' })
+function rowsSig(rows) {
+  let s = ''
+  for (const r of rows || []) s += (r.id || '') + ':' + (r.state || '') + ':' + (r.status || '') + ':' + (r.durationMs === undefined ? '' : r.durationMs) + ':' + (r.credits === undefined ? '' : r.credits) + ':' + (r.usage && r.usage.total_tokens !== undefined ? r.usage.total_tokens : '') + ':' + (r.error ? 'e' : '') + '|'
+  return s
+}
+
+function listSig(list) {
+  let s = ''
+  for (const r of list || []) s += (r.model || r.account || '') + ',' + r.calls + ',' + r.credits + ',' + r.tokens + ',' + (r.ok === undefined ? '' : r.ok) + ',' + (r.failed === undefined ? '' : r.failed) + ';'
+  return s
+}
+
+function hourlyOf(data) {
+  const src = Array.isArray(data.hourly) ? data.hourly : []
+  const list = []
+  for (let hour = 0; hour < 24; hour++) {
+    const b = src[hour] && typeof src[hour] === 'object' ? src[hour] : {}
+    list.push({
+      hour: hour,
+      calls: num(b.calls) || 0,
+      ok: num(b.ok) || 0,
+      credits: num(b.credits) || 0,
+      tokens: num(b.tokens) || 0,
+    })
+  }
+  let credits = 0, tokens = 0, calls = 0
+  for (const b of list) { credits += b.credits; tokens += b.tokens; calls += b.calls }
+  return { list: list, kind: credits > 0 ? 'credits' : tokens > 0 ? 'tokens' : 'calls', total: credits > 0 ? credits : tokens > 0 ? tokens : calls }
+}
+
+function hourOfNow(data) {
+  const now = num(data.now) || Date.now()
+  return Math.floor((((now + 8 * 3600000) % 86400000) + 86400000) % 86400000 / 3600000)
+}
+
+// ---- rendering: header -------------------------------------------------------
+
+function renderHead(data) {
   const total = data ? data.accounts.length : 0
   const alive = data ? data.accounts.filter((a) => !a.expired).length : 0
   const routable = data ? data.accounts.filter((a) => !a.expired && a.routingEnabled).length : 0
   const running = data && data.live ? data.live.running : 0
   const forwardOn = !!(data && data.forward && data.forward.running)
-  let ledCls = ''
+  let dotCls = ''
   let text = ''
   if (!data) text = t('headlineConnecting')
   else if (!total) text = t('headlineNone')
   else text = t('headlineReady', { alive: alive, total: total })
-  if (data && total && alive > 0 && routable > 0) ledCls = running ? 'live' : 'ok'
-  else if (data && total) ledCls = 'warn'
-  if (data && total && alive > 0 && !forwardOn) ledCls = 'bad'
+  if (data && total && alive > 0 && routable > 0) dotCls = running ? 'live' : 'ok'
+  else if (data && total) dotCls = 'warn'
+  if (data && total && alive > 0 && !forwardOn) dotCls = 'bad'
 
-  const refreshBtn = el('button', {
-    class: 'lu-refresh' + (state.pollInFlight ? ' spinning' : ''),
-    type: 'button',
-    title: t('refresh'),
-    'aria-label': t('refresh'),
-    on: { click: () => poll() },
-  }, iconEl('refresh', 14))
-
-  head.append(
+  const updated = state.now ? clockOf(state.now) : t('footNever')
+  const head = el('header', { class: 'lu-head' },
     el('span', { class: 'lu-mark', 'aria-hidden': 'true' }, whaleEl()),
     el('div', { class: 'lu-titles' },
       el('h1', { class: 'lu-title', text: t('title') }),
-      el('div', { class: 'lu-headline' }, el('span', { class: 'lu-led ' + ledCls, 'aria-hidden': 'true' }), el('span', { text: text })),
+      el('div', { class: 'lu-headline' },
+        el('span', { class: 'lu-dot ' + dotCls, 'aria-hidden': 'true' }),
+        el('span', { class: 'lu-headline-text', text: text }),
+        el('span', { class: 'lu-sep', 'aria-hidden': 'true', text: '·' }),
+        el('span', { class: 'lu-updated', text: updated }),
+      ),
     ),
-    refreshBtn,
+    el('button', {
+      class: 'lu-refresh' + (state.pollInFlight ? ' spinning' : ''),
+      type: 'button',
+      title: t('refresh'),
+      'aria-label': t('refresh'),
+      on: { click: () => poll() },
+    }, iconEl('refresh', 15)),
   )
   return head
 }
@@ -384,10 +482,13 @@ function renderHeader(data) {
 function renderBanner() {
   if (!state.error) return null
   return el('div', { class: 'lu-banner', role: 'alert' },
+    el('span', { class: 'lu-banner-icon', 'aria-hidden': 'true' }, iconEl('alert', 15)),
     el('span', { class: 'lu-banner-text', text: t('loadFailed', { reason: state.error }) }),
-    el('button', { type: 'button', text: t('retry'), on: { click: () => { poll() } } }),
+    el('button', { class: 'lu-banner-btn', type: 'button', text: t('retry'), on: { click: () => { state.error = ''; poll() } } }),
   )
 }
+
+// ---- rendering: hero (today's credits + hourly bars) -------------------------
 
 function renderHero(data) {
   const credit = data.creditUsage || {}
@@ -396,128 +497,296 @@ function renderHero(data) {
   const usedEst = num(credit.estimated) || 0
   const usedCount = num(credit.count) || 0
   const running = num(live.running) || 0
-  const hero = el('section', { class: 'lu-hero', 'aria-label': t('usedToday') })
-  const liveChip = el('span', { class: 'lu-live-chip' + (running ? ' active' : ''), title: t('live') },
-    el('span', { class: 'lu-led ' + (running ? 'live' : 'ok'), 'aria-hidden': 'true' }),
-    el('span', { text: running ? t('liveNow', { n: running }) : t('liveIdle') }),
-  )
-  hero.append(
-    el('div', { class: 'lu-hero-top' }, el('span', { class: 'lu-label', text: t('usedToday') }), el('span', { class: 'lu-hero-date', text: data.day || '' })),
+  const hourly = hourlyOf(data)
+  const nowHour = hourOfNow(data)
+  const max = hourly.list.reduce((m, b) => Math.max(m, hourly.kind === 'credits' ? b.credits : hourly.kind === 'tokens' ? b.tokens : b.calls), 0)
+
+  const cols = []
+  for (const b of hourly.list) {
+    const value = hourly.kind === 'credits' ? b.credits : hourly.kind === 'tokens' ? b.tokens : b.calls
+    const bar = el('span', { class: 'lu-spark-bar' + (value > 0 ? '' : ' zero') })
+    bar.style.height = value > 0 && max > 0 ? Math.max(8, Math.round((value / max) * 100)) + '%' : '2px'
+    const tip = hourly.kind === 'credits'
+      ? t('hourTipCredits', { h: pad2(b.hour), calls: b.calls, value: creditText(b.credits) })
+      : hourly.kind === 'tokens'
+        ? t('hourTipTokens', { h: pad2(b.hour), calls: b.calls, value: shortTokens(b.tokens) })
+        : t('hourTipCalls', { h: pad2(b.hour), calls: b.calls })
+    cols.push(el('span', {
+      class: 'lu-spark-col' + (b.hour === nowHour ? ' now' : b.hour > nowHour ? ' future' : '') + (value > 0 ? ' has' : ''),
+      title: tip,
+    }, bar))
+  }
+
+  const hero = el('section', { class: 'lu-card lu-hero', 'aria-label': t('usedToday') },
+    el('div', { class: 'lu-hero-top' },
+      el('span', { class: 'lu-label', text: t('usedToday') }),
+      el('span', { class: 'lu-chip' + (running ? ' active' : '') },
+        el('span', { class: 'lu-dot ' + (running ? 'live' : 'ok'), 'aria-hidden': 'true' }),
+        el('span', { text: running ? t('liveNow', { n: running }) : t('liveIdle') }),
+      ),
+    ),
     el('div', { class: 'lu-hero-value-row' },
       el('span', { class: 'lu-hero-value', text: usedTotal === null ? '—' : creditText(usedTotal) }),
       el('span', { class: 'lu-hero-unit', text: t('unit') }),
+      el('span', { class: 'lu-hero-date', text: data.day || '' }),
     ),
     el('div', { class: 'lu-hero-meta' },
-      usedCount > 0 ? el('span', { text: t('usedCount', { n: usedCount }) }) : el('span', { text: t('usedNone') }),
+      el('span', { text: usedCount > 0 ? t('usedCount', { n: usedCount }) : t('usedNone') }),
       usedEst > 0 ? el('span', { text: t('usedEst', { n: creditText(usedEst) }) }) : null,
-      liveChip,
+    ),
+    el('div', { class: 'lu-spark' },
+      el('div', { class: 'lu-spark-head' },
+        el('span', { class: 'lu-spark-title', text: t('hourlyTitle') }),
+        el('span', { class: 'lu-spark-note', text: t('hourlyNote', { n: num(data.hourlyRows) || 0 }) }),
+      ),
+      el('div', { class: 'lu-spark-plot', role: 'img', 'aria-label': t('hourlyTitle') }, cols),
+      el('div', { class: 'lu-spark-axis', 'aria-hidden': 'true' },
+        el('span', { text: '0' }), el('span', { text: '6' }), el('span', { text: '12' }), el('span', { text: '18' }), el('span', { text: '23' }),
+      ),
     ),
   )
   return hero
 }
 
-function renderCells(data) {
+// ---- rendering: KPI cards ----------------------------------------------------
+
+function renderKpis(data) {
   const live = data.live || {}
   const tokens = live.tokens || {}
   const accounts = data.accounts || []
   const alive = accounts.filter((a) => !a.expired).length
   const blocked = accounts.length - alive
   const routable = accounts.filter((a) => !a.expired && a.routingEnabled).length
+  const idle = Math.max(0, alive - routable)
   const forward = data.forward || {}
-  const card = (value, label, subs, tone) =>
-    el('div', { class: 'lu-cell' },
-      el('div', { class: 'lu-cell-value', text: value }),
-      el('div', { class: 'lu-cell-label', text: label }),
-      ...subs.map((s) => el('div', { class: 'lu-cell-sub' + (s.tone || tone ? ' ' + (s.tone || tone) : ''), text: s.text, title: s.text })),
-    )
-
-  const grid = el('div', { class: 'lu-grid' })
-  // 1) calls today (successful relays counted into today's credits)
   const calls = num(data.creditUsage && data.creditUsage.count) || 0
   const ok = num(live.done) || 0
   const fail = num(live.failed) || 0
-  grid.append(card(String(calls), t('cardCalls'), [{ text: t('cardCallsSub', { n: ok + fail }) }]))
-  // 2) tokens total of successful rows in the window
-  grid.append(card(shortTokens(tokens.total), t('cardTokens'), [{ text: t('statTokensSub', { prompt: shortTokens(tokens.prompt), completion: shortTokens(tokens.completion) }) }, tokens.cached ? { text: t('cardTokenCache', { n: shortTokens(tokens.cached) }) } : { text: t('cardTokenTotal', { n: shortTokens(tokens.total) }) }]))
-  // 3) accounts ready / blocked
-  grid.append(card(alive + '/' + accounts.length, t('cardAccounts'), [
-    blocked > 0 ? { text: t('statAccountsSubBlocked', { n: blocked }), tone: 'warn' } : { text: t('cardAccountsSub', { n: routable }) },
-  ]))
-  return grid
+  const running = num(live.running) || 0
+  const settled = ok + fail
+
+  const callsBar = el('span', { class: 'lu-bar', 'aria-hidden': 'true' })
+  if (settled > 0) {
+    if (ok > 0) { const seg = el('span', { class: 'lu-bar-seg ok' }); seg.style.width = (ok / settled) * 100 + '%'; callsBar.append(seg) }
+    if (fail > 0) { const seg = el('span', { class: 'lu-bar-seg bad' }); seg.style.width = (fail / settled) * 100 + '%'; callsBar.append(seg) }
+  }
+  const callsSub = t('cardCallsSub', { ok: ok, fail: fail })
+
+  const totalTok = num(tokens.total) || 0
+  const promptTok = num(tokens.prompt) || 0
+  const completionTok = num(tokens.completion) || 0
+  const cachedTok = num(tokens.cached) || 0
+  const tokBar = el('span', { class: 'lu-bar', 'aria-hidden': 'true' })
+  if (totalTok > 0) {
+    if (promptTok > 0) { const seg = el('span', { class: 'lu-bar-seg prompt' }); seg.style.width = (promptTok / totalTok) * 100 + '%'; tokBar.append(seg) }
+    if (completionTok > 0) { const seg = el('span', { class: 'lu-bar-seg completion' }); seg.style.width = (completionTok / totalTok) * 100 + '%'; tokBar.append(seg) }
+  }
+
+  const kpis = el('div', { class: 'lu-kpis' },
+    el('div', { class: 'lu-card lu-kpi' },
+      el('div', { class: 'lu-kpi-head' },
+        el('span', { class: 'lu-label', text: t('cardCalls') }),
+        running > 0 ? el('span', { class: 'lu-mini-chip active', text: t('liveNow', { n: running }) }) : null,
+      ),
+      el('div', { class: 'lu-kpi-value', text: String(calls) }),
+      callsBar,
+      el('div', { class: 'lu-kpi-sub', text: callsSub }),
+    ),
+    el('div', { class: 'lu-card lu-kpi' },
+      el('div', { class: 'lu-kpi-head' },
+        el('span', { class: 'lu-label', text: t('cardTokens') }),
+        cachedTok > 0 ? el('span', { class: 'lu-mini-chip', text: t('cardTokenCache', { n: shortTokens(cachedTok) }) }) : null,
+      ),
+      el('div', { class: 'lu-kpi-value', text: totalTok > 0 ? shortTokens(totalTok) : '—' }),
+      tokBar,
+      el('div', { class: 'lu-kpi-sub', text: t('statTokensSub', { prompt: shortTokens(promptTok), completion: shortTokens(completionTok) }) }),
+    ),
+  )
+
+  const accBar = el('span', { class: 'lu-bar acc-bar', 'aria-hidden': 'true' })
+  const total = accounts.length
+  if (total > 0) {
+    if (routable > 0) { const seg = el('span', { class: 'lu-bar-seg accent' }); seg.style.width = (routable / total) * 100 + '%'; accBar.append(seg) }
+    if (idle > 0) { const seg = el('span', { class: 'lu-bar-seg idle' }); seg.style.width = (idle / total) * 100 + '%'; accBar.append(seg) }
+    if (blocked > 0) { const seg = el('span', { class: 'lu-bar-seg bad' }); seg.style.width = (blocked / total) * 100 + '%'; accBar.append(seg) }
+  }
+  const accSub = []
+  accSub.push(t('cardAccountsSub', { n: routable }))
+  if (blocked > 0) accSub.push(t('cardAccountsSubBlocked', { n: blocked }))
+  const relayOn = !!forward.running
+  const accCard = el('div', { class: 'lu-card lu-acc' },
+    el('div', { class: 'lu-acc-main' },
+      el('div', { class: 'lu-acc-top' },
+        el('span', { class: 'lu-label', text: t('cardAccounts') }),
+        el('span', { class: 'lu-acc-value', text: alive + '/' + accounts.length }),
+      ),
+      accBar,
+      el('div', { class: 'lu-kpi-sub', text: accSub.join(' · ') }),
+    ),
+    el('span', { class: 'lu-chip relay' + (relayOn ? '' : ' off') },
+      el('span', { class: 'lu-dot ' + (relayOn ? 'ok' : 'bad'), 'aria-hidden': 'true' }),
+      el('span', { text: relayOn ? t('relayOn', { port: forward.port || '—' }) : t('relayOff') }),
+    ),
+  )
+  return el('div', { class: 'lu-kpis-wrap' }, kpis, accCard)
+}
+
+// ---- rendering: usage breakdown ---------------------------------------------
+
+function renderDonut(segments, total, centerValue, centerUnit) {
+  const r = 44
+  const ring = svg('svg', { viewBox: '0 0 120 120', class: 'lu-donut-svg', 'aria-hidden': 'true' })
+  ring.append(svg('circle', { cx: 60, cy: 60, r: r, fill: 'none', class: 'lu-donut-track', 'stroke-width': 13 }))
+  const whole = segments.reduce((s, x) => s + x.value, 0)
+  let offset = 0
+  for (const seg of segments) {
+    if (seg.value <= 0 || whole <= 0) continue
+    const span = (seg.value / whole) * 100
+    if (span <= 0) continue
+    const gap = segments.length > 1 ? Math.min(1.2, span / 3) : 0
+    ring.append(svg('circle', {
+      cx: 60, cy: 60, r: r, fill: 'none',
+      stroke: seg.color, 'stroke-width': 13,
+      'stroke-dasharray': Math.max(0.5, span - gap) + ' ' + (100 - Math.max(0.5, span - gap)),
+      'stroke-dashoffset': -offset,
+      pathLength: 100,
+      transform: 'rotate(-90 60 60)',
+      class: 'lu-donut-seg',
+    }))
+    offset += span
+  }
+  return el('div', { class: 'lu-donut', role: 'img', 'aria-label': t('secUsage') },
+    ring,
+    el('div', { class: 'lu-donut-center' },
+      el('strong', { text: centerValue }),
+      el('span', { text: centerUnit }),
+    ),
+  )
 }
 
 function renderUsage(data) {
-  const sec = el('section', { class: 'lu-section' })
   const byModel = state.rankBy === 'model'
   const list = (byModel ? data.byModel : data.byAccount) || []
-  const sw = el('div', { class: 'lu-switch', role: 'group', 'aria-label': t('secUsage') },
+  const sw = el('div', { class: 'lu-seg', role: 'group', 'aria-label': t('secUsage') },
     el('button', { type: 'button', 'aria-pressed': String(byModel), text: t('viewModels'), on: { click: () => { if (state.rankBy !== 'model') { state.rankBy = 'model'; render() } } } }),
     el('button', { type: 'button', 'aria-pressed': String(!byModel), text: t('viewAccounts'), on: { click: () => { if (state.rankBy !== 'account') { state.rankBy = 'account'; render() } } } }),
   )
-  const note = t('secUsageNote', { n: data.rows ? data.rows.length : 0 })
-  sec.append(el('div', { class: 'lu-sec-head' }, el('h2', { class: 'lu-sec-title', text: t('secUsage') }), el('span', { class: 'lu-sec-note', text: note }), sw))
+  const card = el('section', { class: 'lu-card lu-usage' },
+    el('div', { class: 'lu-card-head' },
+      el('div', { class: 'lu-card-title-wrap' },
+        el('h2', { class: 'lu-card-title', text: t('secUsage') }),
+        el('span', { class: 'lu-card-note', text: t('secUsageNote', { n: data.rows ? data.rows.length : 0 }) }),
+      ),
+      sw,
+    ),
+  )
   if (!list.length) {
-    sec.append(el('div', { class: 'lu-empty' }, el('strong', { text: t('usageEmpty') })))
-    return sec
+    card.append(el('div', { class: 'lu-empty' },
+      el('span', { class: 'lu-empty-icon', 'aria-hidden': 'true' }, iconEl('activity', 18)),
+      el('strong', { text: t('usageEmpty') }),
+      el('span', { text: t('usageEmptyDesc') }),
+    ))
+    return card
   }
-  const maxCredit = list.reduce((m, r) => Math.max(m, num(r.credits) || 0), 0)
-  const maxTokens = list.reduce((m, r) => Math.max(m, num(r.tokens) || 0), 0)
-  const useTokens = maxCredit <= 0
   const totalCredit = list.reduce((s, r) => s + (num(r.credits) || 0), 0)
   const totalTokens = list.reduce((s, r) => s + (num(r.tokens) || 0), 0)
-  const palette = ['var(--wb-accent)', 'var(--focus)', 'var(--warning)', 'var(--success)', '#8b5cf6']
-  // Share bar of the top five, coloured by the same rank position as the rows below.
-  const share = el('div', { class: 'lu-share', role: 'img', 'aria-label': t('secUsage') })
-  list.slice(0, 5).forEach((r, i) => {
-    const sharePart = useTokens ? (totalTokens > 0 ? (num(r.tokens) || 0) / totalTokens : 0) : totalCredit > 0 ? (num(r.credits) || 0) / totalCredit : 0
-    if (sharePart <= 0) return
-    const seg = el('span', { class: 'lu-share-seg' })
-    seg.style.width = Math.max(1, Math.round(sharePart * 1000) / 10) + '%'
-    seg.style.background = palette[i % palette.length]
-    share.append(seg)
-  })
-  if (share.childElementCount) sec.append(share)
-  const rank = el('div', { class: 'lu-rank' })
+  const totalCalls = list.reduce((s, r) => s + (num(r.calls) || 0), 0)
+  const metric = !byModel ? 'calls' : totalCredit > 0 ? 'credits' : totalTokens > 0 ? 'tokens' : 'calls'
+  const metricValue = (r) => metric === 'credits' ? (num(r.credits) || 0) : metric === 'tokens' ? (num(r.tokens) || 0) : (num(r.calls) || 0)
+  const totalMetric = metric === 'credits' ? totalCredit : metric === 'tokens' ? totalTokens : totalCalls
+  const maxMetric = list.reduce((m, r) => Math.max(m, metricValue(r)), 0)
+
+  if (byModel) {
+    const totalShare = list.reduce((s, r) => s + metricValue(r), 0)
+    const segments = list.slice(0, 6).map((r, i) => ({ value: metricValue(r), color: PALETTE[i % PALETTE.length] }))
+    const rest = list.slice(6).reduce((s, r) => s + metricValue(r), 0)
+    if (rest > 0) segments.push({ value: rest, color: 'var(--wb-fg-3)' })
+    const centerValue = metric === 'credits' ? creditText(totalMetric) : metric === 'tokens' ? shortTokens(totalMetric) : String(totalMetric)
+    const centerUnit = metric === 'credits' ? t('donutCredits') : metric === 'tokens' ? t('donutTokens') : t('donutCalls')
+    const legend = el('div', { class: 'lu-donut-legend' })
+    const top = list.slice(0, 3)
+    top.forEach((r, i) => {
+      const share = totalShare > 0 ? metricValue(r) / totalShare : 0
+      legend.append(el('div', { class: 'lu-legend-row', title: r.model || '' },
+        el('span', { class: 'lu-rank-dot', 'aria-hidden': 'true', style: 'background:' + PALETTE[i % PALETTE.length] }),
+        el('span', { class: 'lu-legend-name', text: r.model || '—' }),
+        el('b', { class: 'lu-legend-pct', text: pctText(share, 1) }),
+      ))
+    })
+    if (list.length > top.length) {
+      const restShare = list.slice(top.length).reduce((s, r) => s + metricValue(r), 0) / (totalShare || 1)
+      legend.append(el('div', { class: 'lu-legend-row muted' },
+        el('span', { class: 'lu-rank-dot', 'aria-hidden': 'true' }),
+        el('span', { class: 'lu-legend-name', text: t('otherModels', { n: list.length - top.length }) }),
+        el('b', { class: 'lu-legend-pct', text: pctText(restShare, 1) }),
+      ))
+    }
+    card.append(el('div', { class: 'lu-donut-row' }, renderDonut(segments, totalShare, centerValue, centerUnit), legend))
+  }
+
+  const ranks = el('div', { class: 'lu-ranks' })
   list.forEach((r, i) => {
-    const name = byModel ? r.model || '—' : r.account || '—'
-    // A model row shows its share of the top model; an account row shows ok vs failed calls.
-    let track
     if (byModel) {
-      const part = useTokens ? (maxTokens > 0 ? (num(r.tokens) || 0) / maxTokens : 0) : maxCredit > 0 ? (num(r.credits) || 0) / maxCredit : 0
-      const fill = el('span', { class: 'lu-rank-fill' })
-      fill.style.width = Math.round(part * 100) + '%'
-      if (i < palette.length) fill.style.background = palette[i % palette.length]
-      track = el('span', { class: 'lu-rank-track', 'aria-hidden': 'true' }, fill)
+      const name = r.model || '—'
+      const value = metricValue(r)
+      const share = totalMetric > 0 ? value / totalMetric : 0
+      const color = i < 6 ? PALETTE[i % PALETTE.length] : 'var(--wb-fg-3)'
+      const shareText = pctText(share, 1)
+      const trackFill = el('span', { class: 'lu-rank-fill' })
+      trackFill.style.width = maxMetric > 0 ? Math.max(2, Math.round((value / maxMetric) * 100)) + '%' : '0%'
+      trackFill.style.background = color
+      const nums = []
+      if (num(r.credits) !== null && num(r.credits) > 0) nums.push(el('b', { text: t('creditsUnit', { n: creditText(r.credits) }) }))
+      if (num(r.tokens) !== null && num(r.tokens) > 0) nums.push(el('span', { text: t('tokensUnit', { n: shortTokens(r.tokens) }) }))
+      nums.push(el('span', { text: t('callsUnit', { n: r.calls }) }))
+      ranks.append(el('div', { class: 'lu-rank-row', title: name },
+        el('span', { class: 'lu-rank-dot', 'aria-hidden': 'true', style: 'background:' + color }),
+        el('div', { class: 'lu-rank-main' },
+          el('div', { class: 'lu-rank-top' },
+            el('span', { class: 'lu-rank-name', text: name }),
+            el('span', { class: 'lu-rank-share', text: shareText }),
+          ),
+          el('span', { class: 'lu-rank-track', 'aria-hidden': 'true' }, trackFill),
+        ),
+        el('div', { class: 'lu-rank-nums' }, nums),
+      ))
     } else {
+      const name = r.account || '—'
       const calls = Math.max(0, num(r.calls) || 0)
       const okN = Math.max(0, num(r.ok) || 0)
       const failN = Math.max(0, num(r.failed) || 0)
-      const okFill = el('span', { class: 'lu-rank-split-ok' })
-      okFill.style.width = calls > 0 ? Math.round((okN / calls) * 100) + '%' : '0%'
-      const failFill = el('span', { class: 'lu-rank-split-fail' })
-      failFill.style.width = calls > 0 ? Math.round((failN / calls) * 100) + '%' : '0%'
-      track = el('span', { class: 'lu-rank-split', 'aria-hidden': 'true' }, okFill, failFill)
-    }
-    const bar = el('span', { class: 'lu-rank-bar', 'aria-hidden': 'true' })
-    if (byModel && i < palette.length) bar.style.background = palette[i % palette.length]
-    else if (!byModel) bar.style.background = 'var(--text-tertiary)'
-    const nums = []
-    if (num(r.credits) !== null && num(r.credits) > 0) nums.push(el('b', { text: t('creditsUnit', { n: creditText(r.credits) }) }))
-    if (num(r.tokens) !== null && num(r.tokens) > 0) nums.push(el('span', { text: t('tokensUnit', { n: shortTokens(r.tokens) }) }))
-    nums.push(el('span', { text: t('callsUnit', { n: r.calls }) }))
-    rank.append(
-      el('div', { class: 'lu-rank-row', title: name },
-        bar,
-        el('div', { class: 'lu-rank-main' }, el('span', { class: 'lu-rank-name', text: name }), track),
+      const restN = Math.max(0, calls - okN - failN)
+      const track = el('span', { class: 'lu-rank-track split', 'aria-hidden': 'true' })
+      if (calls > 0) {
+        if (okN > 0) { const s = el('span', { class: 'lu-rank-seg ok' }); s.style.width = (okN / calls) * 100 + '%'; track.append(s) }
+        if (failN > 0) { const s = el('span', { class: 'lu-rank-seg bad' }); s.style.width = (failN / calls) * 100 + '%'; track.append(s) }
+        if (restN > 0) { const s = el('span', { class: 'lu-rank-seg idle' }); s.style.width = (restN / calls) * 100 + '%'; track.append(s) }
+      }
+      const nums = []
+      if (num(r.credits) !== null && num(r.credits) > 0) nums.push(el('b', { text: t('creditsUnit', { n: creditText(r.credits) }) }))
+      if (num(r.tokens) !== null && num(r.tokens) > 0) nums.push(el('span', { text: t('tokensUnit', { n: shortTokens(r.tokens) }) }))
+      const callBits = [okN > 0 ? t('accountOk', { n: okN }) : '', failN > 0 ? t('accountFail', { n: failN }) : '', calls > 0 && !okN && !failN ? t('callsUnit', { n: calls }) : ''].filter(Boolean)
+      nums.push(el('span', { text: callBits.join(' · ') || t('callsUnit', { n: calls }) }))
+      ranks.append(el('div', { class: 'lu-rank-row', title: name },
+        el('span', { class: 'lu-rank-dot', 'aria-hidden': 'true', style: 'background:' + PALETTE[i % PALETTE.length] }),
+        el('div', { class: 'lu-rank-main' },
+          el('div', { class: 'lu-rank-top' },
+            el('span', { class: 'lu-rank-name', text: name }),
+            el('span', { class: 'lu-rank-share', text: t('callsUnit', { n: calls }) }),
+          ),
+          track,
+        ),
         el('div', { class: 'lu-rank-nums' }, nums),
-      ),
-    )
+      ))
+    }
   })
-  sec.append(rank)
-  if (!byModel) sec.append(el('p', { class: 'lu-foot-updated', text: t('rankAccountsNote') }))
-  if (useTokens) sec.append(el('p', { class: 'lu-foot-updated', text: t('usageTokensOnly') }))
-  return sec
+  card.append(ranks)
+  if (!byModel) card.append(el('p', { class: 'lu-note', text: t('rankAccountsNote') }))
+  if (byModel && metric !== 'credits' && totalCredit <= 0) card.append(el('p', { class: 'lu-note', text: t('usageTokensOnly') }))
+  return card
 }
+
+// ---- rendering: live request stream ------------------------------------------
 
 function requestRow(row) {
   const status = statusOf(row)
@@ -527,27 +796,27 @@ function requestRow(row) {
   const total = num(usage.total_tokens) !== null ? usage.total_tokens : prompt !== null || completion !== null ? (prompt || 0) + (completion || 0) : null
   const hasCredits = num(row.credits) !== null
   const errorText = String(row.error || '').trim()
-  // The error summary is the only place the failure reason shows; keep it concise.
   const errorShort = errorText.length > 140 ? errorText.slice(0, 139) + '…' : errorText
   const tokensText = prompt !== null || completion !== null ? t('tokensMeta', { prompt: prompt === null ? '—' : shortTokens(prompt), completion: completion === null ? '—' : shortTokens(completion) }) : total !== null ? t('tokensTotalMeta', { n: shortTokens(total) }) : ''
+  const metaBits = []
+  if (row.accountName) metaBits.push(el('span', { class: 'lu-req-account', text: row.accountName, title: row.accountName }))
+  const site = siteLabel(row)
+  if (site) metaBits.push(el('span', { class: 'lu-req-bit', text: site }))
+  if (num(row.durationMs) !== null) metaBits.push(el('span', { class: 'lu-req-bit', text: durationText(row.durationMs) }))
+  const statusText = status.label + (row.status ? ' ' + row.status : '')
+  const creditTitle = hasCredits ? t(row.creditSource === 'balance-delta' ? 'creditSourceDelta' : 'creditSourceUpstream') : ''
   return el('div', { class: 'lu-req ' + status.cls },
     el('span', { class: 'lu-req-dot', 'aria-hidden': 'true' }),
     el('div', { class: 'lu-req-body' },
       el('div', { class: 'lu-req-line' },
-        el('span', { class: 'lu-req-model', text: row.model || row.requestedModel || '—', title: (row.requestedModel || row.model || '') }),
-        el('span', { class: 'lu-req-status ' + status.cls, text: status.label + (row.status ? ' · ' + row.status : '') }),
+        el('span', { class: 'lu-req-model', text: row.model || row.requestedModel || '—', title: row.requestedModel || row.model || '' }),
+        el('span', { class: 'lu-req-pill ' + status.cls, text: statusText }),
       ),
-      el('div', { class: 'lu-req-meta' },
-        row.accountName ? el('span', { class: 'lu-req-account', text: row.accountName, title: row.accountName }) : null,
-        row.accountName && siteLabel(row) ? el('span', { class: 'lu-req-sep', text: '·' }) : null,
-        siteLabel(row) ? el('span', { class: 'lu-req-site', text: siteLabel(row) }) : null,
-        durationText(row.durationMs) !== '—' ? el('span', { class: 'lu-req-sep', text: '·' }) : null,
-        durationText(row.durationMs) !== '—' ? el('span', { class: 'lu-req-site', text: durationText(row.durationMs) }) : null,
-      ),
+      metaBits.length ? el('div', { class: 'lu-req-meta' }, metaBits) : null,
       errorShort ? el('div', { class: 'lu-req-err', text: errorShort, title: errorText }) : null,
     ),
     el('div', { class: 'lu-req-side' },
-      el('span', { class: 'lu-req-credit' + (hasCredits ? '' : ' none'), text: hasCredits ? t('statusCredits', { n: creditText(row.credits) }) : t('noCredits') }),
+      el('span', { class: 'lu-req-credit' + (hasCredits ? '' : ' none'), text: hasCredits ? t('creditShort', { n: creditText(row.credits) }) : t('noCredits'), title: creditTitle }),
       tokensText ? el('span', { class: 'lu-req-tokens', text: tokensText }) : null,
       el('span', { class: 'lu-req-time', text: clockOf(row.startedAt) }),
     ),
@@ -555,59 +824,158 @@ function requestRow(row) {
 }
 
 function renderStream(data) {
-  const rows = Array.isArray(data.rows) ? data.rows.slice().sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)) : []
-  const sec = el('section', { class: 'lu-section' })
-  sec.append(
-    el('div', { class: 'lu-sec-head' },
-      el('h2', { class: 'lu-sec-title', text: t('secStream') }),
-      el('span', { class: 'lu-sec-note' }, el('span', { class: 'lu-led live', 'aria-hidden': 'true' }), ' ' + t('secStreamNote')),
-    ),
-  )
-  if (!rows.length) {
-    sec.append(el('div', { class: 'lu-empty' }, iconEl('empty', 20), el('strong', { text: t('streamEmpty') }), el('span', { text: t('streamEmptyDesc') })))
-    return sec
+  const all = Array.isArray(data.rows) ? data.rows.slice().sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)) : []
+  const counts = { all: all.length, done: 0, failed: 0, running: 0, limited: 0 }
+  for (const r of all) {
+    const key = statusOf(r).key
+    if (counts[key] !== undefined) counts[key]++
   }
-  const shown = rows.slice(0, 24)
+  const rows = state.filter === 'all' ? all : all.filter((r) => statusOf(r).key === state.filter)
+
+  const filters = el('div', { class: 'lu-filters', role: 'group', 'aria-label': t('secStream') })
+  for (const [id, key] of FILTERS) {
+    filters.append(el('button', {
+      class: 'lu-filter' + (state.filter === id ? ' on' : ''),
+      type: 'button',
+      'aria-pressed': state.filter === id ? 'true' : 'false',
+      on: { click: () => { if (state.filter !== id) { state.filter = id; render() } } },
+    },
+    el('span', { text: t(key) }),
+    el('span', { class: 'lu-filter-count', text: String(counts[id] || 0) }),
+    ))
+  }
+
+  const card = el('section', { class: 'lu-card lu-stream-card' },
+    el('div', { class: 'lu-card-head' },
+      el('div', { class: 'lu-card-title-wrap' },
+        el('h2', { class: 'lu-card-title', text: t('secStream') }),
+        el('span', { class: 'lu-card-note live' }, el('span', { class: 'lu-dot live' + (counts.running ? '' : ' idle'), 'aria-hidden': 'true' }), el('span', { text: t('secStreamNote') })),
+      ),
+    ),
+    filters,
+  )
+  if (!all.length) {
+    card.append(el('div', { class: 'lu-empty' },
+      el('span', { class: 'lu-empty-icon', 'aria-hidden': 'true' }, iconEl('empty', 18)),
+      el('strong', { text: t('streamEmpty') }),
+      el('span', { text: t('streamEmptyDesc') }),
+    ))
+    return card
+  }
+  if (!rows.length) {
+    card.append(el('div', { class: 'lu-empty small' }, el('span', { text: t('filterEmpty') })))
+    return card
+  }
+  const SHOW = 24
+  const shown = rows.slice(0, SHOW)
   const list = el('div', { class: 'lu-stream' })
   for (const row of shown) list.append(requestRow(row))
-  if (rows.length > shown.length) list.append(el('div', { class: 'lu-more', text: t('streamMoreShort', { shown: shown.length, total: rows.length }) }))
-  sec.append(list)
-  return sec
+  card.append(list)
+  if (rows.length > shown.length) card.append(el('div', { class: 'lu-more', text: t('streamMoreShort', { shown: shown.length, total: rows.length }) }))
+  return card
+}
+
+function renderFoot(data) {
+  const version = data && data.version ? t('footVersion', { version: data.version }) : t('footVersionUnknown')
+  return el('footer', { class: 'lu-foot' },
+    el('span', { class: 'lu-foot-auto', text: t('footAuto') }),
+    el('span', { class: 'lu-foot-version', text: version }),
+  )
+}
+
+// ---- rendering: shell + incremental mounts ----------------------------------
+
+function initShell() {
+  const app = document.getElementById('app')
+  if (view.app === app && view.skeleton !== true && app.childElementCount) return
+  view.app = app
+  view.mounts = {}
+  view.skeleton = false
+  app.replaceChildren()
+}
+
+function syncSection(key, sig, build) {
+  const cur = view.mounts[key]
+  if (cur && cur.sig === sig) return
+  const node = build()
+  if (!node) {
+    if (cur) { cur.node.remove(); delete view.mounts[key] }
+    return
+  }
+  if (cur) {
+    cur.node.replaceWith(node)
+    cur.node = node
+    cur.sig = sig
+    return
+  }
+  const idx = ORDER.indexOf(key)
+  let before = null
+  for (let i = idx + 1; i < ORDER.length; i++) {
+    if (view.mounts[ORDER[i]]) { before = view.mounts[ORDER[i]].node; break }
+  }
+  if (before && before.parentNode === view.app) view.app.insertBefore(node, before)
+  else view.app.append(node)
+  view.mounts[key] = { node: node, sig: sig }
+}
+
+function render() {
+  initShell()
+  const data = state.data
+  const zh = lang()
+  // The header's updated clock is patched in place, so the header only rebuilds on status changes.
+  const headSig = [zh, data ? data.accounts.length : -1, data ? data.accounts.filter((a) => !a.expired).length : -1, data ? data.accounts.filter((a) => !a.expired && a.routingEnabled).length : -1, data && data.forward ? !!data.forward.running : false, data && data.live ? data.live.running : -1, state.pollInFlight].join('|')
+  syncSection('head', headSig, () => renderHead(data))
+  const updatedNode = view.mounts.head && view.mounts.head.node.querySelector('.lu-updated')
+  if (updatedNode) updatedNode.textContent = state.now ? clockOf(state.now) : t('footNever')
+  syncSection('banner', state.error || '', () => renderBanner())
+  if (!data) {
+    syncSection('hero', '', () => null)
+    syncSection('kpis', '', () => null)
+    syncSection('usage', '', () => null)
+    syncSection('stream', '', () => null)
+    syncSection('foot', '', () => null)
+    return
+  }
+  const credit = data.creditUsage || {}
+  const live = data.live || {}
+  const hourly = hourlyOf(data)
+  const heroSig = [zh, data.day, credit.total, credit.estimated, credit.count, live.running, data.hourlyRows, hourly.kind, hourly.list.map((b) => b.calls + '/' + b.ok + '/' + b.credits + '/' + b.tokens).join(','), hourOfNow(data)].join('|')
+  syncSection('hero', heroSig, () => renderHero(data))
+
+  const kpiSig = [zh, credit.count, live.done, live.failed, live.running, live.tokens && live.tokens.prompt, live.tokens && live.tokens.completion, live.tokens && live.tokens.total, live.tokens && live.tokens.cached, data.accounts.length, data.accounts.filter((a) => !a.expired).length, data.accounts.filter((a) => !a.expired && a.routingEnabled).length, data.forward ? data.forward.running + ':' + data.forward.port : ''].join('|')
+  syncSection('kpis', kpiSig, () => renderKpis(data))
+
+  const usageSig = [zh, state.rankBy, data.rows ? data.rows.length : 0, listSig(state.rankBy === 'model' ? data.byModel : data.byAccount)].join('|')
+  syncSection('usage', usageSig, () => renderUsage(data))
+
+  const streamSig = [zh, state.filter, rowsSig(data.rows)].join('|')
+  syncSection('stream', streamSig, () => renderStream(data))
+
+  syncSection('foot', [zh, data.version || ''].join('|'), () => renderFoot(data))
 }
 
 function renderSkeleton() {
   const app = document.getElementById('app')
-  app.replaceChildren(
-    el('header', { class: 'lu-head' },
-      el('span', { class: 'lu-mark', 'aria-hidden': 'true' }, whaleEl()),
-      el('div', { class: 'lu-titles' }, el('h1', { class: 'lu-title', text: t('title') }), el('div', { class: 'lu-headline' }, el('span', { class: 'lu-led', 'aria-hidden': 'true' }), el('span', { text: t('headlineConnecting') }))),
-    ),
-    el('div', { class: 'lu-skeleton' }, el('span', { class: 'lu-skel-bar' }), el('span', { class: 'lu-skel-bar short' })),
-  )
-}
-
-function render() {
-  const app = document.getElementById('app')
   if (!app) return
-  const data = state.data
-  const kids = [renderHeader(data)]
-  const banner = renderBanner()
-  if (banner) kids.push(banner)
-  if (!data) {
-    kids.push(el('div', { class: 'lu-empty' }, el('strong', { text: t('headlineConnecting') })))
-    app.replaceChildren.apply(app, kids)
-    return
-  }
-  kids.push(renderHero(data))
-  kids.push(renderCells(data))
-  kids.push(renderUsage(data))
-  kids.push(renderStream(data))
-  const updated = state.now ? clockOf(state.now) : t('footNever')
-  kids.push(el('footer', { class: 'lu-foot' },
-    el('span', { class: 'lu-foot-updated', text: t('footUpdated', { time: updated }) }),
-    el('span', { class: 'lu-foot-version', text: data.version ? t('footVersion', { version: data.version }) : t('footVersionUnknown') }),
-  ))
-  app.replaceChildren.apply(app, kids)
+  view.app = app
+  view.mounts = {}
+  view.skeleton = true
+  const head = el('header', { class: 'lu-head' },
+    el('span', { class: 'lu-mark', 'aria-hidden': 'true' }, whaleEl()),
+    el('div', { class: 'lu-titles' }, el('h1', { class: 'lu-title', text: t('title') }), el('div', { class: 'lu-headline' }, el('span', { class: 'lu-dot', 'aria-hidden': 'true' }), el('span', { class: 'lu-headline-text', text: t('headlineConnecting') }))),
+  )
+  const skel = el('div', { class: 'lu-skeleton' },
+    el('div', { class: 'lu-card lu-skel-card' },
+      el('span', { class: 'lu-skel-bar short' }),
+      el('span', { class: 'lu-skel-bar value' }),
+      el('span', { class: 'lu-skel-bar' }),
+    ),
+    el('div', { class: 'lu-skel-row' },
+      el('div', { class: 'lu-card lu-skel-card' }, el('span', { class: 'lu-skel-bar short' }), el('span', { class: 'lu-skel-bar value' })),
+      el('div', { class: 'lu-card lu-skel-card' }, el('span', { class: 'lu-skel-bar short' }), el('span', { class: 'lu-skel-bar value' })),
+    ),
+  )
+  app.replaceChildren(head, skel)
 }
 
 // ---- lifecycle --------------------------------------------------------------
@@ -631,14 +999,21 @@ kettu.onMessage((msg) => {
   if (msg.type === 'error') {
     state.pollInFlight = false
     state.loading = false
+    setSpinning(false)
     state.error = String(msg.message || 'error')
     render()
   }
 })
 
-kettu.onLocale(() => render())
-if (typeof kettu.onTheme === 'function') kettu.onTheme(() => render())
+kettu.onLocale(() => {
+  // Language changes every label: drop cached signatures so every part rebuilds.
+  view.mounts = {}
+  if (state.data) render()
+  else renderSkeleton()
+})
+if (typeof kettu.onTheme === 'function') kettu.onTheme(() => applyTheme())
 
+applyTheme()
 renderSkeleton()
 // The script does not know that a page opened, so the page speaks first.
 poll()

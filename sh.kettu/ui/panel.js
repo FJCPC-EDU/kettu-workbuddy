@@ -12,6 +12,7 @@ const STR = {
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
     liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}',
     liveKpiTotal: '请求数', liveKpiSuccess: '成功', liveKpiFailed: '失败', liveKpiRunning: '进行中', liveKpiRate: '成功率', liveKpiAvg: '平均耗时', liveKpiCredits: '累计积分',
+    liveHourTitle: '最近 24 小时请求', liveHourTip: '{h}:00 · 成功 {ok} · 失败 {fail}', liveModelMix: '模型分布', liveModelCalls: '{n} 次', liveModelOther: '其他 {n} 个', liveModelEmpty: '暂无可统计的模型请求', liveChartRows: '最近 {n} 条记录', statSparkTip: '{h}:00 · {n} 次请求',
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     tabTasks: '任务',
@@ -203,6 +204,7 @@ const STR = {
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
     liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}',
     liveKpiTotal: 'Requests', liveKpiSuccess: 'Succeeded', liveKpiFailed: 'Failed', liveKpiRunning: 'Running', liveKpiRate: 'Success rate', liveKpiAvg: 'Avg duration', liveKpiCredits: 'Total credits',
+    liveHourTitle: 'Requests in the last 24 h', liveHourTip: '{h}:00 · {ok} ok · {fail} failed', liveModelMix: 'Model mix', liveModelCalls: '{n} calls', liveModelOther: '{n} more', liveModelEmpty: 'No model requests to chart yet', liveChartRows: 'last {n} rows', statSparkTip: '{h}:00 · {n} calls',
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     tabTasks: 'Tasks',
@@ -443,6 +445,38 @@ const state = {
 }
 
 const lang = () => ((kettu.locale || 'zh-CN').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
+
+// ---- theme mode --------------------------------------------------------------
+// panel.css ships its own light / dark layer palette keyed on data-wb-theme. Kettu
+// exposes the active mode on kettu.theme; data-theme and the host --bg-app token are
+// fallbacks so the panel still picks the right layers in a plain preview.
+
+function applyPanelTheme() {
+  let mode = ''
+  const theme = typeof kettu !== 'undefined' && kettu ? kettu.theme : null
+  if (theme && (theme.mode === 'dark' || theme.mode === 'light')) mode = theme.mode
+  if (!mode) {
+    const attr = document.documentElement.getAttribute('data-theme')
+    if (attr === 'dark' || attr === 'light') mode = attr
+  }
+  if (!mode) {
+    try {
+      const raw = String(getComputedStyle(document.documentElement).getPropertyValue('--bg-app') || '').trim().toLowerCase()
+      const m = /^#([0-9a-f]{6})$/.exec(raw)
+      if (m) {
+        const n = parseInt(m[1], 16)
+        const luma = (((n >> 16) & 255) * 0.2126 + ((n >> 8) & 255) * 0.7152 + (n & 255) * 0.0722) / 255
+        mode = luma < 0.45 ? 'dark' : 'light'
+      } else if (/^rgb\(/.test(raw)) {
+        const parts = raw.replace(/[^0-9.,]/g, '').split(',')
+        const luma = (Number(parts[0]) * 0.2126 + Number(parts[1]) * 0.7152 + Number(parts[2]) * 0.0722) / 255
+        if (Number.isFinite(luma)) mode = luma < 0.45 ? 'dark' : 'light'
+      }
+    } catch (e) {}
+  }
+  if (!mode) mode = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  if (document.documentElement.getAttribute('data-wb-theme') !== mode) document.documentElement.setAttribute('data-wb-theme', mode)
+}
 
 function t(key, vars) {
   let text = (STR[lang()][key] !== undefined ? STR[lang()][key] : STR.zh[key] !== undefined ? STR.zh[key] : key)
@@ -831,6 +865,70 @@ function renderAccountCard(a) {
   )
 }
 
+// Today's live rows in Beijing hours, used by the "credits used today" KPI sparkline.
+function panelHourly(rows, now) {
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const nowMs = num(now) === null ? Date.now() : now
+  const day = new Date(nowMs + 8 * 3600000).toISOString().slice(0, 10)
+  const list = []
+  for (let hour = 0; hour < 24; hour++) list.push({ hour: hour, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 })
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const at = r && num(r.startedAt)
+    if (at === null || at <= 0) continue
+    const d = new Date(at + 8 * 3600000)
+    if (d.toISOString().slice(0, 10) !== day) continue
+    const b = list[d.getUTCHours()]
+    b.calls++
+    if (r.state === 'done') {
+      b.ok++
+      b.credits += num(r.credits) || 0
+      const usage = r.usage || {}
+      b.tokens += num(usage.total_tokens) || 0
+    } else if (r.state === 'failed') b.failed++
+  }
+  let credits = 0, calls = 0, tokens = 0
+  for (const b of list) { credits += b.credits; calls += b.calls; tokens += b.tokens }
+  const kind = credits > 0 ? 'credits' : tokens > 0 ? 'tokens' : 'calls'
+  return {
+    list: list,
+    kind: kind,
+    total: kind === 'credits' ? credits : kind === 'tokens' ? tokens : calls,
+    nowHour: new Date(nowMs + 8 * 3600000).getUTCHours(),
+  }
+}
+
+function statCard(label, value, extras) {
+  return el('div', { class: 'stat' },
+    el('div', { class: 'stat-label', text: label }),
+    el('div', { class: 'stat-value', text: value }),
+    ...(extras || []),
+  )
+}
+
+function statBar(parts) {
+  const bar = el('span', { class: 'stat-bar', 'aria-hidden': 'true' })
+  for (const [cls, part] of parts) {
+    if (!(part > 0)) continue
+    const seg = el('span', { class: 'stat-bar-seg ' + cls })
+    seg.style.width = Math.min(100, Math.round(part * 1000) / 10) + '%'
+    bar.append(seg)
+  }
+  return bar
+}
+
+function statSpark(hourly) {
+  const values = hourly.list.map((b) => (hourly.kind === 'credits' ? b.credits : hourly.kind === 'tokens' ? b.tokens : b.calls))
+  const max = values.reduce((m, v) => Math.max(m, v), 0)
+  const wrap = el('div', { class: 'stat-spark', role: 'img', 'aria-label': t('statSparkTip', { h: '', n: hourly.total }) })
+  hourly.list.forEach((b, i) => {
+    const value = values[i]
+    const bar = el('span', { class: 'stat-spark-bar' + (value > 0 ? '' : ' zero') + (b.hour === hourly.nowHour ? ' now' : '') })
+    bar.style.height = value > 0 && max > 0 ? Math.max(10, Math.round((value / max) * 100)) + '%' : '2px'
+    wrap.append(el('span', { class: 'stat-spark-col', title: t('statSparkTip', { h: pad2(b.hour), n: b.calls }) }, bar))
+  })
+  return wrap
+}
+
 function renderAccounts(panel) {
   const snap = state.snap
   const kids = []
@@ -848,22 +946,27 @@ function renderAccounts(panel) {
   const usedSub = []
   if (usedCount > 0) usedSub.push(t('statUsedTodayCount', { n: usedCount }))
   if (usedEst > 0) usedSub.push(t('statUsedTodayEst', { n: round2(usedEst) }))
+  const n = accounts.length
+  const aliveShare = n > 0 ? alive / n : 0
+  const checkedShare = n > 0 ? checked / n : 0
+  const routeShare = alive > 0 ? routingActive / alive : 0
+  const hourly = panelHourly(snap.live || [], snap.now || Date.now())
 
   kids.push(
     el(
       'div',
       { class: 'stats stats-5' },
-      el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: String(accounts.length) }), el('div', { class: 'stat-label', text: t('statAccounts') })),
-      el('div', { class: 'stat' },
-        el('div', { class: 'stat-value', text: String(alive) }),
-        el('div', { class: 'stat-label', text: t('statAlive') }),
+      statCard(t('statAccounts'), String(n), [statBar([['accent', aliveShare], ['bad', 1 - aliveShare]])]),
+      statCard(t('statAlive'), String(alive), [
+        statBar([['ok', routeShare], ['idle', 1 - routeShare]]),
         alive > 0 ? el('div', { class: 'stat-sub', text: t('statRoutingSub', { n: routingActive }) }) : null,
-      ),
-      el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: checked + '/' + accounts.length }), el('div', { class: 'stat-label', text: t('statChecked') })),
-      el('div', { class: 'stat' }, el('div', { class: 'stat-value', text: credited.length ? String(Math.round(total * 100) / 100) : '—' }), el('div', { class: 'stat-label', text: t('statCredits') })),
+      ]),
+      statCard(t('statChecked'), checked + '/' + n, [statBar([['accent', checkedShare]])]),
+      statCard(t('statCredits'), credited.length ? String(Math.round(total * 100) / 100) : '—', []),
       el('div', { class: 'stat stat-used', title: t('statUsedToday') },
-        el('div', { class: 'stat-value', text: usedTotal === null ? '—' : round2(usedTotal) }),
         el('div', { class: 'stat-label', text: t('statUsedToday') }),
+        el('div', { class: 'stat-value', text: usedTotal === null ? '—' : round2(usedTotal) }),
+        statSpark(hourly),
         usedSub.length ? el('div', { class: 'stat-sub', text: usedSub.join(' · ') }) : null,
       ),
     ),
@@ -1977,18 +2080,167 @@ function liveKpiSection(rows) {
   const timed = rows.filter((r) => r.state !== 'running' && liveNum(r.durationMs) !== null)
   const avg = timed.length ? liveMs(timed.reduce((sum, r) => sum + liveNum(r.durationMs), 0) / timed.length) : '—'
   const credits = rows.reduce((sum, r) => sum + (liveNum(r.credits) || 0), 0)
+  const share = (part) => (rows.length ? part / rows.length : 0)
   const kpis = [
-    ['liveKpiTotal', String(rows.length)],
-    ['liveKpiSuccess', String(done)],
-    ['liveKpiFailed', String(failed)],
-    ['liveKpiRunning', String(running)],
-    ['liveKpiRate', rate],
-    ['liveKpiAvg', avg],
-    ['liveKpiCredits', String(Math.round(credits * 100) / 100)],
+    { key: 'liveKpiTotal', value: String(rows.length) },
+    { key: 'liveKpiSuccess', value: String(done), tone: 'ok', fill: share(done) },
+    { key: 'liveKpiFailed', value: String(failed), tone: 'bad', fill: share(failed) },
+    { key: 'liveKpiRunning', value: String(running), tone: 'accent', fill: share(running) },
+    { key: 'liveKpiRate', value: rate, tone: 'accent', fill: settled ? done / settled : 0 },
+    { key: 'liveKpiAvg', value: avg },
+    { key: 'liveKpiCredits', value: String(Math.round(credits * 100) / 100) },
   ]
   const grid = el('div', { class: 'live-kpi' })
-  for (const [key, value] of kpis) grid.append(el('div', { class: 'live-kpi-item' }, el('strong', { class: 'live-kpi-value', text: value }), el('span', { class: 'live-kpi-label', text: t(key) })))
+  for (const kpi of kpis) {
+    const kids = [el('span', { class: 'live-kpi-label', text: t(kpi.key) }), el('strong', { class: 'live-kpi-value', text: kpi.value })]
+    if (kpi.fill !== undefined) {
+      const bar = el('span', { class: 'live-kpi-bar', 'aria-hidden': 'true' })
+      if (kpi.fill > 0) {
+        const fill = el('span', { class: 'live-kpi-fill ' + (kpi.tone || 'accent') })
+        fill.style.width = Math.max(2, Math.round(kpi.fill * 100)) + '%'
+        bar.append(fill)
+      }
+      kids.push(bar)
+    }
+    grid.append(el('div', { class: 'live-kpi-item' }, kids))
+  }
   return grid
+}
+
+// Rolling 24-hour request buckets for the live overview chart (index 23 is the current hour).
+function liveHourly24(rows, now) {
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const nowMs = num(now) === null ? Date.now() : now
+  const nowHour = new Date(nowMs + 8 * 3600000).getUTCHours()
+  const list = []
+  for (let i = 0; i < 24; i++) list.push({ hour: (nowHour - 23 + i + 24) % 24, calls: 0, ok: 0, failed: 0, running: 0, credits: 0 })
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const at = r && num(r.startedAt)
+    if (at === null) continue
+    const diff = nowMs - at
+    if (diff < 0 || diff >= 24 * 3600000) continue
+    const idx = 23 - Math.floor(diff / 3600000)
+    if (idx < 0 || idx > 23) continue
+    const b = list[idx]
+    b.calls++
+    if (r.state === 'done') { b.ok++; b.credits += num(r.credits) || 0 }
+    else if (r.state === 'failed') b.failed++
+    else if (r.state === 'running') b.running++
+  }
+  return list
+}
+
+// Calls per model across the live window, sorted by calls.
+function liveModelMix(rows) {
+  const map = {}
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const model = String((r && (r.model || r.requestedModel)) || '').trim() || '—'
+    const m = map[model] || (map[model] = { model: model, calls: 0, ok: 0, failed: 0 })
+    m.calls++
+    if (r.state === 'done') m.ok++
+    else if (r.state === 'failed') m.failed++
+  }
+  return Object.keys(map).map((k) => map[k]).sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model))
+}
+
+const LIVE_PALETTE = ['var(--wb-c-blue)', 'var(--wb-c-purple)', 'var(--wb-c-teal)', 'var(--wb-c-orange)', 'var(--wb-c-pink)', 'var(--wb-c-yellow)']
+
+// 2b. Overview charts: 24-hour activity bars and a model-mix donut (both from live rows).
+function liveOverviewSection(rows) {
+  const now = Date.now()
+  const hours = liveHourly24(rows, now)
+  const max = hours.reduce((m, b) => Math.max(m, b.calls), 0)
+  const nowHour = new Date(now + 8 * 3600000).getUTCHours()
+  const plot = el('div', { class: 'live-hour-plot', role: 'img', 'aria-label': t('liveHourTitle') })
+  for (const b of hours) {
+    let stack
+    if (b.calls <= 0 || max <= 0) {
+      stack = el('span', { class: 'live-hour-stack zero' })
+      stack.style.height = '2px'
+    } else {
+      stack = el('span', { class: 'live-hour-stack' })
+      stack.style.height = Math.max(6, Math.round((b.calls / max) * 100)) + '%'
+      if (b.running > 0) { const seg = el('span', { class: 'live-hour-seg running' }); seg.style.flex = String(b.running); stack.append(seg) }
+      if (b.failed > 0) { const seg = el('span', { class: 'live-hour-seg failed' }); seg.style.flex = String(b.failed); stack.append(seg) }
+      if (b.ok > 0) { const seg = el('span', { class: 'live-hour-seg ok' }); seg.style.flex = String(b.ok); stack.append(seg) }
+    }
+    plot.append(el('span', {
+      class: 'live-hour-col' + (b.hour === nowHour ? ' now' : ''),
+      title: t('liveHourTip', { h: pad2(b.hour), ok: b.ok, fail: b.failed }),
+    }, stack))
+  }
+  const axis = el('div', { class: 'live-hour-axis', 'aria-hidden': 'true' })
+  for (const i of [0, 6, 12, 18, 23]) axis.append(el('span', { text: pad2(hours[i].hour) }))
+  const legend = el('div', { class: 'live-chart-legend' },
+    el('span', { class: 'live-chart-key' }, el('i', { class: 'live-swatch seg-ok', 'aria-hidden': 'true' }), el('span', { text: t('liveDone') })),
+    el('span', { class: 'live-chart-key' }, el('i', { class: 'live-swatch seg-failed', 'aria-hidden': 'true' }), el('span', { text: t('liveFailed') })),
+    el('span', { class: 'live-chart-key' }, el('i', { class: 'live-swatch seg-running', 'aria-hidden': 'true' }), el('span', { text: t('liveRunning') })),
+  )
+  const hourCard = el('section', { class: 'live-card live-chart-card live-hour-card' },
+    el('div', { class: 'live-card-head' },
+      el('div', { class: 'live-card-title-wrap' }, el('h3', { class: 'live-card-title', text: t('liveHourTitle') }), el('span', { class: 'live-card-sub', text: t('liveChartRows', { n: rows.length }) })),
+      legend,
+    ),
+    plot,
+    axis,
+  )
+
+  const mix = liveModelMix(rows)
+  const mixCard = el('section', { class: 'live-card live-chart-card live-mix-card' },
+    el('div', { class: 'live-card-head' },
+      el('div', { class: 'live-card-title-wrap' }, el('h3', { class: 'live-card-title', text: t('liveModelMix') }), el('span', { class: 'live-card-sub', text: t('liveChartRows', { n: rows.length }) })),
+    ),
+  )
+  if (!mix.length) {
+    mixCard.append(el('p', { class: 'live-empty', text: t('liveModelEmpty') }))
+  } else {
+    const total = mix.reduce((s, m) => s + m.calls, 0)
+    const top = mix.slice(0, 5)
+    const restCalls = mix.slice(5).reduce((s, m) => s + m.calls, 0)
+    const segments = top.map((m, i) => ({ value: m.calls, color: LIVE_PALETTE[i % LIVE_PALETTE.length] }))
+    if (restCalls > 0) segments.push({ value: restCalls, color: 'var(--wb-fg-3)' })
+    const r = 44
+    const donut = liveSvg('svg', { viewBox: '0 0 120 120', class: 'live-mix-svg', 'aria-hidden': 'true' })
+    donut.append(liveSvg('circle', { cx: 60, cy: 60, r: r, fill: 'none', class: 'live-mix-track', 'stroke-width': 13 }))
+    let offset = 0
+    for (const seg of segments) {
+      if (seg.value <= 0 || total <= 0) continue
+      const span = (seg.value / total) * 100
+      const gap = segments.length > 1 ? Math.min(1.2, span / 3) : 0
+      const len = Math.max(0.5, span - gap)
+      donut.append(liveSvg('circle', {
+        cx: 60, cy: 60, r: r, fill: 'none', stroke: seg.color, 'stroke-width': 13,
+        'stroke-dasharray': len + ' ' + (100 - len), 'stroke-dashoffset': -offset, pathLength: 100,
+        transform: 'rotate(-90 60 60)',
+      }))
+      offset += span
+    }
+    const legendList = el('div', { class: 'live-mix-legend' })
+    top.forEach((m, i) => {
+      legendList.append(el('div', { class: 'live-mix-row', title: m.model },
+        el('span', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:' + LIVE_PALETTE[i % LIVE_PALETTE.length] }),
+        el('span', { class: 'live-mix-name', text: m.model }),
+        el('span', { class: 'live-mix-count', text: t('liveModelCalls', { n: m.calls }) }),
+        el('b', { class: 'live-mix-pct', text: livePct(m.calls, total) + '%' }),
+      ))
+    })
+    if (restCalls > 0) {
+      legendList.append(el('div', { class: 'live-mix-row muted' },
+        el('span', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:var(--wb-fg-3)' }),
+        el('span', { class: 'live-mix-name', text: t('liveModelOther', { n: mix.length - top.length }) }),
+        el('span', { class: 'live-mix-count', text: t('liveModelCalls', { n: restCalls }) }),
+        el('b', { class: 'live-mix-pct', text: livePct(restCalls, total) + '%' }),
+      ))
+    }
+    mixCard.append(el('div', { class: 'live-mix' },
+      el('div', { class: 'live-mix-donut', role: 'img', 'aria-label': t('liveModelMix') },
+        donut,
+        el('div', { class: 'live-mix-center' }, el('strong', { text: String(total) }), el('span', { text: t('liveKpiTotal') })),
+      ),
+      legendList,
+    ))
+  }
+  return el('div', { class: 'live-overview' }, hourCard, mixCard)
 }
 
 // 3. Stacked timing bar: where the selected request's milliseconds went.
@@ -2099,9 +2351,10 @@ function renderLive(panel) {
   const elapsed = (r) => el('span', { class: 'live-duration', 'data-live-id': r.id, text: liveDuration(r) })
   const route = (r) => [r.model || r.requestedModel || '—', r.site ? t(r.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') : t('livePending'), r.accountName || '—'].join(' → ')
   const kids = []
-  // Overview blocks follow the selected request; the compact list below selects it.
-  kids.push(liveRouteSection(selected))
+  // Dashboard KPIs and charts first; the selected request's route / timing / context follow.
   kids.push(liveKpiSection(rows))
+  kids.push(liveOverviewSection(rows))
+  kids.push(liveRouteSection(selected))
   kids.push(liveTimingSection(selected))
   kids.push(liveContextSection(selected))
   const controls = el('div', { class: 'btn-row live-controls' })
@@ -2320,6 +2573,7 @@ kettu.onMessage((msg) => {
 kettu.onLocale(() => {
   render()
 })
+if (typeof kettu.onTheme === 'function') kettu.onTheme(() => applyPanelTheme())
 
 // ---- wiring ----------------------------------------------------------------
 
@@ -2345,6 +2599,7 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
 
 // The script does not know that a page opened, so the page speaks first.
 // Paint the chrome and a loading placeholder immediately, before the snapshot arrives.
+applyPanelTheme()
 renderBoot()
 post({ type: 'hello' })
 // A page may miss broadcasts while closed; polling only runs in an open page.

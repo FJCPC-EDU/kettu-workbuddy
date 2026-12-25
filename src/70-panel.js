@@ -75,6 +75,10 @@ async function wbSidebarUsage() {
   }
   const byModel = {}
   const byAccount = {}
+  // Today's requests bucketed by Beijing hour (0-23), derived from the live rows in the window.
+  const hourly = []
+  for (let hour = 0; hour < 24; hour++) hourly.push({ hour: hour, calls: 0, ok: 0, credits: 0, tokens: 0 })
+  let hourlyRows = 0
   let finished = 0
   let timed = 0
   let durationSum = 0
@@ -91,6 +95,17 @@ async function wbSidebarUsage() {
     const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0
     const cached = typeof usage.cached_tokens === 'number' ? usage.cached_tokens : 0
     const total = typeof usage.total_tokens === 'number' ? usage.total_tokens : prompt + completion
+    const startedAt = typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : 0
+    const bucket = startedAt && wbDay(startedAt) === day ? hourly[wbHour(startedAt)] : null
+    if (bucket) {
+      hourlyRows++
+      bucket.calls++
+      if (r.state === 'done') {
+        bucket.ok++
+        bucket.credits = wbCreditRound(bucket.credits + (typeof r.credits === 'number' && Number.isFinite(r.credits) && r.credits > 0 ? r.credits : 0))
+        bucket.tokens += total
+      }
+    }
     if (r.state === 'done') {
       live.tokens.prompt += prompt
       live.tokens.completion += completion
@@ -136,6 +151,8 @@ async function wbSidebarUsage() {
     live: live,
     byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])),
     byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])),
+    hourly: hourly,
+    hourlyRows: hourlyRows,
     rows: rows.slice(0, 60),
   }
 }
