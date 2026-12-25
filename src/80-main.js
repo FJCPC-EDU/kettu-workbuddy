@@ -137,7 +137,7 @@ exports.accounts = async () => {
 exports.checkin = async (args) => {
   const accounts = await wbResolveAccounts({ account: args && args.account })
   const usable = accounts.filter((a) => !a.expired)
-  if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在筛选条件下不存在）。'
+  if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在查找条件下不存在）。'
   const lines = []
   for (const account of usable) {
     try {

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const pathOf = (url) => new URL(url).pathname
@@ -171,4 +172,18 @@ test('account.toggle persists routingEnabled while preserving order, weight and 
   const onSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: true }, (m) => m.type === 'snapshot')
   assert.equal(onSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, true)
   assert.equal(plugin.store.get('prefs').routing.accounts.wb_cn.weight, 7)
+})
+
+test('user-facing find entries say 查找 instead of 筛选', () => {
+  const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
+  const panel = read('sh.kettu/ui/panel.js')
+  assert.ok(!panel.includes('筛选'), 'panel.js has no 筛选 copy')
+  assert.ok(panel.includes("modelClearFilters: '清除查找'"), 'clear-find button uses 清除查找')
+  assert.ok(panel.includes('可搜索和查找'), 'model pick hint uses 查找')
+  const main = read('src/80-main.js')
+  assert.ok(!main.includes('筛选'), 'checkin empty message has no 筛选')
+  assert.ok(main.includes('或在查找条件下不存在'), 'checkin empty message uses 查找')
+  const manifest = JSON.parse(read('plugin.json'))
+  assert.ok(!manifest.locales['zh-CN'].about.includes('筛选'), 'about has no 筛选')
+  assert.ok(manifest.locales['zh-CN'].about.includes('搜索、查找'), 'about uses 查找')
 })

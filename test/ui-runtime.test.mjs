@@ -37,7 +37,7 @@ function usageMessage() {
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, calls: hour === 9 ? 2 : 0, ok: hour === 9 ? 2 : 0, credits: hour === 9 ? 1.25 : 0, tokens: hour === 9 ? 3400 : 0 }))
   return {
     type: 'usage',
-    version: '0.4.12',
+    version: '0.4.13',
     now: now,
     day: day,
     forward: { running: true, port: 57675, defaultOrigin: 'http://127.0.0.1:57675' },
@@ -224,7 +224,7 @@ function panelSnapshot() {
   return {
     type: 'snapshot',
     data: {
-      version: '0.4.12', now: now, busy: false,
+      version: '0.4.13', now: now, busy: false,
       forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 1, finished: 1, failed: 0, reports: 1, lastAt: now, lastAccount: '主号', lastModel: 'glm-5.3', lastError: '' } },
       live: live,
       creditUsage: { day: day, total: 0.5, estimated: 0, count: 1, byAccount: { '主号': 0.5 } },
