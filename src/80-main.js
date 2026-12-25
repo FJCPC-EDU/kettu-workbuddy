@@ -35,13 +35,39 @@ function wbOverviewData(snap) {
 }
 
 kettu.on('view.data', async ({ view }) => {
-  if (view !== 'overview') return
-  return wbOverviewData(await wbBuildSnapshot())
+  if (view === 'overview') return wbOverviewData(await wbBuildSnapshot())
+  if (view === 'live-usage-overview') return wbSidebarUsageFallback()
 })
 
 kettu.on('action.run', ({ action }) => {
   if (action === 'open') return { open: { view: 'panel' } }
 })
+
+// Clients that do not draw the live usage page (phones, older builds) get this native list,
+// read from the same wbSidebarUsage() summary as the page's usage.poll.
+async function wbSidebarUsageFallback() {
+  const data = await wbSidebarUsage()
+  const rows = []
+  rows.push({ id: 'credits', title: data.creditUsage.count + ' · ' + data.creditUsage.total + ' 积分', subtitle: data.day })
+  rows.push({ id: 'requests', title: data.live.running + ' 进行中 · ' + data.live.done + ' 成功 · ' + data.live.failed + ' 失败', subtitle: data.live.tokens.total + ' tokens' })
+  for (const a of data.accounts) {
+    rows.push({
+      id: 'acc:' + a.id,
+      title: a.name,
+      subtitle: a.siteShort + (a.routingEnabled ? '' : ' · 未启用路由'),
+      badges: [{ text: a.expired ? '已过期' : '可用', tone: a.expired ? 'danger' : 'success' }],
+    })
+  }
+  for (const r of data.rows.slice(0, 20)) {
+    rows.push({
+      id: r.id || 'live',
+      title: (r.model || r.requestedModel || '—') + ' · ' + (r.status ? 'HTTP ' + r.status : r.state),
+      subtitle: (r.accountName || '') + ' · ' + (typeof r.durationMs === 'number' ? r.durationMs + 'ms' : r.state),
+      badges: [{ text: r.state, tone: r.state === 'done' ? 'success' : r.state === 'failed' ? 'danger' : 'info' }],
+    })
+  }
+  return { rows: rows, empty: { title: '暂无实时用量', description: '在桌面端打开 WorkBuddy 实时用量面板查看' }, refreshSeconds: 15 }
+}
 
 kettu.on('ui.message', async ({ view, message, frame }) => {
   try {

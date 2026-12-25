@@ -47,6 +47,99 @@ function wbMaskRelaySecrets(value) {
   return value
 }
 
+/** Credit totals a row set contributes: credit-daily is authoritative, rows fill a rolled-over day. */
+function wbUsageCreditToday(rows, day, credit) {
+  const out = { total: credit.total, estimated: credit.estimated, count: credit.count }
+  if (credit.day === day && (out.count > 0 || out.total > 0)) return out
+  const seeded = wbCreditSeed(rows, day)
+  return { total: seeded.total, estimated: seeded.estimated, count: seeded.count }
+}
+
+/** Read-only summary for the session side panel's live usage view (sh.kettu/ui/live-usage.html). */
+async function wbSidebarUsage() {
+  const day = wbDay()
+  // Read the account list once and share it with the live rows' token redaction and the counts.
+  const accountPromise = wbListAccounts()
+  const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
+  const prefs = wbNormalizePrefs(storedPrefs)
+  const accounts = rawAccounts.map((a) => ({ id: a.id, name: a.name || a.uid || 'WorkBuddy', site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !!a.expired, routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const version = WB_VERSION
+  const credit = wbUsageCreditToday(rows, day, wbCreditPublic())
+  const live = {
+    running: 0,
+    done: 0,
+    failed: 0,
+    successRate: null,
+    avgDurationMs: null,
+    tokens: { prompt: 0, completion: 0, cached: 0, total: 0 },
+  }
+  const byModel = {}
+  const byAccount = {}
+  let finished = 0
+  let timed = 0
+  let durationSum = 0
+  for (const r of rows) {
+    if (r.state === 'running') live.running++
+    else if (r.state === 'done') live.done++
+    else if (r.state === 'failed') live.failed++
+    if (r.state !== 'running' && typeof r.durationMs === 'number' && Number.isFinite(r.durationMs)) {
+      timed++
+      durationSum += r.durationMs
+    }
+    const usage = r.usage || {}
+    const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0
+    const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0
+    const cached = typeof usage.cached_tokens === 'number' ? usage.cached_tokens : 0
+    const total = typeof usage.total_tokens === 'number' ? usage.total_tokens : prompt + completion
+    if (r.state === 'done') {
+      live.tokens.prompt += prompt
+      live.tokens.completion += completion
+      live.tokens.cached += cached
+      live.tokens.total += total
+      finished++
+      const model = String(r.model || r.requestedModel || '').trim()
+      if (model) {
+        const m = byModel[model] || (byModel[model] = { model: model, calls: 0, credits: 0, tokens: 0 })
+        m.calls++
+        m.credits = wbCreditRound(m.credits + (typeof r.credits === 'number' ? r.credits : 0))
+        m.tokens += total
+      }
+    }
+    const accountName = String(r.accountName || '').trim()
+    if (accountName) {
+      const a = byAccount[accountName] || (byAccount[accountName] = { account: accountName, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 })
+      a.calls++
+      if (r.state === 'done') {
+        a.ok++
+        a.credits = wbCreditRound(a.credits + (typeof r.credits === 'number' ? r.credits : 0))
+        a.tokens += total
+      } else if (r.state === 'failed') a.failed++
+    }
+  }
+  for (const key of Object.keys(credit.byAccount || {})) {
+    const name = String(key).trim()
+    if (!name) continue
+    const a = byAccount[name] || (byAccount[name] = { account: name, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 })
+    if (!a.credits) a.credits = wbCreditRound(credit.byAccount[key])
+  }
+  live.successRate = finished + live.failed ? Math.round((finished / (finished + live.failed)) * 1000) / 10 : null
+  live.avgDurationMs = timed ? Math.round(durationSum / timed) : null
+  const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8)
+  return {
+    type: 'usage',
+    version: version,
+    now: Date.now(),
+    day: day,
+    forward: wbForwardPublic(),
+    accounts: accounts,
+    creditUsage: credit,
+    live: live,
+    byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])),
+    byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])),
+    rows: rows.slice(0, 60),
+  }
+}
+
 async function wbBuildSnapshot() {
   const now = Date.now()
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
@@ -133,6 +226,9 @@ async function wbHandleUiMessage(message, frame) {
 
   if (type === 'hello' || type === 'snapshot') return await snapReply()
   if (type === 'live.poll') return await reply({ type: 'live', rows: await wbLivePublic(undefined, wbListAccounts()), creditUsage: wbCreditPublic() })
+  // The session side panel's own view: one read-only summary assembled from the same
+  // live rows, daily credit totals and account list, so it never opens the full panel.
+  if (type === 'usage.poll') return await reply(await wbSidebarUsage())
   if (type === 'live.clear') {
     await wbLiveClear()
     return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic() })

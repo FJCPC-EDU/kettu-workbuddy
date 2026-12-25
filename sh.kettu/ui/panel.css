@@ -3,7 +3,9 @@
  * Rules the whole panel follows:
  *   - every control is one of three heights: 24 (compact) / 28 (standard) / 32 (tiles, header);
  *   - every corner is 4px (controls, badges, chips) or 6px (cards, panels) — no pills;
- *   - spacing follows a 2 / 4 / 6 / 8 / 12 / 16 / 24 scale, separated by 1px hairlines;
+ *   - spacing follows a 2 / 4 / 6 / 8 / 12 / 16 / 24 rhythm plus a roomier vertical
+ *     scale (--s-v1 10px / --s-v2 14px / --s-v3 20px) for gaps between blocks, rows and
+ *     title-to-content so the page breathes without losing the compact industrial feel;
  *   - numbers are tabular, ids / times / endpoints are monospace;
  *   - the only accent is the WorkBuddy orange (Kettu's attention dot). It is used as a fill with
  *     dark ink on top, as a border, as an indicator bar or as an LED — never as small text on an
@@ -24,8 +26,8 @@
   --h-1: calc(24px * var(--ui-scale, 1));
   --h-2: calc(28px * var(--ui-scale, 1));
   --h-3: calc(32px * var(--ui-scale, 1));
-  --head-h: calc(52px * var(--ui-scale, 1));
-  --tabs-h: calc(40px * var(--ui-scale, 1));
+  --head-h: calc(56px * var(--ui-scale, 1));
+  --tabs-h: calc(42px * var(--ui-scale, 1));
 
   /* radius */
   --r-1: 4px;
@@ -39,6 +41,11 @@
   --s-5: 12px;
   --s-6: 16px;
   --s-8: 24px;
+
+  /* vertical spacing additions: breathing room between blocks and inside rows */
+  --s-v1: 10px;
+  --s-v2: 14px;
+  --s-v3: 20px;
 
   /* type scale */
   --fs-micro: calc(11px * var(--ui-scale, 1));
@@ -355,13 +362,13 @@ select {
 
 main {
   flex: 1;
-  padding: var(--s-6) var(--s-6) var(--s-8);
+  padding: var(--s-v3) var(--s-6) var(--s-8);
 }
 
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--s-5);
+  gap: var(--s-v3);
   min-width: 0;
 }
 
@@ -416,9 +423,9 @@ main {
 .stat {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  padding: var(--s-4) var(--s-5);
+  padding: var(--s-v2) var(--s-5);
   background: var(--bg-raised);
 }
 
@@ -602,7 +609,7 @@ main {
 /* ---- cards ---- */
 
 .card {
-  padding: var(--s-5);
+  padding: var(--s-v3) var(--s-5);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-2);
   background: var(--bg-raised);
@@ -611,7 +618,7 @@ main {
 .cards {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--s-v2);
 }
 
 /* ---- badges: square status chips with an LED ---- */
@@ -695,7 +702,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2) var(--s-6);
-  margin-top: var(--s-4);
+  margin-top: var(--s-5);
   color: var(--text-secondary);
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
@@ -721,8 +728,8 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-3) var(--s-4);
-  margin-top: var(--s-5);
-  padding-top: var(--s-4);
+  margin-top: var(--s-v2);
+  padding-top: var(--s-v1);
   border-top: 1px solid var(--border-subtle);
   color: var(--text-tertiary);
   font-size: var(--fs-sm);
@@ -782,7 +789,7 @@ main {
 }
 
 .identity-hint {
-  margin: var(--s-3) 0 0;
+  margin: var(--s-4) 0 0;
   color: var(--text-tertiary);
   font-size: var(--fs-micro);
   overflow-wrap: anywhere;
@@ -791,7 +798,7 @@ main {
 .identity-warning {
   display: flex;
   gap: var(--s-4);
-  margin: var(--s-3) 0 0;
+  margin: var(--s-4) 0 0;
   padding: var(--s-3) var(--s-4);
   border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
   border-left: 2px solid var(--warning);
@@ -828,7 +835,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-3);
-  margin-top: var(--s-5);
+  margin-top: var(--s-v2);
 }
 
 .account-card.routing-disabled {
@@ -1076,7 +1083,7 @@ main {
   display: flex;
   align-items: flex-start;
   gap: var(--s-4);
-  padding: var(--s-3) var(--s-4);
+  padding: var(--s-v1) var(--s-4);
   background: var(--bg-surface);
   font-size: var(--fs-sm);
 }
@@ -1119,8 +1126,8 @@ main {
 }
 
 .sched + .sched {
-  margin-top: var(--s-3);
-  padding-top: var(--s-3);
+  margin-top: var(--s-v1);
+  padding-top: var(--s-v1);
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -1143,7 +1150,7 @@ main {
 .provider-card {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--s-5);
 }
 
 .provider-card .provider-head {
@@ -1191,7 +1198,7 @@ main {
 .kv dt,
 .kv dd {
   margin: 0;
-  padding: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-4);
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -1227,6 +1234,7 @@ main {
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: var(--fs-sm);
+  line-height: 1.55;
 }
 
 .note p {
@@ -1270,7 +1278,7 @@ main {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-6);
-  padding: var(--s-5) 0;
+  padding: var(--s-6) 0;
 }
 
 .pref-row + .pref-row {
@@ -1286,7 +1294,7 @@ main {
 }
 
 .pref-desc {
-  margin-top: 1px;
+  margin-top: var(--s-2);
   color: var(--text-tertiary);
   font-size: var(--fs-sm);
 }
@@ -1345,7 +1353,7 @@ main {
 .routing-card {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--s-5);
 }
 
 .routing-card .hint {
@@ -1404,7 +1412,7 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-3) var(--s-5);
-  padding: var(--s-4);
+  padding: var(--s-v2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-1);
   background: var(--bg-surface);
@@ -1503,8 +1511,8 @@ main {
 .mp {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
-  padding: var(--s-5);
+  gap: var(--s-v1);
+  padding: var(--s-v2) var(--s-5);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-2);
   background: var(--bg-surface);
@@ -1628,13 +1636,13 @@ main {
 .mp-list {
   display: flex;
   flex-direction: column;
-  gap: var(--s-5);
+  gap: var(--s-6);
 }
 
 .mp-group {
   display: flex;
   flex-direction: column;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 
 .mp-dev {
@@ -1659,7 +1667,7 @@ main {
 .mp-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2);
+  gap: var(--s-3);
 }
 
 .mp-pill {
@@ -1818,7 +1826,7 @@ main {
   grid-template-columns: 62px 8px minmax(0, 1fr);
   align-items: baseline;
   gap: var(--s-3);
-  padding: var(--s-3) var(--s-5);
+  padding: var(--s-v1) var(--s-5);
   font-size: var(--fs-sm);
 }
 
@@ -1937,7 +1945,7 @@ main {
 
 .live-card {
   min-width: 0;
-  padding: var(--s-5);
+  padding: var(--s-v3) var(--s-5);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-2);
   background: var(--bg-raised);
@@ -1949,7 +1957,7 @@ main {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--s-2) var(--s-5);
-  margin-bottom: var(--s-4);
+  margin-bottom: var(--s-5);
 }
 
 .live-card-title {
@@ -2029,9 +2037,9 @@ main {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--s-2);
   min-width: 0;
-  padding: var(--s-3) var(--s-4);
+  padding: var(--s-4) var(--s-4);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-1);
   background: var(--bg-surface);
@@ -2137,8 +2145,8 @@ main {
 .live-flow-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  margin-top: var(--s-4);
+  gap: var(--s-3) var(--s-5);
+  margin-top: var(--s-5);
   color: var(--text-secondary);
   font-family: var(--wb-mono);
   font-size: var(--fs-micro);
@@ -2151,11 +2159,11 @@ main {
 }
 
 .live-card .hint {
-  margin-top: var(--s-3);
+  margin-top: var(--s-4);
 }
 
 .live-card .live-ctx-note {
-  margin-top: var(--s-2);
+  margin-top: var(--s-4);
 }
 
 /* routing trace under the flow: attempts and skips */
@@ -2173,7 +2181,7 @@ main {
   grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--s-4);
-  padding: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-4);
   font-size: var(--fs-micro);
   color: var(--text-secondary);
 }
@@ -2222,9 +2230,9 @@ main {
 .live-kpi-item {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--s-2);
   min-width: 0;
-  padding: var(--s-4) var(--s-5);
+  padding: var(--s-v2) var(--s-5);
   background: var(--bg-raised);
 }
 
@@ -2272,8 +2280,8 @@ main {
 .live-timing-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  margin-top: var(--s-4);
+  gap: var(--s-3) var(--s-5);
+  margin-top: var(--s-5);
   color: var(--text-secondary);
   font-size: var(--fs-micro);
 }
@@ -2299,7 +2307,7 @@ main {
 .live-timing-list {
   display: flex;
   flex-direction: column;
-  margin-top: var(--s-4);
+  margin-top: var(--s-5);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-1);
   overflow: hidden;
@@ -2311,7 +2319,7 @@ main {
   align-items: center;
   gap: var(--s-4);
   min-width: 0;
-  padding: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-4);
   font-size: var(--fs-micro);
 }
 
@@ -2370,8 +2378,8 @@ main {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--s-2) var(--s-5);
-  margin-bottom: var(--s-4);
+  gap: var(--s-3) var(--s-5);
+  margin-bottom: var(--s-5);
   color: var(--text-secondary);
   font-size: var(--fs-micro);
 }
@@ -2386,8 +2394,8 @@ main {
 .live-ctx-legend {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-2) var(--s-6);
-  margin-top: var(--s-4);
+  gap: var(--s-3) var(--s-6);
+  margin-top: var(--s-5);
   font-size: var(--fs-micro);
 }
 
@@ -2443,7 +2451,7 @@ main {
   grid-template-columns: 8px minmax(100px, 1.25fr) 62px 58px 46px minmax(95px, 1.2fr) minmax(90px, 1.5fr) 92px 64px;
   align-items: center;
   gap: var(--s-4);
-  padding: var(--s-3) var(--s-5);
+  padding: var(--s-v1) var(--s-5);
   font-size: var(--fs-sm);
   line-height: 1.5;
 }
@@ -2545,8 +2553,8 @@ main {
 .live-detail {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: var(--s-2) var(--s-6);
-  padding: var(--s-4) var(--s-5) var(--s-5) calc(var(--s-5) + 16px);
+  gap: var(--s-3) var(--s-6);
+  padding: var(--s-5) var(--s-5) var(--s-6) calc(var(--s-5) + 16px);
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
@@ -2636,7 +2644,7 @@ main {
   }
 
   .mp {
-    padding: var(--s-4);
+    padding: var(--s-v2) var(--s-4);
   }
 
   .mp-filters {
@@ -2659,8 +2667,8 @@ main {
 
   .live-row {
     grid-template-columns: 8px minmax(0, 1fr) 62px 54px 44px;
-    gap: var(--s-1) var(--s-3);
-    padding: var(--s-3) var(--s-4);
+    gap: var(--s-2) var(--s-3);
+    padding: var(--s-v1) var(--s-4);
   }
 
   .live-route {
@@ -2676,7 +2684,7 @@ main {
   }
 
   .live-detail {
-    padding: var(--s-3) var(--s-4) var(--s-4);
+    padding: var(--s-4) var(--s-4) var(--s-5);
   }
 
   .live-flow {

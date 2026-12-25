@@ -4,6 +4,13 @@
 
 （下个版本）
 
+## 0.4.11 — 2026-12-25（未发布）
+
+- 会话右侧边栏新增独立的「WorkBuddy 实时用量」面板（`live-usage` 视图，`pane: true`，入口 `sh.kettu/ui/live-usage.html`），不再与左侧栏完整面板共用同一个视图：`panel` 视图去掉 `pane: true`，仍由 `sidebar.page` 槽位打开。新面板专为约 300–420px 宽的窄栏设计，包含顶部状态、今日已用积分主卡、三格读数（今日调用 / Tokens / 可用账号）、按模型或账号切换的用量分布排行条，以及自动跟随最新的最近请求流；中英文、浅深色、空态与错误态齐备，宽窄均不横向溢出。
+- 新增只读视图消息 `usage.poll`（`src/70-panel.js` 的 `wbSidebarUsage()`）：复用 `forward-live`、`credit-daily`、账号与转发状态一次汇总出模型 / 账号分布、Tokens 汇总与最近 60 条请求；页面每 2.5 秒按需轮询并响应 `live` 广播，不新增后台定时器。提供原生兜底列表视图 `live-usage-overview`（`view.data`）。
+- 完整面板（`panel.css`）整体加大纵向节奏：新增 `--s-v1/--s-v2/--s-v3` 间距变量，调大区块间距、卡片内边距与上下留白、列表行上下 padding、页签高度、表格标题与内容的间距、设置行 padding 等，保持工业风紧凑感与统一节奏。
+- 版本 0.4.10 → 0.4.11；同步 `about`（中英文，会话侧栏入口说明改为新的独立实时用量面板）、README、`scripts/preview.mjs`（新增 `/live-usage.html` 预览与 `usage.poll` 演示桩）。未改动转发或业务逻辑。
+
 ## 0.4.10 — 2026-12-25（未发布）
 
 - Marketplace 元数据：`homepage` 改为组织地址 `https://github.com/FJCPC-EDU`（`repository` 保持 `https://github.com/FJCPC-EDU/kettu-workbuddy` 以派生来源与「反馈问题」入口），同步 `.kettu/listing.json`。

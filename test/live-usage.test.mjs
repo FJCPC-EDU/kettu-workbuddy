@@ -1,0 +1,148 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
+
+const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
+const bjDay = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
+
+test('the live usage pane is a dedicated custom view with a fallback; panel is not a pane', () => {
+  const manifest = JSON.parse(read('plugin.json'))
+  const ext = manifest.extensions['sh.kettu']
+  const panel = ext.views.find((v) => v.id === 'panel')
+  const pane = ext.views.find((v) => v.id === 'live-usage')
+  assert.ok(panel && pane)
+  assert.equal(panel.pane, undefined)
+  assert.equal(pane.pane, true)
+  assert.equal(pane.page, undefined)
+  assert.equal(pane.kind, 'custom')
+  assert.equal(pane.entry, './sh.kettu/ui/live-usage.html')
+  assert.notEqual(panel.entry, pane.entry)
+  assert.equal(panel.fallback, 'overview')
+  assert.equal(pane.fallback, 'live-usage-overview')
+  const fallback = ext.views.find((v) => v.id === pane.fallback)
+  assert.ok(fallback && fallback.kind === 'list' && !fallback.pane && !fallback.page)
+  const sidebar = ext.slots.find((s) => s.slot === 'sidebar.page')
+  assert.equal(sidebar.view, 'panel')
+  // At most one pane view; the sidebar entry does not point at it.
+  assert.equal(ext.views.filter((v) => v.pane === true).length, 1)
+  assert.notEqual(sidebar.view, pane.id)
+})
+
+test('the live usage page is CSP-safe: DOM builders only, local relative assets, no inline handlers', () => {
+  const html = read('sh.kettu/ui/live-usage.html')
+  const js = read('sh.kettu/ui/live-usage.js')
+  const css = read('sh.kettu/ui/live-usage.css')
+  assert.ok(html.includes('href="./live-usage.css"'))
+  assert.ok(html.includes('src="./live-usage.js"'))
+  assert.ok(!/<script(?![^>]*\bsrc="\.\/)/i.test(html), 'no inline script')
+  assert.ok(!/<style\b/i.test(html), 'no inline style block')
+  assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handler attributes in HTML')
+  // The page builds every node from DOM APIs; no HTML sinks.
+  for (const banned of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function', 'srcdoc', 'javascript:']) {
+    assert.ok(!js.includes(banned), 'live-usage.js must not use ' + banned)
+  }
+  assert.ok(!/\son[a-z]+\s*=/i.test(js), 'no inline handler attribute strings')
+  assert.ok(!/setAttribute\(\s*['"]style['"]/i.test(js), 'no style attributes from data')
+  assert.ok(!/on\s*:\s*{\s*\w+\s*:\s*['"]/.test(js), 'no inline handler mapping')
+  // No network / storage from the page: only kettu.postMessage / onMessage / onLocale / onTheme.
+  for (const banned of ['fetch(', 'XMLHttpRequest', 'localStorage', 'sessionStorage', 'document.cookie', 'WebSocket']) {
+    assert.ok(!js.includes(banned), 'page must not use ' + banned)
+  }
+  // CSS uses only theme tokens (no literal light-only greys for surfaces/text).
+  assert.ok(css.includes('var(--bg-') && css.includes('var(--text-') && css.includes('var(--border-'))
+  assert.ok(css.includes('var(--wb-accent)'))
+  assert.ok(css.includes('@media (max-width: 340px)') && css.includes('overflow-x: hidden'))
+  // Both languages are present and complete for the keys used with t('...') literals.
+  const keys = new Set([...js.matchAll(/t\('([A-Za-z0-9]+)'/g)].map((m) => m[1]))
+  const zhBlock = js.slice(js.indexOf('zh: {'), js.indexOf('en: {'))
+  const enBlock = js.slice(js.indexOf('en: {'), js.indexOf('// Static SVG'))
+  for (const key of keys) {
+    assert.ok(new RegExp('\\b' + key + ':').test(zhBlock), 'zh has ' + key)
+    assert.ok(new RegExp('\\b' + key + ':').test(enBlock), 'en has ' + key)
+  }
+  const manifest = JSON.parse(read('plugin.json'))
+  for (const locale of ['zh-CN', 'en']) {
+    assert.ok(manifest.locales[locale].about.includes(locale === 'zh-CN' ? '实时用量' : 'Live Usage'), 'about mentions the dedicated pane')
+  }
+})
+
+test('usage.poll returns a scrubbed live summary: credits, tokens, breakdowns and rows', async () => {
+  const now = Date.now()
+  const day = bjDay()
+  const cn = makeAccount({ id: 'wb_cn', name: '国内主号', credits: { total: 42, at: now } })
+  const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际辅号', access: 'secret-ai-access-token', refresh: 'secret-ai-refresh-token' })
+  const expired = makeAccount({ id: 'wb_old', name: '旧账号', expired: true })
+  const liveRows = [
+    { id: 'r-run', startedAt: now - 1200, state: 'running', stage: 'response', model: 'glm-5.3-flash', requestedModel: 'workbuddy:glm-5.3-flash', site: 'workbuddy', accountName: '国内主号', status: 200, usage: {} },
+    { id: 'r-done1', startedAt: now - 9000, endedAt: now - 4000, durationMs: 5000, state: 'done', stage: 'complete', model: 'glm-5.3', requestedModel: 'workbuddy:glm-5.3', site: 'workbuddy', accountName: '国内主号', status: 200, usage: { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, cached_tokens: 600 }, credits: 0.4, creditSource: 'upstream' },
+    { id: 'r-done2', startedAt: now - 20000, endedAt: now - 19000, durationMs: 1000, state: 'done', stage: 'complete', model: 'deepseek-v4.1-flash', requestedModel: 'workbuddy:deepseek-v4.1-flash', site: 'workbuddy', accountName: '国内主号', status: 200, usage: { prompt_tokens: 2000, completion_tokens: 300, total_tokens: 2300 }, credits: 0.25, creditSource: 'balance-delta' },
+    { id: 'r-fail', startedAt: now - 30000, endedAt: now - 29500, durationMs: 500, state: 'failed', stage: 'open', model: 'glm-5.3-flash', requestedModel: 'glm-5.3-flash', site: 'workbuddy', accountName: '国际辅号', status: 429, error: 'Too many requests ' + ai.access, usage: { prompt_tokens: 99, completion_tokens: 1 } },
+  ]
+  // Runtime live rows are not read back from storage; send the two done rows + the failure
+  // through forward-live so the summary aggregates real persisted state.
+  const plugin = loadPlugin({
+    storage: { ...storageWithAccounts([cn, ai, expired]), 'forward-live': liveRows.slice(1), 'credit-daily': { day, total: 0.65, estimated: 0.25, count: 2, byAccount: { '国内主号': 0.65 } } },
+    prefs: { routing: { mode: 'smart', accounts: { wb_ai: { enabled: false, order: 0, weight: 1, models: {} } }, manual: {} } },
+  })
+  await plugin.settle()
+  const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
+  assert.equal(msg.version, '0.4.11')
+  assert.equal(msg.day, day)
+  // Accounts: one expired, one available but routing off.
+  assert.equal(msg.accounts.length, 3)
+  assert.equal(msg.accounts.find((a) => a.id === 'wb_ai').routingEnabled, false)
+  assert.equal(msg.accounts.find((a) => a.id === 'wb_old').expired, true)
+  // Daily credit total comes from credit-daily; failed/running rows are not counted.
+  assert.equal(msg.creditUsage.total, 0.65)
+  assert.equal(msg.creditUsage.estimated, 0.25)
+  assert.equal(msg.creditUsage.count, 2)
+  // Request states and token totals only include successful rows.
+  assert.equal(msg.live.running, 0)
+  assert.equal(msg.live.done, 2)
+  assert.equal(msg.live.failed, 1)
+  assert.deepEqual(msg.live.tokens, { prompt: 3000, completion: 500, cached: 600, total: 3500 })
+  // Average duration covers all settled rows (done and failed), like the Live tab's KPI.
+  assert.equal(msg.live.avgDurationMs, Math.round((5000 + 1000 + 500) / 3))
+  assert.equal(msg.live.successRate, 66.7)
+  // Breakdowns sorted by credits, then tokens.
+  assert.equal(msg.byModel[0].model, 'glm-5.3')
+  assert.equal(msg.byModel[0].credits, 0.4)
+  assert.equal(msg.byModel[0].calls, 1)
+  assert.equal(msg.byModel[0].tokens, 1200)
+  assert.equal(msg.byModel[1].model, 'deepseek-v4.1-flash')
+  assert.equal(msg.byAccount[0].account, '国内主号')
+  assert.equal(msg.byAccount[0].credits, 0.65)
+  assert.equal(msg.byAccount[0].ok, 2)
+  assert.equal(msg.byAccount[1].account, '国际辅号')
+  assert.equal(msg.byAccount[1].failed, 1)
+  assert.equal(msg.byAccount[1].credits, 0)
+  // Rows are the same scrubbed live rows; no token ever reaches the page.
+  assert.equal(msg.rows.length, 3)
+  assert.ok(!JSON.stringify(msg).includes('secret-ai-access-token'))
+  assert.ok(!JSON.stringify(msg).includes('secret-ai-refresh-token'))
+  assert.ok(!JSON.stringify(msg).includes(cn.access))
+  assert.ok(!msg.rows.some((r) => 'access' in r || 'refresh' in r))
+})
+
+test('usage.poll is empty-safe and the live-usage-overview fallback reads the same summary', async () => {
+  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount()]) })
+  await plugin.settle()
+  const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
+  assert.equal(msg.creditUsage.total, 0)
+  assert.equal(msg.creditUsage.count, 0)
+  assert.equal(msg.live.running + msg.live.done + msg.live.failed, 0)
+  assert.equal(msg.live.successRate, null)
+  assert.equal(msg.live.avgDurationMs, null)
+  assert.deepEqual(msg.byModel, [])
+  assert.deepEqual(msg.byAccount, [])
+  assert.deepEqual(msg.rows, [])
+  assert.equal(msg.accounts.length, 1)
+  const view = await plugin.emit('view.data', { view: 'live-usage-overview', params: {} })
+  assert.ok(Array.isArray(view[0].rows))
+  assert.ok(view[0].rows.some((r) => r.id === 'credits'))
+  assert.ok(view[0].empty && view[0].empty.title)
+  // The overview list view still answers from its own handler.
+  const overview = await plugin.emit('view.data', { view: 'overview', params: {} })
+  assert.ok(overview[0] && Array.isArray(overview[0].rows))
+})

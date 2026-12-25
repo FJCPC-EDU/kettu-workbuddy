@@ -16,7 +16,7 @@ const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const snapshot = {
-  version: '0.4.10',
+  version: '0.4.11',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
@@ -106,8 +106,55 @@ const stub = `
     snapshot.logins = [{ id: 'lg_demo', site: 'workbuddy', siteName: 'WorkBuddy 国内版', url: 'https://copilot.tencent.com/login?state=demo', createdAt: Date.now(), expiresAt: Date.now() + 300000 }];
   }
   const listeners = [];
+  // Same shape as the script's usage.poll (src/70-panel.js wbSidebarUsage).
+  function usageMessage() {
+    const round = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+    const day = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const credit = snapshot.creditUsage && snapshot.creditUsage.day === day ? snapshot.creditUsage : { day, total: 0, estimated: 0, count: 0, byAccount: {} };
+    const rows = snapshot.live || [];
+    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, routingEnabled: a.routingEnabled !== false }));
+    const live = { running: 0, done: 0, failed: 0, successRate: null, avgDurationMs: null, tokens: { prompt: 0, completion: 0, cached: 0, total: 0 } };
+    const byModel = {}, byAccount = {};
+    let timed = 0, durationSum = 0;
+    for (const r of rows) {
+      if (r.state === 'running') live.running++;
+      else if (r.state === 'done') live.done++;
+      else if (r.state === 'failed') live.failed++;
+      if (r.state !== 'running' && typeof r.durationMs === 'number') { timed++; durationSum += r.durationMs; }
+      const usage = r.usage || {};
+      const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0;
+      const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
+      const cached = typeof usage.cached_tokens === 'number' ? usage.cached_tokens : 0;
+      const total = typeof usage.total_tokens === 'number' ? usage.total_tokens : prompt + completion;
+      if (r.state === 'done') {
+        live.tokens.prompt += prompt; live.tokens.completion += completion; live.tokens.cached += cached; live.tokens.total += total;
+        const model = String(r.model || r.requestedModel || '').trim();
+        if (model) {
+          const m = byModel[model] || (byModel[model] = { model, calls: 0, credits: 0, tokens: 0 });
+          m.calls++; m.credits = round(m.credits + (typeof r.credits === 'number' ? r.credits : 0)); m.tokens += total;
+        }
+      }
+      const accountName = String(r.accountName || '').trim();
+      if (accountName) {
+        const a = byAccount[accountName] || (byAccount[accountName] = { account: accountName, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 });
+        a.calls++;
+        if (r.state === 'done') { a.ok++; a.credits = round(a.credits + (typeof r.credits === 'number' ? r.credits : 0)); a.tokens += total; }
+        else if (r.state === 'failed') a.failed++;
+      }
+    }
+    for (const key of Object.keys(credit.byAccount || {})) {
+      const name = String(key).trim();
+      if (!name) continue;
+      const a = byAccount[name] || (byAccount[name] = { account: name, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 });
+      if (!a.credits) a.credits = round(credit.byAccount[key]);
+    }
+    live.successRate = live.done + live.failed ? Math.round((live.done / (live.done + live.failed)) * 1000) / 10 : null;
+    live.avgDurationMs = timed ? Math.round(durationSum / timed) : null;
+    const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8);
+    return { type: 'usage', version: snapshot.version, now: Date.now(), day, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), rows: rows.slice(0, 60) };
+  }
   window.kettu = {
-    view: 'panel', params: {}, locale, theme: { mode, tokens: THEMES[mode] },
+    view: location.pathname.indexOf('live-usage') >= 0 ? 'live-usage' : 'panel', params: {}, locale, theme: { mode, tokens: THEMES[mode] },
     onLocale(fn) { return () => {} },
     onTheme(fn) { return () => {} },
     postMessage(message) {
@@ -120,9 +167,16 @@ const stub = `
         const tab = params.get('tab');
         if (tab) setTimeout(() => { const btn = document.querySelector('[data-tab="' + tab + '"]'); if (btn) btn.click() }, 160);
       }
-      else if (message.type === 'live.poll' || message.type === 'live.clear') {
-        if (message.type === 'live.clear') snapshot.live = [];
+      else if (message.type === 'live.clear') {
+        snapshot.live = [];
+        emit({ type: 'live', rows: [], creditUsage: snapshot.creditUsage });
+      }
+      else if (message.type === 'live.poll') {
         emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage });
+      }
+      else if (message.type === 'usage.poll') {
+        if (params.get('empty') === '1') { snapshot.live = []; snapshot.creditUsage = { day: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, byAccount: {} }; }
+        emit(usageMessage());
       }
       else if (message.type === 'account.identity') {
         const account = snapshot.accounts.find((a) => a.id === message.id);
@@ -199,7 +253,7 @@ const server = createServer((req, res) => {
   }
   try {
     let body = readFileSync(file, 'utf8')
-    if (path === '/panel.html') body = body.replace('<body>', '<body>' + stub)
+    if (path === '/panel.html' || path === '/live-usage.html') body = body.replace('<body>', '<body>' + stub)
     res.writeHead(200, { 'content-type': types[file.slice(file.lastIndexOf('.'))] || 'application/octet-stream' })
     res.end(body)
   } catch {
@@ -209,5 +263,5 @@ const server = createServer((req, res) => {
 })
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`WorkBuddy panel preview: http://127.0.0.1:${port}/`)
+  console.log(`WorkBuddy panel preview: http://127.0.0.1:${port}/  (+ /live-usage.html for the session side panel view)`)
 })

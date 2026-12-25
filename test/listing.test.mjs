@@ -71,9 +71,12 @@ test('the sidebar entry uses the WorkBuddy logo as a one-colour SVG icon', () =>
   assert.ok(svg.includes('fill="currentColor"'), 'one colour: currentColor')
   assert.ok(!/fill="(?!currentColor")/i.test(svg), 'only currentColor fills')
   assert.ok(!/\b(stroke|style|filter|opacity)=/i.test(svg))
-  // views and actions keep Kettu's named icons
-  for (const v of ext.views) assert.equal(v.icon, 'sparkles')
+  // views keep Kettu's named icons (the live usage pane uses 'chart'); actions use sparkles
+  for (const v of ext.views) assert.equal(v.icon, v.id === 'live-usage' || v.id === 'live-usage-overview' ? 'chart' : 'sparkles', 'view icon ' + v.id)
   for (const a of ext.actions) assert.equal(a.icon, 'sparkles')
+  // icons must be valid ViewIcon names
+  const viewIcons = new Set(['alert', 'bell', 'branch', 'bug', 'calendar', 'chart', 'check', 'clock', 'code', 'comment', 'database', 'file', 'flag', 'folder', 'globe', 'info', 'link', 'list', 'lock', 'mail', 'play', 'plus', 'pull-request', 'reload', 'rocket', 'search', 'settings', 'sparkles', 'star', 'tag', 'tool', 'trash', 'user'])
+  for (const v of ext.views) if (v.icon) assert.ok(viewIcons.has(v.icon), 'valid ViewIcon ' + v.icon)
 })
 
 test('package.json, plugin.json and CHANGELOG agree on the version', () => {
