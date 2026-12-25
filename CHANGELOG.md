@@ -4,6 +4,13 @@
 
 （下个版本）
 
+## 0.4.9 — 2026-12-25（未发布）
+
+- 消除转发日志中大量刷屏的宿主报错 `Host call "network.finish" failed: The handle is unknown, or what it stood for has ended`。根因：`network.listen` 以 `more:true` 响应时宿主用 `request.id` 作为 `network.finish` 句柄，调用方在读完终止事件后关闭连接即触发 `response.on("close")` → `streams.forget(id)`，此后再调用 `network.finish` 必然报「句柄未知」，而宿主对任何失败调用都会无条件记 error 日志。
+- 收尾改为「终止帧缓冲 + 末次写入与 `network.finish` 紧邻发出」：读取循环把终止事件（`finish_reason` / `[DONE]`）及其后数据暂存，收尾时把最后一笔 `network.write` 与 `network.finish` 在同一宿主轮次内背靠背发出，使宿主先写完再结束、赶在调用方关闭句柄之前完成，正常聊天不再产生该报错；首帧、逐块转发、SSE/JSON 结束语义、usage/积分统计、活跃上报与实时记录保持不变。
+- 已知断连（心跳或正文字节写入失败）时不再向已被宿主遗忘的句柄发出 `network.finish`，改由写入失败判定连接已断并关闭上游；仅「已完成投递后的收尾失败」保持成功不误报失败，而「最后一笔写入未能投递」仍计为失败，避免把未送达的响应当成成功。
+- 新增/调整 `test/forward-lifecycle.test.mjs` 与 `test/live.test.mjs` 回归：句柄被遗忘时不再发起失败的 `network.finish`（`finishes` 不含该句柄）、末次写入与 `finish` 背靠背发出、已完成投递遇结束句柄仍计成功、末笔写入失败的响应计失败、持终止帧期间不再写心跳。
+
 ## 0.4.8 — 2026-12-25（未发布）
 
 - 修复 Kettu 安装/重载失败：精简 `plugin.json` 的 `locales.zh-CN.about` 与 `locales.en.about`（均远低于宿主 `LISTING_ABOUT_CHARS = 4000` 上限），并同步精简顶层 `description`；在 `scripts/validate.mjs` 与 `test/listing.test.mjs` 增加 `locales.*.about` 与 `description` 长度校验。

@@ -1213,15 +1213,49 @@ function wbForwardSse(state, data, done) {
   if (done && (!state.choices || !state.terminal)) throw wbErr('WorkBuddy 回答未完成（upstream EOF）')
 }
 
-async function wbForwardWrite(id, text) {
-  // Leave room for JSON escaping in the host IPC limit, including tool arguments.
+// Split text into host-safe parts (<= 64 KB) without cutting a surrogate pair.
+function wbForwardSplitParts(text) {
+  const out = []
   for (let offset = 0; offset < text.length;) {
     let end = Math.min(text.length, offset + WB_FORWARD_PART)
     const last = text.charCodeAt(end - 1)
     if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--
-    await kettu.call('network.write', id, text.slice(offset, end))
+    out.push(text.slice(offset, end))
     offset = end
   }
+  return out
+}
+
+async function wbForwardWrite(id, text) {
+  // Leave room for JSON escaping in the host IPC limit, including tool arguments.
+  for (const part of wbForwardSplitParts(text)) await kettu.call('network.write', id, part)
+}
+
+// Write the held final bytes and end the answer. The last write and network.finish
+// are issued back to back (no awaited round trip between): the host writes the
+// tail and ends the response in one turn, so a caller that stops at the terminator
+// cannot close the handle before the finish is processed. The host forgets the
+// response handle on close, and network.finish on a forgotten handle is logged as
+// an error, so this window is exactly what we must avoid.
+// Returns { writeError?, finishError? } so the caller can tell a missing delivery
+// (write failed) from an ended finish handle (finish failed after delivery).
+async function wbForwardWriteTailThenFinish(id, tail) {
+  const parts = wbForwardSplitParts(tail || '')
+  for (let i = 0; i < parts.length - 1; i++) {
+    try { await kettu.call('network.write', id, parts[i]) } catch (e) { return { writeError: e } }
+  }
+  if (!parts.length) {
+    try { await kettu.call('network.finish', id); return {} } catch (e) { return { finishError: e } }
+  }
+  const [wr, fr] = await Promise.allSettled([kettu.call('network.write', id, parts[parts.length - 1]), kettu.call('network.finish', id)])
+  return {
+    ...(wr.status === 'rejected' ? { writeError: wr.reason } : {}),
+    ...(fr.status === 'rejected' ? { finishError: fr.reason } : {}),
+  }
+}
+
+function wbForwardHandleGone(message) {
+  return /handle is unknown|what it stood for has ended|(?:other side|caller|connection|stream|handle).*(?:closed|ended|disconnected)/i.test(String(message || ''))
 }
 
 function wbForwardRespond(event, answer, account, start, step, salt, site, model, live, chatHeaders) {
@@ -1233,6 +1267,12 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
     let firstByte = false
     const parts = []
     const state = { rest: '', choices: false, terminal: false }
+    // Terminal bytes are held back instead of written the moment they arrive, so
+    // the final write and network.finish can be issued back to back (see
+    // wbForwardWriteTailThenFinish). A caller that stops at the terminator closes
+    // the handle as soon as it reads it; finishing in the same host turn keeps us
+    // from calling finish on a handle the host has already forgotten.
+    let tail = ''
     let writing = Promise.resolve()
     const write = (text) => {
       const sent = writing.then(() => wbForwardWrite(event.id, text))
@@ -1241,18 +1281,18 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
     }
     // No disconnect event exists in this API. A write detects it even while an
     // upstream read waits. SSE comments / JSON whitespace do not change content.
+    // A heartbeat write that fails after the terminator is held means the caller
+    // already took the answer; that is not a failure and must not close upstream.
     const ping = async () => {
       if (ended || terminalWritten) return
       try {
         await write(streaming ? ': keep-alive\n\n' : ' ')
       } catch (e) {
-        // A caller may close as soon as it consumes the terminal event/JSON.
-        // An already queued heartbeat must not cancel a completed response.
         if (terminalWritten || success) return
         disconnected = true
         await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
       }
-      if (!ended && !disconnected) heartbeat = setTimeout(ping, 10000)
+      if (!ended && !disconnected && !terminalWritten) heartbeat = setTimeout(ping, 10000)
     }
     heartbeat = setTimeout(ping, 10000)
     try {
@@ -1269,8 +1309,16 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
         }
         wbForwardSse(state, data, done)
         seen = (seen + data).slice(-WB_FORWARD_TAIL)
-        if (streaming && data) await write(data)
-        if (streaming && state.choices && state.terminal && !state.rest.trim()) terminalWritten = true
+        if (streaming && data) {
+          if (state.terminal) {
+            // Everything from the terminator on is written together with finish.
+            tail += data
+            terminalWritten = true
+          } else {
+            try { await write(data) }
+            catch (e) { disconnected = true; throw e }
+          }
+        }
         if (!streaming) {
           size += wbForwardBytes(data)
           if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
@@ -1280,7 +1328,7 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
       }
       if (!streaming) {
         const whole = wbJoinSse(parts.join(''), model, { messageId: step && step.message })
-        await write(JSON.stringify(whole))
+        tail = JSON.stringify(whole)
         terminalWritten = true
       }
       success = true
@@ -1289,25 +1337,30 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
       failure = wbForwardStats.lastError
       await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
-      if (!disconnected) {
+      // No error event once the caller is gone or the terminator already arrived.
+      if (!disconnected && !state.terminal) {
         const error = wbErrorResponse(502, 'WorkBuddy 回答中断：' + wbScrubText(e.message, account), { type: 'upstream_error' }).body
-        await write(streaming ? 'data: ' + error + '\n\n' : error).catch(() => {})
+        tail += streaming ? 'data: ' + error + '\n\n' : error
       }
       await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
     } finally {
       ended = true
       clearTimeout(heartbeat)
       await writing
-      // Finish the caller before any best-effort activity reports.
-      try {
-        await kettu.call('network.finish', event.id)
-      } catch (e) {
-        // Kettu forgets the response handle when the caller closes it after
-        // consuming the answer. Finalization cannot undo delivery or mask the
-        // original upstream error. Other finish failures remain diagnostic.
-        const message = e.message || String(e)
-        const closed = /handle is unknown|what it stood for has ended|(?:other side|caller|connection|stream|handle).*(?:closed|ended|disconnected)/i.test(message)
-        if (success && !closed) { success = false; failure = 'caller: ' + wbScrubText(message, account) }
+      // A disconnected caller has already closed the response handle; the host has
+      // forgotten it, so any network.finish on it would fail and be logged. Skip it.
+      // Otherwise write the held tail and finish in one host turn.
+      if (!disconnected) {
+        const result = await wbForwardWriteTailThenFinish(event.id, tail)
+        // A failed write means the answer was not delivered, so it is a failure even
+        // though the upstream read finished. A failed finish after delivery (the host
+        // already forgot the handle) must not turn a delivered answer into a failure.
+        if (result.writeError) {
+          if (success) { success = false; failure = 'response: ' + wbScrubText(result.writeError.message || String(result.writeError), account) }
+        } else if (result.finishError && success && !wbForwardHandleGone(result.finishError.message || String(result.finishError))) {
+          success = false
+          failure = 'caller: ' + wbScrubText(result.finishError.message || String(result.finishError), account)
+        }
       }
       const facts = { usage: state.usage || {}, cacheObserved: true }
       if (state.refusal) {

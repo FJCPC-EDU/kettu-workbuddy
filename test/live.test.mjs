@@ -46,24 +46,24 @@ async function boot(opts = {}) {
   return p
 }
 
-test('an in-flight heartbeat failing after terminal delivery does not cancel the completed upstream', async (t) => {
-  let deliver, eof, reads = 0
-  const dataGate = new Promise(resolve => { deliver = resolve })
-  const eofGate = new Promise(resolve => { eof = resolve })
-  t.after(() => { deliver(); eof({ data: '', done: true }) })
+test('a heartbeat cannot cancel a response whose terminator is already held', async (t) => {
+  let releaseEof, reads = 0
+  const eofGate = new Promise(resolve => { releaseEof = resolve })
+  t.after(() => releaseEof({ data: '', done: true }))
   const p = await boot({
     open: async () => ({ status: 200, handle: 'up' }),
-    read: async () => ++reads === 1 ? { data: transcript, done: false } : eofGate,
-    write: async (_, data) => { if (data.startsWith(':')) throw new Error('caller closed'); await dataGate },
+    read: async () => (++reads === 1 ? { data: transcript, done: false } : eofGate),
+    // A heartbeat write would fail; content/tail writes still succeed.
+    write: async (_, data) => { if (data.startsWith(':')) throw new Error('caller closed') },
     finish: endedHandle,
   })
   await p.emit('network.request', event())
-  await p.waitFor(() => p.writes.some(w => w.data === transcript))
-  // Timers are compressed to 8 ms: queue a ping behind the final data write.
+  // Let a heartbeat interval pass while the terminator is held and EOF awaits.
   await new Promise(resolve => setTimeout(resolve, 25))
-  deliver()
-  await p.waitFor(() => p.writes.some(w => w.data.startsWith(':')))
-  eof({ data: '', done: true })
+  // Once the terminator is held no heartbeat is written, so a caller closing at the
+  // terminator can no longer race a heartbeat into cancelling the completed upstream.
+  assert.ok(!p.writes.some(w => w.data.startsWith(':')), 'no heartbeat is written after the terminator is held')
+  releaseEof({ data: '', done: true })
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state !== 'running' && p.finishes.length)
   assert.equal((await rows(p))[0].state, 'done')
   assert.ok(!p.closed.includes('up'))

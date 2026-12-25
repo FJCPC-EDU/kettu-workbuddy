@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "把 WorkBuddy（国内版与 WorkBuddy AI 国际版）接入 Kettu：多账号登录与临期自动续期、账号启停（停用路由后仅签到/任务/续签）、每日签到、成长任务/连登/猫猫旅行，以及本机 OpenAI 兼容转发与模型供应商注入。安装即注册占位模型，登录后读取 /v3/config 真实目录供点选；支持桌面端 / VSCode / 独立 CLI 转发身份与 15 种同模型多账号路由（限流/余额/模型额度独立避让），实时页查看最近 200 条脱敏路由、耗时、缓存命中与积分来源。令牌仅存本机，插件页只需一次性保存本机转发地址。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",

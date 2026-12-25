@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.8-1f6feb" alt="版本 0.4.8">
+  <img src="https://img.shields.io/badge/version-0.4.9-1f6feb" alt="版本 0.4.9">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.8 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.9 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -294,7 +294,7 @@ flowchart LR
 
 脚本通过独立队列把受限字段写入 storage 的 forward-live（最多 200 条、字段长度受限），阶段变化时广播 ui.postMessage；无打开页面时 API 返回 0。面板 hello 快照只携带最近 50 条实时记录、账号 / 任务 / 设置 / 供应商等数据并行读取，页面先渲染顶栏、页签与加载占位再等快照到达；打开实时页时 `live.poll` 拉取完整 200 条，此后每 2 秒补齐；脚本不新增周期循环。中间阶段（路由 / 上游连接 / 首字节）的 `forward-live` 写盘合并节流，开始与结束立即写入。进行中记录在插件重新加载后标为已中断。清空不会取消请求，清空时尚在进行中的记录结束后也不会重新出现。存储或推送失败不会导致聊天失败。
 
-HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调用方断开可能保留 HTTP 200，但记录仍标为失败，并注明 response 阶段。响应已经完整接收并写出后，调用方正常关闭导致的 `network.finish` 句柄已结束错误不会改成失败，成功统计与活跃上报继续执行；已有上游错误也不会被收尾错误覆盖。usage 仅显示收到的部分；无上游 usage 时不推算 tokens。沙箱不支持 gzip，仍使用原有 4 MB 请求限制、25 秒响应头期限和分块上传；SDK Timeout 1200 是协议头，不代表宿主允许等待 1200 秒。此收尾修复已离线验证，真实客户端重载验证留待父会话完成。
+HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调用方断开可能保留 HTTP 200，但记录仍标为失败，并注明 response 阶段。为消除宿主日志里大量刷屏的 `Host call "network.finish" failed: The handle is unknown, or what it stood for has ended`，转发收尾改为「终止帧缓冲 + 末次写入与 `network.finish` 紧邻发出」：读取循环把终止事件（`finish_reason` / `[DONE]`）及其后字节暂存，收尾时把最后一笔 `network.write` 与 `network.finish` 在同一宿主轮次内背靠背发出，宿主会先写完再结束、赶在调用方读完终止事件关闭句柄之前完成，因此正常聊天不再向已被宿主遗忘的句柄发起 `network.finish`；检测到调用方断开（心跳或正文字节写入失败）时直接跳过 `network.finish` 并关闭上游。响应已经完整投递后，收尾残留的 `network.finish` 句柄已结束错误不会改成失败，成功统计与活跃上报继续执行；而最后一笔写入未能投递时仍计为失败，已有上游错误也不会被收尾错误覆盖。usage 仅显示收到的部分；无上游 usage 时不推算 tokens。沙箱不支持 gzip，仍使用原有 4 MB 请求限制、25 秒响应头期限和分块上传；SDK Timeout 1200 是协议头，不代表宿主允许等待 1200 秒。此收尾修复已离线验证，真实客户端重载与宿主日志验证留待父会话完成。
 
 ### 账号过期通知
 

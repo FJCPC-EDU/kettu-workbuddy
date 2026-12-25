@@ -16,7 +16,7 @@ const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const snapshot = {
-  version: '0.4.8',
+  version: '0.4.9',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },

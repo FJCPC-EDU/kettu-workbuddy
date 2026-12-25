@@ -31,10 +31,19 @@ test('a broken response emits an explicit SSE error and closes the upstream', as
 })
 
 test('a downstream disconnect cancels the upstream instead of leaking the connection', async () => {
-  const plugin = await boot({ open: async () => opened(), read: async () => ({data: completion, done: false}), write: async () => { throw new Error('The other side has closed the connection') } })
+  // A non-terminal chunk, so the answer is still streaming when the caller closes.
+  const partial = 'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
+  const plugin = await boot({ open: async () => opened(), read: async () => ({data: partial, done: false}), write: async () => { throw new Error('The other side has closed the connection') } })
   await plugin.emit('network.request', request('gone'))
-  await plugin.waitFor(() => plugin.finishes.some(f => f.handle === 'gone'))
+  await plugin.waitFor(() => plugin.closed.includes('upstream'))
   assert.ok(plugin.closed.includes('upstream'))
+  // The host forgets the response handle when the caller closes it. A network.finish
+  // on it would fail and be logged, so the plugin must detect the closure from the
+  // failed write and not send one.
+  assert.ok(!plugin.finishes.some(f => f.handle === 'gone'), 'no network.finish for a forgotten handle')
+  const snap = await plugin.sendFromPanel({type:'hello'}, m => m.type === 'snapshot')
+  assert.equal(snap.data.forward.stats.finished, 0)
+  assert.equal(snap.data.forward.stats.failed, 1)
 })
 
 test('an empty or truncated upstream is not recorded as a successful completion', async () => {
@@ -134,6 +143,60 @@ test('a heartbeat detects a disconnected caller during an idle upstream read', a
   const gate=new Promise(resolve=>{release=resolve})
   const plugin=await boot({open:async()=>opened(),read:async()=>gate,write:async()=>{throw new Error('caller disconnected')},close:async()=>{release({data:'',done:true})}})
   await plugin.emit('network.request',request('idle-gone'))
-  await plugin.waitFor(()=>plugin.finishes.some(f=>f.handle==='idle-gone'))
+  await plugin.waitFor(()=>plugin.closed.includes('upstream'))
   assert.ok(plugin.closed.includes('upstream'))
+  // The caller is gone, so finish is skipped rather than sent to a forgotten handle.
+  assert.ok(!plugin.finishes.some(f=>f.handle==='idle-gone'))
+})
+
+test('the last write and network.finish are issued back to back', async () => {
+  const plugin = await boot({ open: async () => opened(), read: async () => ({ data: completion, done: true }) })
+  await plugin.emit('network.request', request('adjacent'))
+  await plugin.waitFor(() => plugin.finishes.some(f => f.handle === 'adjacent'))
+  // The final bytes and finish go out in the same host turn so a caller that stops
+  // at the terminator cannot close the handle between the last write and the finish.
+  const names = plugin.calls.map(c => c.name)
+  const at = names.lastIndexOf('network.finish')
+  assert.ok(at > 0)
+  assert.equal(names[at - 1], 'network.write', 'network.write immediately precedes network.finish')
+  assert.equal(plugin.calls[at - 1].args[0], 'adjacent')
+  assert.equal(plugin.writes.filter(w => w.handle === 'adjacent').map(w => w.data).join(''), completion)
+})
+
+test('a caller closing mid-answer never sends a network.finish for the forgotten handle', async () => {
+  // The caller stops and the host forgets the handle; finish would throw the exact
+  // "handle is unknown" error the host logs. The plugin must not send one.
+  const partial = 'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
+  const plugin = await boot({ open: async () => opened(), read: async () => ({ data: partial, done: false }), write: async () => { throw new Error('The handle is unknown, or what it stood for has ended') } })
+  await plugin.emit('network.request', request('forgotten'))
+  await plugin.waitFor(() => plugin.closed.includes('upstream'))
+  assert.ok(!plugin.finishes.some(f => f.handle === 'forgotten'))
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
+  assert.equal(snap.data.forward.stats.finished, 0)
+  assert.equal(snap.data.forward.stats.failed, 1)
+})
+
+test('a fully written answer stays successful when the finish handle has already ended', async () => {
+  const plugin = await boot({ open: async () => opened(), read: async () => ({ data: completion, done: true }), finish: async () => { throw new Error('The handle is unknown, or what it stood for has ended') } })
+  const [answer] = await plugin.emit('network.request', request('ended-finish'))
+  assert.equal(answer.more, true)
+  await plugin.waitFor(() => plugin.finishes.some(f => f.handle === 'ended-finish') && plugin.store.get('forward-live')?.[0]?.state === 'done')
+  // Delivery, success accounting and the live record survive the ended finish handle;
+  // the ended handle is not turned into a failure (reports are covered in live.test).
+  assert.equal(plugin.writes.filter(w => w.handle === 'ended-finish').map(w => w.data).join(''), completion)
+  assert.equal(plugin.store.get('forward-live')[0].state, 'done')
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
+  assert.equal(snap.data.forward.stats.finished, 1)
+  assert.equal(snap.data.forward.stats.failed, 0)
+})
+
+test('a final write that cannot be delivered is a failure, not a success', async () => {
+  // The upstream read finishes, but the caller never receives the held answer
+  // because its write fails. Nothing reached the caller, so it must not count.
+  const plugin = await boot({ open: async () => opened(), read: async () => ({ data: completion, done: true }), write: async () => { throw new Error('The handle is unknown, or what it stood for has ended') } })
+  await plugin.emit('network.request', request('undelivered'))
+  await plugin.waitFor(() => plugin.store.get('forward-live')?.[0]?.state === 'failed')
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
+  assert.equal(snap.data.forward.stats.finished, 0)
+  assert.equal(snap.data.forward.stats.failed, 1)
 })
