@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "description": "把 WorkBuddy（国内版与 WorkBuddy AI 国际版）接入 Kettu：多账号浏览器登录（含 API Key 账号）与临期续期、账号启停、每日签到、成长/小程序/运营活动任务的实时列表与执行、本机多协议中转（OpenAI Chat/Responses、Anthropic Messages、图片、异步视频、语音 TTS/ASR、嵌入）与模型供应商注入、媒体/语音/嵌入模型目录，以及实时脱敏路由记录与用量统计。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",

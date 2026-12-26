@@ -4,6 +4,12 @@
 
 （下个版本）
 
+## 0.4.21 — 2026-12-26（未发布）
+
+- **输入框下方积分条不再被省略号截断**：Kettu 宿主把 `statusbar.item` 的 `text` 放在 `.k-slot-line__text`（CSS 写死 `max-width: 130px` + ellipsis），而 `value` 对应 `.k-slot-line__value` 没有宽度上限（仅限值 schema ≤24 字符），悬停 tooltip 显示 `detail ?? text` 加插件名。`wbStatusSlotItem` 改为三字段分工：`text` 只放短标签（中文 `WorkBuddy 剩余`、英文 `WorkBuddy left`，约 85px）；`value` 放数值汇总（中文 `11521.68 · 今日已用 365.38`（22 字符），英文 `11521.68 · used 365.38`（22 字符）；数值过长依次退回短标签 `今用` 与只留两个数字的 `L · U`，始终 ≤24 字符），未知积分显示 `—`；`detail` 放完整句子 tooltip（`WorkBuddy 剩余 11521.68 · 今日已用 365.38` / `WorkBuddy left 11521.68 · used today 365.38`，≤200 字符）。`tone`、`open`、`refreshSeconds` 不变；读取失败兜底保留 `WorkBuddy 积分` / `读取失败` 并补上 `detail`（`WorkBuddy 积分读取失败` / `WorkBuddy credits unavailable`）。`README.md` 同步说明。
+- 测试：`test/statusbar-slot.test.mjs` 断言中英文 `text` / `value` / `detail` 具体取值与长度上限（`value` ≤24、`detail` ≤200）、大数值与未知积分分支；`test/auto-refresh.test.mjs` 的状态条断言同步 `text` + `value`。
+- 版本 0.4.20 → 0.4.21（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、`README.md`、重新生成的 `sh.kettu/main.js`；`test/live-usage.test.mjs`、`test/statusbar-slot.test.mjs` 的版本断言同步）。
+
 ## 0.4.20 — 2026-12-26（未发布）
 
 - **第三方许可合规**：新增随插件包分发的 `THIRD_PARTY_NOTICES.md`，列出参考 / 移植的开源项目（`magpie-community/plugins` 的 `packages/workbuddy`、`sabercomo/magpie-workbuddy-plus`、`niyouqianma/workbuddy2api-hub`、`yetone/magpie`）的版权行、对应源码模块与共用的 MIT 许可证全文；注明本项目自身为 MIT（见 `LICENSE`），Kettu 宿主 AGPL-3.0 仅通过公开插件 API 使用、未包含其源码，WorkBuddy 名称与鲸鱼图标为腾讯 / 原厂商标。`README.md` 致谢表把 `workbuddy2api-hub` 的许可证栏修正为 `MIT（Copyright (c) 2026）` 并链接声明文件；`plugin.json` 中英文 `about` 末尾同步提及声明文件（en 仍 ≤ 4000 字符）。

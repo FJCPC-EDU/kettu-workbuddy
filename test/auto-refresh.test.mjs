@@ -296,7 +296,9 @@ test('a failed or unparseable balance read never overwrites a valid balance or s
   assert.equal(snap.data.accounts.find((a) => a.id === fresh.id).credits, null, 'never read is null, not a real zero')
 
   const [slot] = await plugin.emit('slot.item', { slot: 'statusbar.item', id: 'credits-summary', locale: 'zh-CN' })
-  assert.equal(slot.text, 'WorkBuddy 剩余 88 · 今日已用 0', 'unknown account does not turn the total into a fake zero')
+  assert.equal(slot.text, 'WorkBuddy 剩余', 'unknown account does not turn the total into a fake zero')
+  assert.equal(slot.value, '88 · 今日已用 0')
+  assert.equal(slot.detail, 'WorkBuddy 剩余 88 · 今日已用 0')
 
   // HTTP 429 (limited) is a failed read too and leaves the old value untouched.
   const limited = async (url) => (isCredits(pathOf(url)) ? apiError(429, { code: 429, msg: 'too many requests' }) : apiResponse({}))

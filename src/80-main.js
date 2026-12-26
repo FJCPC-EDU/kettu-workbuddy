@@ -195,12 +195,29 @@ async function wbStatusSlotItem(request) {
     const leftValue = wbStatusSlotCredits(accounts)
     const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
-    const text = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, 80)
-    return { text: text, tone: 'neutral', open: { view: 'panel' }, refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS }
+    // Kettu clips the slot's `text` at 130px: keep a short label there, put the numbers in
+    // `value` (<= 24 chars) and the full sentence in `detail` (the hover tooltip).
+    const full = en ? left + ' · used ' + used : left + ' · 今日已用 ' + used
+    const short = en ? full : left + ' · 今用 ' + used
+    const bare = left + ' · ' + used
+    let value = full
+    if (value.length > 24) value = short
+    if (value.length > 24) value = bare
+    value = wbHead(value, 24)
+    const detail = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, 200)
+    return {
+      text: en ? 'WorkBuddy left' : 'WorkBuddy 剩余',
+      value: value,
+      detail: detail,
+      tone: 'neutral',
+      open: { view: 'panel' },
+      refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,
+    }
   } catch (e) {
     return {
       text: en ? 'WorkBuddy credits' : 'WorkBuddy 积分',
       value: en ? 'Unavailable' : '读取失败',
+      detail: en ? 'WorkBuddy credits unavailable' : 'WorkBuddy 积分读取失败',
       tone: 'danger',
       open: { view: 'panel' },
       refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,

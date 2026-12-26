@@ -17,8 +17,19 @@ async function booted(options) {
   return plugin
 }
 
-test('0.4.20 manifest declares the statusbar.item credits slot without new permissions', () => {
-  assert.equal(manifest.version, '0.4.20')
+function assertSlotShape(item, lang) {
+  assert.ok(typeof item.text === 'string' && item.text.length > 0)
+  assert.ok(typeof item.value === 'string' && item.value.length > 0)
+  assert.ok(typeof item.detail === 'string' && item.detail.length > 0)
+  assert.ok(item.text.length <= 18, lang + ' text is a short label: ' + item.text)
+  assert.ok(item.value.length <= 24, lang + ' value fits Kettu\'s 24-char value cap: ' + item.value.length)
+  assert.ok(item.detail.length <= 200, lang + ' detail fits the 200-char tooltip cap: ' + item.detail.length)
+  assert.ok(!('progress' in item), 'no progress bar field')
+  assert.ok(!JSON.stringify(item).includes('%'), 'no percentage anywhere')
+}
+
+test('0.4.21 manifest declares the statusbar.item credits slot without new permissions', () => {
+  assert.equal(manifest.version, '0.4.21')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -61,10 +72,10 @@ test('0.4.20 manifest declares the statusbar.item credits slot without new permi
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   assert.ok(readme.includes('statusbar.item'))
   assert.ok(readme.includes('credits-summary'))
-  assert.ok(readme.includes('0.4.20'))
+  assert.ok(readme.includes('0.4.21'))
 })
 
-test('slot.item answers total remaining and today used credits in zh and en with no progress bar', async () => {
+test('slot.item puts a short label in text, the numbers in value and the full sentence in detail (zh and en)', async () => {
   const now = Date.now()
   const accounts = [
     makeAccount({ id: 'wb_cn', site: 'workbuddy', uid: 'u-cn', name: '国内号', credits: { total: 11700.4, at: now } }),
@@ -82,31 +93,81 @@ test('slot.item answers total remaining and today used credits in zh and en with
   const beforeRequests = plugin.requests.length
 
   const [zh] = await plugin.emit('slot.item', slotRequest())
-  assert.equal(zh.text, 'WorkBuddy 剩余 11781.4 · 今日已用 297.22')
+  assert.equal(zh.text, 'WorkBuddy 剩余')
+  assert.equal(zh.value, '11781.4 · 今日已用 297.22')
+  assert.equal(zh.detail, 'WorkBuddy 剩余 11781.4 · 今日已用 297.22')
+  assertSlotShape(zh, 'zh')
   assert.equal(zh.tone, 'neutral')
   assert.deepEqual(zh.open, { view: 'panel' })
   assert.equal(zh.refreshSeconds, 60)
   assert.ok(zh.refreshSeconds >= 15)
-  assert.ok(!('progress' in zh), 'no progress bar field')
   assert.equal(zh.progress, undefined)
-  assert.equal(zh.value, undefined, 'values live in the text, not a trailing percentage')
-  assert.ok(!JSON.stringify(zh).includes('%'), 'no percentage anywhere')
-  assert.ok(zh.text.length <= 80)
 
   const [en] = await plugin.emit('slot.item', slotRequest({ locale: 'en' }))
-  assert.equal(en.text, 'WorkBuddy left 11781.4 · used today 297.22')
+  assert.equal(en.text, 'WorkBuddy left')
+  assert.equal(en.value, '11781.4 · used 297.22')
+  assert.equal(en.detail, 'WorkBuddy left 11781.4 · used today 297.22')
+  assertSlotShape(en, 'en')
   assert.equal(en.tone, 'neutral')
   assert.deepEqual(en.open, { view: 'panel' })
   assert.equal(en.refreshSeconds, 60)
-  assert.ok(!('progress' in en))
-  assert.ok(!JSON.stringify(en).includes('%'))
-  assert.ok(en.text.length <= 80)
+  assert.equal(en.progress, undefined)
 
   // Fast path: only cached storage reads; no network call, no ui.setItem, no storage write.
   const added = plugin.calls.slice(beforeCalls)
   assert.ok(added.length > 0)
   for (const call of added) assert.equal(call.name, 'storage.get', 'slot.item only reads storage: ' + call.name)
   assert.equal(plugin.requests.length, beforeRequests, 'slot.item sent no network request')
+})
+
+test('slot.item keeps value within 24 chars for the reported large balances and unknown credits show a dash', async () => {
+  const now = Date.now()
+  const large = await booted({
+    storage: {
+      ...storageWithAccounts([makeAccount({ credits: { total: 11521.68, at: now } })]),
+      'credit-daily': { day: bjDay(now), total: 365.38, estimated: 0, count: 2, byAccount: {}, byKind: {} },
+    },
+  })
+  const [zh] = await large.emit('slot.item', slotRequest())
+  assert.equal(zh.value, '11521.68 · 今日已用 365.38')
+  assert.equal(zh.value.length, 22)
+  assert.equal(zh.detail, 'WorkBuddy 剩余 11521.68 · 今日已用 365.38')
+  assertSlotShape(zh, 'zh')
+  const [en] = await large.emit('slot.item', slotRequest({ locale: 'en' }))
+  assert.equal(en.value, '11521.68 · used 365.38')
+  assert.equal(en.value.length, 22)
+  assert.equal(en.detail, 'WorkBuddy left 11521.68 · used today 365.38')
+  assertSlotShape(en, 'en')
+
+  // Very large numbers fall back to the shorter zh label and still fit the 24-char cap.
+  const huge = await booted({
+    storage: {
+      ...storageWithAccounts([makeAccount({ credits: { total: 12345678.9, at: now } })]),
+      'credit-daily': { day: bjDay(now), total: 123456.78, estimated: 0, count: 2, byAccount: {}, byKind: {} },
+    },
+  })
+  const [hugeZh] = await huge.emit('slot.item', slotRequest())
+  assert.equal(hugeZh.value, '12345678.9 · 123456.78')
+  assert.ok(hugeZh.value.length <= 24)
+  assert.equal(hugeZh.detail, 'WorkBuddy 剩余 12345678.9 · 今日已用 123456.78')
+  const [hugeEn] = await huge.emit('slot.item', slotRequest({ locale: 'en' }))
+  assert.equal(hugeEn.value, '12345678.9 · 123456.78')
+  assert.ok(hugeEn.value.length <= 24)
+
+  // Unknown credits stay a dash, never a fake zero.
+  const unknown = await booted({
+    storage: storageWithAccounts([makeAccount({ id: 'wb_none', name: '无积分数据' })]),
+  })
+  const [zhDash] = await unknown.emit('slot.item', slotRequest())
+  assert.equal(zhDash.text, 'WorkBuddy 剩余')
+  assert.equal(zhDash.value, '— · 今日已用 0')
+  assert.equal(zhDash.detail, 'WorkBuddy 剩余 — · 今日已用 0')
+  assertSlotShape(zhDash, 'zh')
+  const [enDash] = await unknown.emit('slot.item', slotRequest({ locale: 'en' }))
+  assert.equal(enDash.text, 'WorkBuddy left')
+  assert.equal(enDash.value, '— · used 0')
+  assert.equal(enDash.detail, 'WorkBuddy left — · used today 0')
+  assertSlotShape(enDash, 'en')
 })
 
 test('slot.item only answers its own slot and id', async () => {
@@ -122,11 +183,15 @@ test('slot.item only answers its own slot and id', async () => {
 test('slot.item shows used today 0 when nothing was used, before and after the panel loads live state', async () => {
   const plugin = await booted({ storage: storageWithAccounts([makeAccount({ credits: { total: 42.5, at: Date.now() } })]) })
   const [first] = await plugin.emit('slot.item', slotRequest())
-  assert.equal(first.text, 'WorkBuddy 剩余 42.5 · 今日已用 0')
+  assert.equal(first.text, 'WorkBuddy 剩余')
+  assert.equal(first.value, '42.5 · 今日已用 0')
+  assert.equal(first.detail, 'WorkBuddy 剩余 42.5 · 今日已用 0')
   // Building a snapshot initializes the in-memory live/credit state; the slot still reads the same zero.
   await plugin.emit('view.data', { view: 'status', params: {} })
   const [second] = await plugin.emit('slot.item', slotRequest({ locale: 'en' }))
-  assert.equal(second.text, 'WorkBuddy left 42.5 · used today 0')
+  assert.equal(second.text, 'WorkBuddy left')
+  assert.equal(second.value, '42.5 · used 0')
+  assert.equal(second.detail, 'WorkBuddy left 42.5 · used today 0')
 })
 
 test("slot.item matches the panel's today credit rule: seed from today's done live rows when credit-daily is missing", async () => {
@@ -147,11 +212,13 @@ test("slot.item matches the panel's today credit rule: seed from today's done li
     },
   })
   const [beforePanel] = await plugin.emit('slot.item', slotRequest())
-  assert.equal(beforePanel.text, 'WorkBuddy 剩余 10 · 今日已用 1.25')
+  assert.equal(beforePanel.value, '10 · 今日已用 1.25')
+  assert.equal(beforePanel.detail, 'WorkBuddy 剩余 10 · 今日已用 1.25')
   // After the panel initializes, the seeded in-memory daily record gives the same answer.
   await plugin.emit('view.data', { view: 'status', params: {} })
   const [afterPanel] = await plugin.emit('slot.item', slotRequest({ locale: 'en' }))
-  assert.equal(afterPanel.text, 'WorkBuddy left 10 · used today 1.25')
+  assert.equal(afterPanel.value, '10 · used 1.25')
+  assert.equal(afterPanel.detail, 'WorkBuddy left 10 · used today 1.25')
 })
 
 test('slot.item returns null with no signed-in account and stays short and safe on errors', async () => {
@@ -164,8 +231,9 @@ test('slot.item returns null with no signed-in account and stays short and safe 
   const [fallback] = await withAccount.emit('slot.item', slotRequest({ locale: { toString() { throw new Error('bad locale') } } }))
   assert.equal(fallback.text, 'WorkBuddy 积分')
   assert.equal(fallback.value, '读取失败')
+  assert.equal(fallback.detail, 'WorkBuddy 积分读取失败')
   assert.equal(fallback.tone, 'danger')
-  assert.ok(fallback.text.length <= 80)
+  assertSlotShape(fallback, 'zh')
 
   // Storage failures are caught inside storage.get and never make slot.item throw.
   withAccount.kettu.call = async (name) => {
@@ -198,7 +266,9 @@ test('slot.item stays lightweight with many accounts and rows: no live init, no 
   const started = Date.now()
   const [item] = await plugin.emit('slot.item', slotRequest())
   const elapsed = Date.now() - started
-  assert.equal(item.text, 'WorkBuddy 剩余 1800 · 今日已用 12.34')
+  assert.equal(item.text, 'WorkBuddy 剩余')
+  assert.equal(item.value, '1800 · 今日已用 12.34')
+  assert.equal(item.detail, 'WorkBuddy 剩余 1800 · 今日已用 12.34')
   assert.ok(elapsed < 150, 'slot.item took ' + elapsed + 'ms')
   const calls = plugin.calls.slice(before)
   assert.equal(calls.length, 62, 'one account-index read, 60 account reads and one credit-daily read')
@@ -210,7 +280,9 @@ test('slot.item stays lightweight with many accounts and rows: no live init, no 
   await plugin.emit('view.data', { view: 'status', params: {} })
   const beforeWarm = plugin.calls.length
   const [warm] = await plugin.emit('slot.item', slotRequest())
-  assert.equal(warm.text, 'WorkBuddy 剩余 1800 · 今日已用 12.34')
+  assert.equal(warm.text, 'WorkBuddy 剩余')
+  assert.equal(warm.value, '1800 · 今日已用 12.34')
+  assert.equal(warm.detail, 'WorkBuddy 剩余 1800 · 今日已用 12.34')
   const warmCalls = plugin.calls.slice(beforeWarm)
   assert.equal(warmCalls.length, 61)
   assert.ok(!warmCalls.some((c) => c.name === 'storage.get' && (c.args[0] === 'credit-daily' || c.args[0] === 'forward-live')))
