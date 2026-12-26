@@ -159,11 +159,6 @@ function wbRelayStatusError(res, kind, phase) {
   return f
 }
 
-function wbRelayRefusalOf(res, text) {
-  const r = wbRouteRefusal(res.status, res.headers || {}, text)
-  return r
-}
-
 /**
  * Shared multi-account loop for non-chat relay calls.
  * run(account, site, target) returns { answer } or { refusal, answer } where refusal comes from wbRouteRefusal.
@@ -198,12 +193,6 @@ async function wbRelayLoop(event, routeBody, control, opts) {
 }
 
 // ---- Anthropic Messages ------------------------------------------------------
-
-function wbMessagesNaiveCount(body) {
-  const ctx = wbContextStats(Object.assign({}, body, { messages: Array.isArray(body.messages) ? body.messages : [] }))
-  const sys = typeof body.system === 'string' ? wbEstimateTokens(body.system) : Array.isArray(body.system) ? wbEstimateTokens(JSON.stringify(body.system)) : 0
-  return { input_tokens: Math.max(0, (ctx ? ctx.total : 0) + sys) }
-}
 
 /** /v1/messages: native pass-through to <endpoint>/v1/messages for the China build's Claude models. */
 async function wbRelayMessages(event, method, control) {
@@ -737,10 +726,6 @@ async function wbMediaTasksSave() {
 
 function wbMediaTasksActive() {
   return (wbMediaTasksMem || []).filter((t) => t.status === 'queued' || t.status === 'running')
-}
-
-async function wbMediaTaskPublicOf(task) {
-  return wbPublicMediaTask(task)
 }
 
 async function wbMediaTasksListPublic() {

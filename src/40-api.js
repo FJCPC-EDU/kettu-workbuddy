@@ -531,9 +531,7 @@ function wbCatalogFromConfig(cfg, opts) {
 }
 
 /** Media models (image / video) from the same /v3/config payload. */
-function wbMediaCatalogFromConfig(cfg) {
-  return wbMediaModelsFromConfig(cfg)
-}
+
 
 /** Panel view of one catalogue row at `now`: live 新 / 限时 / 免费 badges and the tooltip note. */
 function wbModelOption(row, now) {
