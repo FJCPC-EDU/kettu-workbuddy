@@ -236,10 +236,14 @@ async function wbEnsureFresh(account, opts) {
   const site = wbSite(current.site)
   const task = (async () => {
     try {
+      const deviceToken = typeof current.deviceToken === 'string' ? current.deviceToken.trim() : ''
       const got = await wbPluginApi(site, 'POST', '/v2/plugin/auth/token/refresh', {
         headers: Object.assign(
-          { 'X-Refresh-Token': current.refresh, 'X-Auth-Refresh-Source': 'plugin', 'X-Domain': wbDomainOf(current) },
+          { 'X-Refresh-Token': current.refresh, 'X-Auth-Refresh-Source': site.ai ? 'plugin' : 'workbuddy', 'X-Domain': wbDomainOf(current) },
           wbEnterpriseHeaders(current),
+          wbClientHeaders(site),
+          await wbAuxTraceHeaders(),
+          deviceToken ? { 'X-Device-Token': deviceToken } : {},
         ),
         body: {},
       })

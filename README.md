@@ -287,12 +287,12 @@ flowchart LR
 
 | 出口 | 请求头策略 |
 | --- | --- |
-| wbForwardChatHeaders / wbForwardOpen | Bearer、X-User-Id/Domain/Product、X-IDE-Type/Name/Version、X-Requested-With、X-Agent-Intent/Purpose/Type/Runtime、X-Private-Data、企业头、四个 conversation/request/message ID 与完整 X-Stainless-*；custom 模型按官方同时去掉 X-Private-Data 和 X-Agent-Intent。 |
+| wbForwardChatHeaders / wbForwardOpen | Bearer、X-User-Id/Domain/Product、X-IDE-Type/Name/Version、X-Requested-With、X-Agent-Intent/Purpose/Type/Runtime/Core、X-Private-Data、企业头、conversation/request/message/root ID、X-Client-Version/Platform/Product、trace/B3 链路头、baggage、完整 X-Stainless-*；桌面与 CLI 聊天体注入 cache_retention: "long"（VSCode 保持原体）；custom 模型按官方同时去掉 X-Private-Data 和 X-Agent-Intent。 |
 | wbModelCatalog / 聊天 config / GET /v1/models | wbRequest 按官方 sign + CLI UA + Accept: application/json；去掉成长中心的 Origin/Referer/Content-Type/X-No-Enterprise-Id，不加聊天专用 X-Stainless-* 或 X-Private-Data。 |
 | wbReportEvents / wbReportBase / wbSendReports | 国际版上报 body 的 ideVersion/extVersion 与站点一致；CLI UA、Bearer、X-User-Id/Domain/Product、X-Requested-With、X-Request-ID、企业头，Accept: application/json, text/plain, */*；不添加聊天专用头。wbWithGrowth 的 growthEvent 保持官方格式。 |
 | wbMeter / wbBillingRequest | 普通积分/账单使用 WorkBuddy/<app>；两条签到接口使用官方 Electron Windows UA（Chrome 138.0.7204.251 / Electron 37.10.3）；summary/paid/free packages 使用 zh/en Accept-Language。成长任务的 desktop/web/mp 通道保持各自客户端协议。 |
 
-国内版 endpoint 为 copilot.tencent.com，app 5.13.2、appName WorkBuddy、CLI 2.185.0；国际版为 www.workbuddy.ai，app 5.12.5、appName workbuddy-ai、CLI 2.181.0。聊天 SDK 头为 7.39.0 / v22.21.1 / Windows / x64 / node / Retry-Count 0 / Timeout 1200 / Lang js。0.4.1 修正目录头和签到 UA 后仅做离线协议验证，未用真实账号重新请求上游。
+国内版 endpoint 为 copilot.tencent.com，app 5.13.2、appName WorkBuddy、CLI 2.185.0；国际版为 www.workbuddy.ai，app 5.13.4、appName workbuddy-ai、CLI 2.185.0。聊天 SDK 头为 7.39.0 / v22.21.1 / Windows / x64 / node / Retry-Count 0 / Timeout 1200 / Lang js。0.4.1 修正目录头和签到 UA 后仅做离线协议验证，未用真实账号重新请求上游（0.4.15 指纹对齐同为本机离线核对）。
 
 ### 每账号转发身份（0.4.2）
 
@@ -304,15 +304,15 @@ flowchart LR
 
 | 身份 | UA / IDE | 专用头、会话与端点 |
 | --- | --- | --- |
-| desktop（默认） | 国内 WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0；国际 WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0。IDE Type/Name 为 WorkBuddy，Version 为各站点 app。 | 保留 0.4.1 的完整集合：runtime local-agent、SDK 7.39.0、稳定 conversation/turn，X-Request-ID = message ID，X-Private-Data true；不添加参考 hub 额外的桌面 X-Client/B3/root 头。国内保持 copilot.tencent.com，国际 www.workbuddy.ai。 |
+| desktop（默认） | 国内 WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0；国际 WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0。IDE Type/Name 为 WorkBuddy，Version 为各站点 app。 | 0.4.15 起对齐 hub 桌面兼容档：runtime local-agent、Core agent-cli、SDK 7.39.0、稳定 conversation/turn，X-Root-Request-ID = conversation request ID，X-Request-ID = message ID，X-Private-Data true；X-Client-Version = 站点 app、X-Client-Platform windows、X-Client-Product（国内 WorkBuddy / 国际 workbuddy-ai），B3 四段含父 span 与 traceparent，baggage 带 conversation/turn，聊天体注入 cache_retention: "long"。国内保持 copilot.tencent.com，国际 www.workbuddy.ai。 |
 | vscode | VSCode/1.151.1 CodeBuddy/4.12.44272834；IDE Type/Name VSCode，Version 1.151.1。 | X-Product-Version 4.12.44272834、X-Env-ID production、X-Agent-Intent craft / Type main；32hex conversation/request/message，X-Request-ID = conversation request ID；独立 UUIDv4 X-Request-Trace-Id，B3 四段且父 span 同源，无 traceparent/root/Stainless/runtime/core/purpose。聊天附 X-Model-ID 与官方监控时间戳 monitor_promptPrepareStartTime / monitor_httpSendTime，辅助目录/上报不带这些头。X-Private-Data 仅国际版带 true，国内不带。国内端点与 X-Domain 为 www.workbuddy.cn，国际为 www.workbuddy.ai。 |
-| cli | CLI/2.191.3 CodeBuddy/2.191.3；IDE Type/Name CLI，Version 2.191.3。 | Intent craft、Purpose conversation、Runtime other、Core agent-cli、Type main；SDK 7.2.0（其余 Stainless 与桌面一致）；稳定派生带连字符 conversation ID、稳定 turn/root ID，X-Root-Request-ID = conversation request ID；X-Request-ID = 每次发送的新 message ID；B3 四段含父 span，并带匹配 traceparent。X-Private-Data 企业 true / 个人 false。国内 copilot.tencent.com，国际 www.workbuddy.ai。 |
+| cli | CLI/2.191.9 CodeBuddy/2.191.9；IDE Type/Name CLI，Version 2.191.9。 | Intent craft、Purpose conversation、Runtime other、Core agent-cli、Type main；SDK 7.39.0（其余 Stainless 与桌面一致）；稳定派生带连字符 conversation ID、稳定 turn/root ID，X-Root-Request-ID = conversation request ID；X-Request-ID = 每次发送的新 message ID；B3 四段含父 span，并带匹配 traceparent；聊天体注入 cache_retention: "long"。X-Private-Data 企业 true / 个人 false。国内 copilot.tencent.com，国际 www.workbuddy.ai。 |
 
 三者均由账号 Bearer、X-User-Id、X-Domain、X-Product SaaS 与企业头签名。custom/custom-local 模型继续同时去掉 X-Private-Data 和 X-Agent-Intent。目录与上报使用账号的同一身份；默认桌面模式保留这些辅助端点原有精简头集合，VSCode/CLI 使用各自匹配头族。国内 app 保持本项目已核对的 5.13.2，不回退参考文件的 5.13.1。
 
 **国内独立 CLI 风险**：参考 [issue #199](https://github.com/niyouqianma/workbuddy2api-hub/issues/199) 的用户报告，一批国内账号在旧独立 CLI UA 与自动切换、集中刷新等行为叠加后，续期令牌被上游以 12153 / invalid_grant 吊销；不能据此认定某一个头就是原因。本插件默认桌面端，选择国内 CLI 时在选项、账号卡片和工具输出明确提示「国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险」，没有自动身份兜底。
 
-**已知差异**：VSCode 身份的两个官方监控头 `monitor_promptPrepareStartTime` / `monitor_httpSendTime` 带下划线，Kettu 在域名白名单网络权限下只接受 `^[A-Za-z0-9-]{1,100}$` 的请求头名；为完整保留它们，插件额外声明 `network:*` 权限，使宿主按 `^[A-Za-z0-9!#$%&'*+.^_\`|~-]{1,100}$` 放行下划线头名（`network:*` 只用于放宽头名校验，插件代码实际仍只向 WorkBuddy 官方域名发请求）。这些模式仅构造已核对的头部语义，并不运行真实 VSCode/CLI，也不模拟其 TLS 指纹或设备 SDK。Windows/x64/node v22.21.1 为本机固定协议值；B3 父子 span 是合成关系。沙箱无 gzip，VSCode/CLI 都发送原有 JSON，不增加 Content-Encoding，也不注入 CLI cache_retention、会话正文标记或额外字段剔除规则。活跃事件 body 保留现有 WorkBuddy 协议，未声称完整复刻其它客户端内部埋点。独立 CLI 国际版使用 www.workbuddy.ai 而非官方产品默认的 www.codebuddy.ai，沿用参考网关的端点差异。新增身份仅离线验证，真实上游接受情况留待父会话重载后核验。
+**已知差异**：VSCode 身份的两个官方监控头 `monitor_promptPrepareStartTime` / `monitor_httpSendTime` 带下划线，Kettu 在域名白名单网络权限下只接受 `^[A-Za-z0-9-]{1,100}$` 的请求头名；为完整保留它们，插件额外声明 `network:*` 权限，使宿主按 `^[A-Za-z0-9!#$%&'*+.^_\`|~-]{1,100}$` 放行下划线头名（`network:*` 只用于放宽头名校验，插件代码实际仍只向 WorkBuddy 官方域名发请求）。这些模式仅构造已核对的头部语义，并不运行真实 VSCode/CLI，也不模拟其 TLS 指纹或设备 SDK。Windows/x64/node v22.21.1 为本机固定协议值；B3 父子 span 是合成关系。沙箱无 gzip，桌面与 CLI 发送原有 JSON（桌面/CLI 聊天体注入 cache_retention: "long"，VSCode 不注入），不增加 Content-Encoding，也不做会话正文标记或额外字段剔除规则。续期请求（/v2/plugin/auth/token/refresh）0.4.15 起带 X-Client-* 三件套、traceparent/三段 b3/X-B3-* 与桌面同源 UA（X-Auth-Refresh-Source 国内 workbuddy / 国际 plugin）；账号对象只有带真实 deviceToken 时才透传 X-Device-Token，不伪造设备令牌。国际版 5.13.4 的 build.commit / releaseDate 未核对，上报元数据沿用此前值。活跃事件 body 保留现有 WorkBuddy 协议，未声称完整复刻其它客户端内部埋点。独立 CLI 国际版使用 www.workbuddy.ai 而非官方产品默认的 www.codebuddy.ai，沿用参考网关的端点差异。新增身份仅离线验证，真实上游接受情况留待父会话重载后核验。
 
 ### 实时请求记录
 
@@ -393,6 +393,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 - **0.4.14 新增端点与任务列表均只做离线测试，未用真号核验**：`/v1/messages` 仅按 Magpie README 的实测结论对国内版 `claude-*` 直通；`/v1/responses` 为最小文本桥接；图片 / 改图 / 视频（`/v2/images/*`、`/v2/videos/generations` 与 `/v2/videos/tasks`、`videoGeneration` 字段）、TTS/ASR（`/agenttool/v1/tts` 的 16 kHz PCM SSE、`/agenttool/v1/asr` 的 multipart `audio`）、嵌入（`/v2/embeddings` 的 `bge-m3`）协议取自 workbuddy2api-hub 与 Magpie 插件的记录，未在本插件内真号验证；运营活动任务（`/portal/activity/tasks`）的读取与领奖同样未真号验证，活动埋点类任务只标记「需手动」，不伪造事件。沙盒版不支持 multipart 表单上传（图片 edits、ASR），已用 JSON base64 / 原始音频替代并返回明确 400 说明。
 - **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、App 对话活动埋点、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）、reasoning `extra_fields` 签名回传、免费模型令牌窗口估算（deepseek 24h / kimi 5h）与「仅免费模型」请求拦截（路由已有 `free` / `free-cheap` 模式）。
 - 请求包装与真号实测：2026-12-24 父会话正式重载后，使用已登录国内版账号完成了修复实例的 `glm-5.3-flash` 流式、非流式及官方 Claude → OpenAI 协议桥接工具历史请求，均成功；源码生成内容、构建与安装脚本 SHA-256 一致。历史 502 EOF 尚未原样复现，具体触发原因仍未确认；较大请求、慢回答、断开路径及国际版仍未进行修复后真实验证，不能据最小探测宣称全部场景已恢复。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
+- **0.4.15 指纹对齐仅离线验证**：CLI 2.191.9、SDK 7.39.0、国际版桌面 5.13.4、桌面兼容头（X-Agent-Core / X-Client-* / trace-b3 / baggage）与 `cache_retention: "long"` 参考 workbuddy2api-hub v2.8.8 的 wb_identity.py / wb_accounts.py 核对，未用真实账号重新请求上游；请求体 gzip 因沙箱限制未实现；国际版 5.13.4 的 build.commit / releaseDate 仍为旧值。
 - 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
 - 定时与「今天」统一使用北京时间（未提供自定义时区）。

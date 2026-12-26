@@ -336,8 +336,14 @@ async function wbForwardChatHeaders(site, account, ids, model) {
   headers['X-Stainless-Runtime-Version'] = WB_SDK_NODE
   headers['X-Conversation-ID'] = ids.conv
   headers['X-Conversation-Request-ID'] = ids.turn
+  headers['X-Root-Request-ID'] = ids.turn
   headers['X-Conversation-Message-ID'] = ids.message
   headers['X-Request-ID'] = ids.message
+  // Desktop chat compat (hub wb_identity.py desktop_chat_compat): client trio, agent core, link
+  // headers and baggage matching the built-in CLI child process that sends chat requests.
+  headers['X-Agent-Core'] = 'agent-cli'
+  Object.assign(headers, wbClientHeaders(site), await wbIdentityTrace(false))
+  headers.baggage = 'buddyId=,buddyName=,codebuddy.session_id=' + ids.conv + ',codebuddy.conversation_request_id=' + ids.turn
   return headers
 }
 
@@ -1617,6 +1623,8 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   }
   wbForwardCheck(control)
   if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
+  // Prompt-cache hint of the built-in CLI / desktop compat profile (vscode keeps its body as sent).
+  if (requestIdentity !== 'vscode' && chat.cache_retention === undefined) chat.cache_retention = 'long'
   // tPreparedMs: routing + body preparation finished, elapsed ms from startedAt.
   wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live) }, target.account)
 

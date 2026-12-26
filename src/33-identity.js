@@ -11,7 +11,7 @@ function wbForwardSite(account) {
 function wbIdentityProfile(site, account) {
   const identity = wbIdentityOf(account)
   if (identity === 'vscode') return { type: 'VSCode', version: '1.151.1', productVersion: '4.12.44272834', ua: 'VSCode/1.151.1 CodeBuddy/4.12.44272834' }
-  if (identity === 'cli') return { type: 'CLI', version: '2.191.3', ua: 'CLI/2.191.3 CodeBuddy/2.191.3' }
+  if (identity === 'cli') return { type: 'CLI', version: '2.191.9', ua: 'CLI/2.191.9 CodeBuddy/2.191.9' }
   return { type: 'WorkBuddy', version: site.app, ua: wbCliAgent(site) }
 }
 
@@ -26,6 +26,17 @@ function wbIdentityUuid4(hex) {
 async function wbIdentityId() {
   const hex = await wbRandomHex(32)
   return Date.now().toString(16).padStart(12, '0').slice(-12) + '7' + hex.slice(13, 16) + ((parseInt(hex[16], 16) & 3) | 8).toString(16) + hex.slice(17)
+}
+
+/** Outbound X-Client-* trio shared by CN and Intl desktop captures (wb_identity.py desktop_client_headers). */
+function wbClientHeaders(site) {
+  return { 'X-Client-Version': site.app, 'X-Client-Platform': 'windows', 'X-Client-Product': site.ai ? 'workbuddy-ai' : 'WorkBuddy' }
+}
+
+/** Link headers of desktop auxiliary calls (refresh): traceparent + three-part b3, no parent span. */
+async function wbAuxTraceHeaders() {
+  const trace = await wbIdentityId(), span = await wbRandomHex(16)
+  return { 'X-Trace-ID': trace, traceparent: '00-' + trace + '-' + span + '-01', b3: trace + '-' + span + '-1', 'X-B3-TraceId': trace, 'X-B3-SpanId': span, 'X-B3-Sampled': '1' }
 }
 
 async function wbIdentityTrace(vscode) {
@@ -68,7 +79,7 @@ async function wbBuildIdentityHeaders(site, account, ids, model) {
     Object.assign(headers, {
       'X-Agent-Purpose': 'conversation', 'X-Agent-Runtime': 'other', 'X-Agent-Core': 'agent-cli',
       'X-Root-Request-ID': turn, 'X-Private-Data': account.enterpriseId ? 'true' : 'false',
-      'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': '7.2.0',
+      'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': WB_OPENAI_SDK,
       'X-Stainless-OS': WB_SDK_OS, 'X-Stainless-Arch': WB_SDK_ARCH, 'X-Stainless-Runtime': 'node',
       'X-Stainless-Runtime-Version': WB_SDK_NODE, 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '1200',
     })

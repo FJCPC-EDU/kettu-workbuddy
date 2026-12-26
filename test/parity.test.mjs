@@ -30,7 +30,7 @@ function requestOf(fetchCalls, urlFragment) {
 
 for (const build of [
   { site: 'workbuddy', endpoint: 'https://copilot.tencent.com', app: '5.13.2', cli: '2.185.0', appName: 'WorkBuddy', language: 'zh', electron: 'WorkBuddy' },
-  { site: 'workbuddy-ai', endpoint: 'https://www.workbuddy.ai', app: '5.12.5', cli: '2.181.0', appName: 'workbuddy-ai', language: 'en', electron: 'WorkBuddyAI' },
+  { site: 'workbuddy-ai', endpoint: 'https://www.workbuddy.ai', app: '5.13.4', cli: '2.185.0', appName: 'workbuddy-ai', language: 'en', electron: 'WorkBuddyAI' },
 ]) test('endpoint headers, 400 retry and billing match official per-endpoint policy: ' + build.site, async () => {
   const a = makeAccount({ site: build.site, enterpriseId: 'ent-parity' })
   let opens = 0
@@ -157,17 +157,23 @@ test('401 renewal rebuilds complete chat headers with only the new authorization
   assert.equal(calls.length, 2)
   assert.equal(calls[1].init.headers.Authorization, 'Bearer fresh-parity-access')
   const ids = ['X-Conversation-Message-ID', 'X-Request-ID']
+  // Every upstream attempt gets fresh message and link/trace headers; everything else is rebuilt identically.
+  const trace = ['X-Trace-ID', 'X-B3-TraceId', 'X-B3-SpanId', 'X-B3-ParentSpanId', 'traceparent', 'b3']
   for (const [key, value] of Object.entries(calls[0].init.headers)) {
     if (key === 'Authorization') continue
     if (ids.includes(key)) assert.match(calls[1].init.headers[key], /^[a-f0-9]{32}$/)
+    else if (trace.includes(key)) assert.notEqual(calls[1].init.headers[key], value, key)
     else assert.equal(calls[1].init.headers[key], value, key)
   }
+  assert.equal(calls[1].init.headers['X-Agent-Core'], 'agent-cli')
+  assert.equal(calls[1].init.headers['X-Client-Product'], 'WorkBuddy')
+  assert.equal(JSON.parse(calls[1].init.body).cache_retention, 'long')
   assert.equal(plugin.store.get('account:' + a.id).expired, false)
   assert.equal(plugin.notifications.length, 0)
 })
 
 test('personal billing resource calls keep their own official short UA', async () => {
-  for (const [site, app, language] of [['workbuddy', '5.13.2', 'zh'], ['workbuddy-ai', '5.12.5', 'en']]) {
+  for (const [site, app, language] of [['workbuddy', '5.13.2', 'zh'], ['workbuddy-ai', '5.13.4', 'en']]) {
     const a = makeAccount({ site })
     const p = await boot({ storage: storageWithAccounts([a]) })
     await p.sendFromPanel({ type: 'account.refresh', id: a.id })

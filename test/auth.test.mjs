@@ -148,8 +148,18 @@ test('an access token near its end is renewed and saved before a request', async
     const path = new URL(url).pathname
     if (path === '/v2/plugin/auth/token/refresh') {
       assert.equal(init.headers['X-Refresh-Token'], old.refresh)
-      assert.equal(init.headers['X-Auth-Refresh-Source'], 'plugin')
+      assert.equal(init.headers['X-Auth-Refresh-Source'], 'workbuddy')
       assert.equal(init.headers['X-Domain'], 'copilot.tencent.com')
+      assert.equal(init.headers['X-Client-Version'], '5.13.2')
+      assert.equal(init.headers['X-Client-Platform'], 'windows')
+      assert.equal(init.headers['X-Client-Product'], 'WorkBuddy')
+      assert.match(init.headers['X-Trace-ID'], /^[a-f0-9]{32}$/)
+      assert.equal(init.headers['X-B3-TraceId'], init.headers['X-Trace-ID'])
+      assert.match(init.headers['X-B3-SpanId'], /^[a-f0-9]{16}$/)
+      assert.equal(init.headers.b3, init.headers['X-Trace-ID'] + '-' + init.headers['X-B3-SpanId'] + '-1')
+      assert.equal(init.headers.traceparent, '00-' + init.headers['X-Trace-ID'] + '-' + init.headers['X-B3-SpanId'] + '-01')
+      assert.equal(init.headers['X-B3-ParentSpanId'], undefined, 'refresh link headers carry no parent span')
+      assert.equal(init.headers['X-Device-Token'], undefined, 'no device token is invented when the account has none')
       return apiResponse({ accessToken: 'new-access-bbbb', refreshToken: 'new-refresh-bbbb', expiresIn: 3600, refreshExpiresIn: 2592000 })
     }
     if (path === '/v2/billing/meter/checkin-activity-status') {
