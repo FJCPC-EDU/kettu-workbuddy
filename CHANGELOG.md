@@ -4,6 +4,20 @@
 
 （下个版本）
 
+## 0.4.15 — 2026-12-26（未发布）
+
+- **P0 修复 QuickJS 2 秒事件时限崩溃**：长上下文（数 MB）流式聊天在插件宿主里同步超时导致插件被禁用。根因是 QuickJS 解释执行的逐字符循环：`wbEstimateTokens`（每字计数，2.7 MB 约 1.8–3.7 秒）在路由与聊天尝试里各算一次（同一事件内约 2 秒）、`wbForwardBytes`（逐字 UTF-8 字节统计）、`wbUnflag` 逐条正则替换，以及非流式 SSE 合并反复从头扫描增长字符串（O(n²)）。改为 ASCII 快路径 + 正则计数 `wbEstimateTokens`、正则精确 `wbForwardBytes`、单遍合并正则 `wbUnflagged`、有界签名哈希、共享上下文统计（每请求只算一次）、增量 SSE 行切分与增量 OpenAI/Anthropic 合并（`wbSseLines` / `wbJoinState` / `wbAnthropicJoinState` / `wbSseFeed`）以及大请求体大小判断短路；协议行为与既有测试不变。新增 `test/forward-stress.test.mjs`（多 MB 请求体、超长 SSE、巨型单行、bodyHandle、上下文公式、unflag 等价），并用真实 QuickJS 宿主脚本核对单步事件耗时由 >2000 ms 降至约 200–630 ms。
+- **路由吊销与冷却展示（hub v2.8.8 对齐）**：401 + 12153/revoked 或 invalid_grant/refresh revoked 后自动把账号持久化为路由关闭并标注「会话已吊销」（`autoDisabled`），启动时归一化历史吊销账号；重新登录成功自动恢复（手动关闭的账号不会被打开），手动打开开关也清除标记。面板账号卡新增「路由冷却」行（冷却至何时 + 原因），概览/状态输出与 `accounts` 工具汇总冷却与暂停路由信息；`status` 原生视图新增路由冷却字段。
+- **指纹对齐**：CLI 2.191.3 → 2.191.9（UA / CodeBuddy 同步），非 VSCode 的 X-Stainless-Package-Version 7.2.0 → 7.39.0（= WB_OPENAI_SDK），桌面国际版 5.13.4（build.app 同步）、CLI 2.185.0。桌面聊天头对齐兼容档：X-Agent-Core `agent-cli`、X-Client-Version/Platform/Product、X-Root-Request-ID、B3 四段 + traceparent、baggage；桌面与 CLI 聊天体注入 `cache_retention: "long"`（VSCode 保持原体；沙箱无 gzip 未做压缩）。续期请求补齐 X-Client-* 三件套与 traceparent/三段 b3/X-B3-*，X-Auth-Refresh-Source 国内 `workbuddy` / 国际 `plugin`；仅账号带真实 `deviceToken` 时透传 X-Device-Token，不伪造。
+- **429 / 14017 试用未激活**：新增分类 `trial-not-activated`（识别顶层 / error.code / error.data.code / data.code 与 "trial version is not yet activated" 文案，默认 600 秒软冷却）；国际版账号命中时按 hub `activate_intl_trial` 链路按需激活（GET 海外注册页 → 缺地区时取白名单地区优先 SG 提交 → 复查注册页 → POST `/billing/ide/trial` 领一次性试用包，每 uid 600 秒冷却），成功后清除阻塞并重试同一账号一次，国际版聊天与非聊天中转循环均支持；失败原因记录日志。新增 `test/trial.test.mjs`。
+- **受限账号定时签到暂停**：`restricted` 账号不再参与定时自动签到（定时任务同样暂停），仍允许面板/工具手动单账号签到与手动任务；新增测试锁住。
+- **视频防重复扣费**：提交前在任务表同步占用 `submitting` 占位并落盘（计入并发上限 3 与未完成上限 20；重载读回为 `lost` 并提示可能已扣费）；同一参数指纹仍在进行（submitting / queued / running）的重复提交直接返回已有任务（202）；明确 4xx 拒绝移除占位，5xx / 网络 / 无法解析的 2xx 等结果不确定的提交保留 `failed` 任务并提示「提交结果不确定（上游可能已受理并扣费）」。新增 `test/media-video-dupe.test.mjs`。
+- **任务进度原子落盘**：任务进度 checkpoint 将运行状态与任务记录合并写入单个 storage key `task-checkpoint`（一次 `storage.set`），每账号完成进度同样原子写入；任务结束时同步写入 `runstate` 并清除 checkpoint；插件重载时恢复未完成的 state + job 后标为「已中断」，过期的 checkpoint 不会覆盖已完成任务。新增 `test/task-checkpoint.test.mjs`。
+- **默认保留免费 / 基础模型**：新增测试断言默认 `prefs.models` 为 `null` 时 /v3/config 的全部可用模型（含 rate 0 免费与低价基础模型）都写入供应商且不丢失。
+- **状态页改为 Kettu 原生详情视图**：移除 `page: true` 的自定义 `page` 视图，改为原生 `status`（`kind: "detail"`，`page: true`，icon `sparkles`）；`view.data` 新增 `status`（只读快照：运行状态、实际转发地址、账号总数 / 可用 / 今日签到 / 积分合计 / 启用路由账号数、模型供应商注入状态、路由冷却、插件版本，中英双语，`refreshSeconds: 30`），`view.action` 处理 `refresh`（重新 `wbEnsureProviders(false)` + `wbBuildSnapshot` 并返回 notice）。保留 `panel` 自定义视图（`sidebar.page` 槽位 id `workbuddy`）、`live-usage` 侧栏视图及 `overview` / `live-usage-overview` 回退列表。新增 `test/status-view.test.mjs`。
+- **文案口语化**：把「本机模型转发地址」的确认提示改为「待注入 / 还差一步，模型才能注入」，说明 Kettu 输入框没有保存按钮、在末尾加个 `/` 再点一下别处即自动注入（面板中英文、状态行未注入提示、插件设置说明、about、README 同步）。
+- 版本 0.4.14 → 0.4.15；同步 `plugin.json`、`package.json`、`src/00-core.js`、`scripts/preview.mjs`、`README.md` 与重新生成的 `sh.kettu/main.js`。
+
 ## 0.4.14 — 2026-12-26（未发布）
 
 - **实时任务列表**：新增 `src/31-tasks-live.js` 与面板「任务」页内嵌的实时任务列表卡片——打开任务页时每 15 秒只读拉取成长任务、小程序任务与运营活动任务（`/portal/activity/tasks`，星巴克协作 / 记者节福利），显示进度条、可领奖 / 可执行 / 需手动 / 已领奖状态、奖励与按账号汇总（能量 / 连登 / 猫猫）；失败按 `restricted` / `auth` / `rate` / `network` / `upstream` 分类，临时失败保留上次结果并标 `stale`；支持单任务「执行 / 领取」与活动任务「领取活动奖励」；新增只读智能体工具 `task_list`。

@@ -65,7 +65,7 @@ function wbStatusProviderText(snap, siteId, t, en) {
   if (!p) return name + sep + t('not injected', '未注入')
   if (!p.enabled) return name + sep + t('disabled', '未启用')
   if (!p.registered) {
-    if (p.needsRelayOrigin) return name + sep + t('relay origin needs confirmation', '待确认本机转发地址')
+    if (p.needsRelayOrigin) return name + sep + t('relay origin not confirmed yet', '待注入（本机转发地址未确认）')
     return name + sep + t('not injected', '未注入') + (p.lastError ? ' (' + wbHead(String(p.lastError), 80) + ')' : '')
   }
   if (p.placeholder === 'login') return name + sep + t('waiting for sign-in', '等待登录账号')
@@ -353,7 +353,7 @@ exports.status = async () => {
     const stateText = !p.enabled
       ? '未启用'
       : !p.registered
-        ? '未注入' + (p.needsRelayOrigin ? '（请在插件页保存一次本机模型转发地址 ' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
+        ? '未注入' + (p.needsRelayOrigin ? '（打开 市场 → WorkBuddy → 设置，在「本机模型转发地址」末尾加个 / 再点一下别处，就会自动注入：' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
         : p.placeholder === 'login'
           ? '已注入占位（等待登录账号）'
           : p.placeholder === 'no-model'
