@@ -176,6 +176,11 @@ async function wbMarkExpiredOnce(account, reason) {
     latest.expiredNotifiedAt = latest.expiredNotifiedAt || Date.now()
     latest.updatedAt = Date.now()
     await wbStoreSet('account:' + latest.id, latest)
+    // A sign-in revoked upstream (invalid_grant / refresh token revoked / 12153 revoked) also
+    // switches the account's chat routing off persistently, so it is not retried every request.
+    if (wbRevokedReason(String(reason || '') + ' ' + String(latest.lastError || ''))) {
+      await wbRouteSetAutoDisabled(latest.id, true, latest.expiredReason || reason || 'revoked').catch(() => {})
+    }
     if (notify) await wbNotify('WorkBuddy 账号已过期', wbScrubText(
       (latest.name || latest.id) + '（' + wbSite(latest.site).nameZh + '，插件 ' + WB_VERSION + '）：' + latest.expiredReason, latest),
       'kettu-workbuddy-expired-' + latest.id)
@@ -465,6 +470,8 @@ async function wbLoginPoll(login) {
   delete account.kind
   delete account.key
   await wbSaveAccount(account)
+  // Signing in again clears an automatic routing-off left by an earlier revoked sign-in.
+  await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
   await wbRemoveLogin(login.id)
   await wbLog('已登录账号 ' + account.name + '（' + site.nameZh + '）', 'ok', account)
   return { status: 'done', account: account }

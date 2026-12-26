@@ -170,7 +170,7 @@ async function wbBuildSnapshot() {
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, taskList, mediaTasks] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, taskList, mediaTasks, routingState] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -180,8 +180,18 @@ async function wbBuildSnapshot() {
     wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
     wbTaskListSnapshot(),
     wbMediaTasksListPublic(),
+    wbStoreGet('routing-state', {}),
   ])
-  const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(settings.routing, a.id) }))
+  const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const accounts = rawAccounts.map((a) => {
+    const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
+    return Object.assign(wbPublicAccount(a), {
+      routingEnabled: wbRouteAccountEnabled(settings.routing, a.id),
+      routingBlocks: blocksByAccount[a.id] || [],
+      routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
+      routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
+    })
+  })
   const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
@@ -398,7 +408,10 @@ async function wbHandleUiMessage(message, frame) {
     await wbSavePrefs((current) => {
       const routing = wbRoutePrefs(current.routing)
       const prev = routing.accounts[id] || { enabled: true, order: 0, weight: 1, models: {} }
-      routing.accounts[id] = Object.assign({}, prev, { enabled: enabled })
+      const next = Object.assign({}, prev, { enabled: enabled })
+      // A manual switch-on clears the automatic revoked-account flag.
+      if (enabled) { delete next.autoDisabled; delete next.autoDisabledReason; delete next.autoDisabledAt }
+      routing.accounts[id] = next
       return { routing: routing }
     })
     return await snapReply()

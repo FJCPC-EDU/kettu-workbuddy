@@ -34,6 +34,13 @@ function wbRoutePrefs(raw) {
       if (typeof v.available === 'boolean') m.available = v.available
       row.models[model.slice(0, 150)] = m
     }
+    // Set only when routing was switched off automatically because upstream revoked the sign-in;
+    // cleared when the account signs in again (a manual off switch has no flag).
+    if (a.autoDisabled === true) {
+      row.autoDisabled = true
+      if (typeof a.autoDisabledReason === 'string' && a.autoDisabledReason) row.autoDisabledReason = a.autoDisabledReason.slice(0, 120)
+      if (typeof a.autoDisabledAt === 'number' && Number.isFinite(a.autoDisabledAt)) row.autoDisabledAt = a.autoDisabledAt
+    }
     out.accounts[id.slice(0, 100)] = row
   }
   out.manual = {}
@@ -101,10 +108,113 @@ function wbRouteRefusal(status, headers, text) {
 
 async function wbRouteBlock(account, model, refusal) {
   if (!refusal) return
+  // A revoked sign-in stays off for routing (persisted in prefs) until the user signs in again.
+  if (refusal.reason === 'revoked' && account && account.id) {
+    await wbRouteSetAutoDisabled(account.id, true, 'revoked')
+    await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 撤销', { status: 401, signInGone: true })).catch(() => {})
+  }
   return wbRouteAtomic(async (d) => {
     d.blocks[account.id + '|' + (refusal.scope === 'model' ? model : '*')] = { reason: refusal.reason, until: refusal.until || 0, at: Date.now(), balanceAt: Number((account.credits || {}).at) || 0, loginAt: account.loginAt || 0 }
     await wbRoutePersist(d)
   })
+}
+
+/** Words that mean WorkBuddy revoked the sign-in (refresh token revoked / invalid_grant / 12153 revoked). */
+function wbRevokedReason(text) {
+  const s = String(text || '').toLowerCase()
+  if (!s) return false
+  if (/invalid_grant|refresh[ _-]?token[ _-]?revoked|refresh token revoked|token has been revoked|externalrevocation/.test(s)) return true
+  return /revoked|撤销|吊销/.test(s) && /refresh|grant|token|续期|登录|会话/.test(s)
+}
+
+/**
+ * Persists routing on/off for a revoked account. `disabled = true` switches chat routing off
+ * with an `autoDisabled` flag; `disabled = false` restores routing only when that flag is set
+ * (a manual off switch is never turned back on by signing in).
+ */
+async function wbRouteSetAutoDisabled(accountId, disabled, reason) {
+  if (!accountId) return false
+  let changed = false
+  await wbSavePrefs((current) => {
+    const routing = wbRoutePrefs(current.routing)
+    const prev = routing.accounts[accountId] || { enabled: true, order: 0, weight: 1, models: {} }
+    if (disabled) {
+      // Already off (either auto-disabled earlier or manually switched off): leave the flag as it is.
+      if (prev.enabled === false) return { routing: routing }
+      routing.accounts[accountId] = Object.assign({}, prev, { enabled: false, autoDisabled: true, autoDisabledReason: String(reason || 'revoked').slice(0, 120), autoDisabledAt: Date.now() })
+      changed = true
+    } else {
+      if (prev.autoDisabled !== true) return { routing: routing }
+      const next = Object.assign({}, prev, { enabled: true })
+      delete next.autoDisabled
+      delete next.autoDisabledReason
+      delete next.autoDisabledAt
+      routing.accounts[accountId] = next
+      changed = true
+    }
+    return { routing: routing }
+  })
+  return changed
+}
+
+const WB_ROUTE_REASON_LABELS = {
+  'rate-limit': '上游限流',
+  'balance-exhausted': '积分耗尽',
+  'balance-empty': '积分不足',
+  'model-quota': '模型额度用满',
+  'model-offline': '模型已下线',
+  authentication: '登录凭证失效',
+  revoked: '会话已吊销',
+  restricted: '账号受限',
+  'quota-state-capacity': '额度状态容量上限',
+}
+
+function wbRouteReasonLabel(reason) {
+  return WB_ROUTE_REASON_LABELS[String(reason || '')] || String(reason || '限制')
+}
+
+/** Active routing blocks per account id from the routing-state record (expired / recovered ones left out). */
+function wbRouteActiveBlocks(routingState, accounts, now) {
+  const out = {}
+  const blocks = routingState && routingState.blocks && typeof routingState.blocks === 'object' ? routingState.blocks : {}
+  for (const a of accounts || []) {
+    if (!a || !a.id) continue
+    const list = []
+    for (const key of Object.keys(blocks)) {
+      const cut = key.indexOf('|')
+      if (cut < 0 || key.slice(0, cut) !== a.id) continue
+      const b = blocks[key]
+      if (!b || typeof b !== 'object') continue
+      const model = key.slice(cut + 1)
+      if (b.until && now >= b.until) continue
+      if ((a.loginAt || 0) > (b.loginAt || 0)) continue
+      const bal = a.credits || {}
+      if (b.reason === 'balance-exhausted' && bal.at > b.balanceAt && bal.at >= b.at && bal.total > 0) continue
+      list.push({ model: model === '*' ? '' : model, reason: String(b.reason || ''), label: wbRouteReasonLabel(b.reason), until: Number(b.until) || 0, at: Number(b.at) || 0 })
+    }
+    list.sort((x, y) => (y.until || Infinity) - (x.until || Infinity) || x.model.localeCompare(y.model))
+    if (list.length) out[a.id] = list
+  }
+  return out
+}
+
+/** "MM-DD HH:MM" when not today, else "HH:MM" (Beijing time), for cooldown summaries. */
+function wbRouteWhenText(until, now) {
+  const at = Number(until) || 0
+  if (!at) return ''
+  return wbDay(at) === wbDay(now) ? wbClock(at) : wbDay(at) + ' ' + wbClock(at)
+}
+
+/** One-line cooldown / reset summary of an account's active routing blocks, for status views and tools. */
+function wbRouteBlocksText(blocks, now) {
+  const at = now === undefined ? Date.now() : now
+  const parts = []
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    const who = b.model ? '模型 ' + b.model : '账号'
+    if (b.until && b.until > at) parts.push(who + ' 冷却至 ' + wbRouteWhenText(b.until, at) + '（' + wbRouteReasonLabel(b.reason) + '）')
+    else parts.push(who + ' 已暂停路由（' + wbRouteReasonLabel(b.reason) + '，重新登录或手动启用后恢复）')
+  }
+  return parts.join('；')
 }
 
 function wbRouteBlocked(d, a, model, now) {
@@ -130,6 +240,23 @@ async function wbRouteRecover(id) {
 function wbRouteAccountEnabled(routing, id) {
   const opt = routing && routing.accounts && routing.accounts[id]
   return !opt || opt.enabled !== false
+}
+
+/** Boot normalization: accounts whose sign-in was revoked upstream get persistent routing off. */
+async function wbNormalizeRevokedAccounts() {
+  try {
+    const accounts = await wbListAccounts()
+    for (const a of accounts) {
+      if (!a || !a.expired) continue
+      if (!wbRevokedReason(String(a.expiredReason || '') + ' ' + String(a.lastError || ''))) continue
+      const prefs = await wbLoadPrefs()
+      const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
+      if (opt && opt.enabled === false && opt.autoDisabled === true) continue
+      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked')
+    }
+  } catch (e) {
+    console.error('normalize revoked accounts: ' + (e && e.message))
+  }
 }
 
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */

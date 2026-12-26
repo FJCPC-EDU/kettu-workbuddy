@@ -9,14 +9,20 @@ function wbOverviewData(snap) {
   const today = wbDay()
   for (const a of snap.accounts) {
     const routingOn = a.routingEnabled !== false
+    const badges = [
+      { text: a.expired ? '已过期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
+      { text: a.siteShort, tone: 'info' },
+    ]
+    if (a.routingAutoDisabled) badges.push({ text: '会话已吊销', tone: 'danger' })
+    else if (a.routingBlocks && a.routingBlocks.length) {
+      const b = a.routingBlocks[0]
+      badges.push({ text: b.until ? '冷却至 ' + wbRouteWhenText(b.until, snap.now) + '（' + wbRouteReasonLabel(b.reason) + '）' : '已暂停路由（' + wbRouteReasonLabel(b.reason) + '）', tone: 'warning' })
+    }
     rows.push({
       id: 'acc:' + a.id,
       title: a.name,
       subtitle: a.siteName + (a.credits ? ' · 积分 ' + a.credits.total : '') + (a.streak ? ' · 连登 ' + a.streak.days + ' 天' : ''),
-      badges: [
-        { text: a.expired ? '已过期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
-        { text: a.siteShort, tone: 'info' },
-      ],
+      badges: badges,
       end: a.checkin && a.checkin.day === today ? wbCheckinLabel(a.checkin) : '今日未签到',
     })
   }
@@ -129,9 +135,25 @@ function wbToolAccountsText(accounts) {
 }
 
 exports.accounts = async () => {
-  const [rawAccounts, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
-  const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
-  return wbToolAccountsText(accounts)
+  const [rawAccounts, prefs, routingState] = await Promise.all([wbListAccounts(), wbLoadPrefs(), wbStoreGet('routing-state', {})])
+  const now = Date.now()
+  const blockMap = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const accounts = rawAccounts.map((a) => {
+    const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
+    return Object.assign(wbPublicAccount(a), {
+      routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id),
+      routingBlocks: blockMap[a.id] || [],
+      routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
+    })
+  })
+  let text = wbToolAccountsText(accounts)
+  const notes = []
+  for (const a of accounts) {
+    if (a.routingAutoDisabled) notes.push('- ' + a.name + '：登录已被 WorkBuddy 吊销，会话路由已自动停用（重新登录后自动恢复）')
+    else if (a.routingBlocks.length) notes.push('- ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, now))
+  }
+  if (notes.length) text += '\n路由状态：\n' + notes.join('\n')
+  return text
 }
 
 exports.checkin = async (args) => {
@@ -215,6 +237,10 @@ exports.status = async () => {
               : '已接入转发（' + p.models + ' 个模型，来自模型目录' + (p.catalogStale ? '；上次刷新失败：' + (p.lastError || '') : '') + '）'
     lines.push('模型供应商 ' + p.name + '：' + stateText)
   }
+  for (const a of snap.accounts) {
+    if (a.routingAutoDisabled) lines.push('路由自动停用 ' + a.name + '：登录已被 WorkBuddy 吊销，重新登录后自动恢复')
+    else if (a.routingBlocks && a.routingBlocks.length) lines.push('路由冷却 ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, snap.now))
+  }
   if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')
   return lines.join('\n')
 }
@@ -222,6 +248,7 @@ exports.status = async () => {
 // ---- boot --------------------------------------------------------------------
 
 wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message)))
+wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
 // The listener must be open before anything else: providers.register validates baseUrl
 // against the server the user typed in `relay_origin`, so start it first and then inject.
 wbForwardStart()

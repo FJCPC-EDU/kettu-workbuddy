@@ -112,6 +112,9 @@ const STR = {
     routingToggleAria: '切换账号 {name} 的会话路由启用状态',
     routingOnTitle: '当前已启用会话路由，点击改为未启用（仅签到、任务和自动续签）',
     routingOffTitle: '当前未启用会话路由（仅签到、任务和自动续签），点击启用会话路由',
+    cooldownLabel: '路由冷却', cooldownLine: '路由冷却：{text}', cooldownUntil: '{who} 冷却至 {time}（{reason}）', cooldownPaused: '{who} 已暂停路由（{reason}）', cooldownAccount: '账号', cooldownModel: '模型 {model}',
+    sessionRevokedBadge: '会话已吊销', sessionRevokedHint: '登录已被 WorkBuddy 吊销，会话路由已自动停用；重新登录后自动恢复。',
+    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonModelQuota: '模型额度用满', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonOther: '{reason}',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
     neverChecked: '今日未签到',
@@ -376,6 +379,9 @@ const STR = {
     routingToggleAria: 'Toggle chat routing for account {name}',
     routingOnTitle: 'Chat routing enabled; click to disable (check-in, tasks and token renewal still run)',
     routingOffTitle: 'Chat routing disabled (check-in, tasks and token renewal still run); click to enable',
+    cooldownLabel: 'Routing cooldown', cooldownLine: 'Routing cooldown: {text}', cooldownUntil: '{who} cooling until {time} ({reason})', cooldownPaused: '{who} routing paused ({reason})', cooldownAccount: 'Account', cooldownModel: 'Model {model}',
+    sessionRevokedBadge: 'Session revoked', sessionRevokedHint: 'WorkBuddy revoked this sign-in; chat routing was switched off automatically and comes back after signing in again.',
+    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonModelQuota: 'model quota reached', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonOther: '{reason}',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
     neverChecked: 'Not checked in today',
@@ -1011,7 +1017,26 @@ function accountRoutingEnabled(a) {
   return !opt || opt.enabled !== false
 }
 
+const COOLDOWN_REASON_KEYS = {
+  'rate-limit': 'coolReasonRateLimit', 'balance-exhausted': 'coolReasonBalance', 'balance-empty': 'coolReasonBalanceEmpty',
+  'model-quota': 'coolReasonModelQuota', 'model-offline': 'coolReasonModelOffline', authentication: 'coolReasonAuth',
+  revoked: 'coolReasonRevoked', restricted: 'coolReasonRestricted', 'quota-state-capacity': 'coolReasonCapacity',
+}
+
+function cooldownSummary(a, now) {
+  const list = Array.isArray(a.routingBlocks) ? a.routingBlocks : []
+  const parts = []
+  for (const b of list) {
+    const who = b.model ? t('cooldownModel', { model: b.model }) : t('cooldownAccount')
+    const key = COOLDOWN_REASON_KEYS[b.reason]
+    const reason = key ? t(key) : t('coolReasonOther', { reason: b.label || b.reason || '' })
+    parts.push(b.until && b.until > now ? t('cooldownUntil', { who: who, time: fmtTime(b.until), reason: reason }) : t('cooldownPaused', { who: who, reason: reason }))
+  }
+  return parts.join('；')
+}
+
 function renderAccountCard(a) {
+  const now = state.snap && typeof state.snap.now === 'number' ? state.snap.now : Date.now()
   const expired = !!a.expired
   const routingOn = accountRoutingEnabled(a)
   const toggling = state.togglingRouting.has(a.id)
@@ -1039,6 +1064,7 @@ function renderAccountCard(a) {
         ? el('span', { class: 'badge success', text: t('normal') })
         : el('span', { class: 'badge warning', text: t('routingOffBadge') }),
   ]
+  if (a.routingAutoDisabled) badges.push(el('span', { class: 'badge danger', text: t('sessionRevokedBadge'), title: t('sessionRevokedHint') }))
   if (a.enterprise) badges.push(el('span', { class: 'badge warning', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
   if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') + (a.keyTail ? ' …' + a.keyTail : '') }))
 
@@ -1048,7 +1074,7 @@ function renderAccountCard(a) {
     disabled: toggling,
     'aria-pressed': String(routingOn),
     'aria-label': t('routingToggleAria', { name: a.name }),
-    title: t(routingOn ? 'routingOnTitle' : 'routingOffTitle'),
+    title: routingOn ? t('routingOnTitle') : a.routingAutoDisabled ? t('sessionRevokedHint') : t('routingOffTitle'),
     on: {
       click: () => {
         if (state.togglingRouting.has(a.id)) return
@@ -1142,6 +1168,7 @@ function renderAccountCard(a) {
     a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
     a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
+    cooldownSummary(a, now) ? el('div', { class: 'account-cooldown', role: 'note', text: t('cooldownLine', { text: cooldownSummary(a, now) }) }) : null,
     el('div', { class: 'account-actions' }, actions),
   )
 }
