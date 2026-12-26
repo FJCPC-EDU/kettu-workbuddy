@@ -534,12 +534,14 @@ async function wbRemoveLogin(id) {
 
 // ---- job record --------------------------------------------------------------
 
-async function wbSaveJob(job) {
-  if (!job) {
-    await wbStoreDel('job')
-    return
-  }
-  const slim = {
+// ---- atomic task checkpoint ----------------------------------------------------
+// state (daily/reports/shares/restricted) and the job record are written together in ONE
+// storage.set under task-checkpoint. A crash or reload can never leave one half updated
+// without the other; wbBootJob restores the newer pair and marks the job interrupted.
+const WB_TASK_CHECKPOINT_KEY = 'task-checkpoint'
+
+function wbSlimJob(job) {
+  return {
     id: job.id,
     kind: job.kind,
     action: job.action || '',
@@ -558,6 +560,28 @@ async function wbSaveJob(job) {
       at: r.at || 0,
     })),
   }
+}
+
+/** Atomically writes the task progress checkpoint: run state + slim job in a single storage.set. */
+async function wbSaveTaskCheckpoint(state, job) {
+  await wbStoreSet(WB_TASK_CHECKPOINT_KEY, { at: Date.now(), state: state, job: wbSlimJob(job) })
+}
+
+async function wbReadTaskCheckpoint() {
+  const cp = await wbStoreGet(WB_TASK_CHECKPOINT_KEY, null)
+  return cp && typeof cp === 'object' && cp.job && cp.job.id ? cp : null
+}
+
+async function wbDelTaskCheckpoint() {
+  await wbStoreDel(WB_TASK_CHECKPOINT_KEY)
+}
+
+async function wbSaveJob(job) {
+  if (!job) {
+    await wbStoreDel('job')
+    return
+  }
+  const slim = wbSlimJob(job)
   await wbStoreSet('job', slim)
   return slim
 }
@@ -8769,9 +8793,9 @@ async function wbRunJobAccount(job, account, settings, state) {
     salt: state.salt,
     trigger: job.trigger || 'manual',
     task: job.task || '',
+    // Atomic: progress state and job record land together in one storage.set.
     checkpoint: async () => {
-      await wbSaveState(state)
-      await wbSaveJob(job)
+      await wbSaveTaskCheckpoint(state, job)
     },
     note: async (text, level) => {
       await wbLog(text, level || 'info', account)
@@ -8840,10 +8864,7 @@ async function wbStartJob(opts) {
         try {
           result = await wbRunJobAccount(job, fresh, settings, state)
         } catch (e) {
-          if (e && e.restricted === true && job.trigger !== 'manual') {
-            state.restricted[fresh.id] = wbDay()
-            await wbSaveState(state)
-          }
+          if (e && e.restricted === true && job.trigger !== 'manual') state.restricted[fresh.id] = wbDay()
           await wbNoteAccountError(fresh, e)
           result = { ok: false, text: wbScrubText(e && e.message ? e.message : String(e), fresh) }
         }
@@ -8856,14 +8877,18 @@ async function wbStartJob(opts) {
           at: Date.now(),
         })
         job.progress.done++
-        await wbSaveJob(job)
+        // One atomic write for the updated state (e.g. restricted) and the job result.
+        await wbSaveTaskCheckpoint(state, job)
         await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
         if (job.progress.done < job.progress.total) await wbSleep(300)
       }
+      // Mirror the final state to runstate before wbNoteSlot merges the slot into it.
+      await wbSaveState(state)
       const failed = job.results.filter((r) => !r.ok).length
       job.state = failed === 0 ? 'done' : failed === job.results.length ? 'failed' : 'partial'
       await wbNoteSlot(job.slot, job.state !== 'failed')
     } catch (e) {
+      await wbSaveState(state).catch(() => {})
       job.state = 'failed'
       job.message = wbScrubText(e && e.message ? e.message : String(e), null)
       await wbNoteSlot(job.slot, false)
@@ -8871,6 +8896,7 @@ async function wbStartJob(opts) {
       job.finishedAt = Date.now()
       if (!job.message) job.message = wbJobMessage(job)
       await wbSaveJob(job)
+      await wbDelTaskCheckpoint().catch(() => {})
       await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
       try {
         await kettu.call('views.refresh', { view: 'overview' })
@@ -8892,13 +8918,28 @@ async function wbStartJob(opts) {
 /** Marks a job left "running" by a previous script instance as interrupted. */
 async function wbBootJob() {
   const stored = await wbReadJob()
-  if (stored && stored.state === 'running') {
-    stored.state = 'interrupted'
-    stored.finishedAt = Date.now()
-    stored.message = '插件重载或 Kettu 退出时任务被中断'
-    await wbSaveJob(stored)
+  let job = stored
+  // Recover the atomic progress checkpoint left by a job that was running when the plugin
+  // stopped: restore state and job together, then mark the job interrupted.
+  const cp = await wbReadTaskCheckpoint().catch(() => null)
+  if (cp) {
+    const cpJob = cp.job
+    const finished = stored && stored.id === cpJob.id && stored.state && stored.state !== 'running'
+    const superseded = stored && stored.id !== cpJob.id && stored.finishedAt && stored.finishedAt > (cp.at || 0)
+    if (!finished && !superseded && cpJob.state === 'running' && cp.state && typeof cp.state === 'object') {
+      await wbSaveState(cp.state)
+      job = cpJob
+      await wbSaveJob(job)
+    }
+    await wbDelTaskCheckpoint().catch(() => {})
   }
-  return stored
+  if (job && job.state === 'running') {
+    job.state = 'interrupted'
+    job.finishedAt = Date.now()
+    job.message = '插件重载或 Kettu 退出时任务被中断'
+    await wbSaveJob(job)
+  }
+  return job
 }
 
 let wbStatusLast = { set: false, text: null }

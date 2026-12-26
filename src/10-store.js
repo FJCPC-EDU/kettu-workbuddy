@@ -246,12 +246,14 @@ async function wbRemoveLogin(id) {
 
 // ---- job record --------------------------------------------------------------
 
-async function wbSaveJob(job) {
-  if (!job) {
-    await wbStoreDel('job')
-    return
-  }
-  const slim = {
+// ---- atomic task checkpoint ----------------------------------------------------
+// state (daily/reports/shares/restricted) and the job record are written together in ONE
+// storage.set under task-checkpoint. A crash or reload can never leave one half updated
+// without the other; wbBootJob restores the newer pair and marks the job interrupted.
+const WB_TASK_CHECKPOINT_KEY = 'task-checkpoint'
+
+function wbSlimJob(job) {
+  return {
     id: job.id,
     kind: job.kind,
     action: job.action || '',
@@ -270,6 +272,28 @@ async function wbSaveJob(job) {
       at: r.at || 0,
     })),
   }
+}
+
+/** Atomically writes the task progress checkpoint: run state + slim job in a single storage.set. */
+async function wbSaveTaskCheckpoint(state, job) {
+  await wbStoreSet(WB_TASK_CHECKPOINT_KEY, { at: Date.now(), state: state, job: wbSlimJob(job) })
+}
+
+async function wbReadTaskCheckpoint() {
+  const cp = await wbStoreGet(WB_TASK_CHECKPOINT_KEY, null)
+  return cp && typeof cp === 'object' && cp.job && cp.job.id ? cp : null
+}
+
+async function wbDelTaskCheckpoint() {
+  await wbStoreDel(WB_TASK_CHECKPOINT_KEY)
+}
+
+async function wbSaveJob(job) {
+  if (!job) {
+    await wbStoreDel('job')
+    return
+  }
+  const slim = wbSlimJob(job)
   await wbStoreSet('job', slim)
   return slim
 }
