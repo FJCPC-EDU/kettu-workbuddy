@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.19-1f6feb" alt="版本 0.4.19">
+  <img src="https://img.shields.io/badge/version-0.4.20-1f6feb" alt="版本 0.4.20">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.19 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.20 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -436,6 +436,8 @@ npm run preview      # 用演示数据在 http://127.0.0.1:4183 预览面板（?
 
 ```text
 plugin.json            Kettu 插件清单（权限、设置、视图、槽位、工具）
+LICENSE                MIT 许可（本项目）
+THIRD_PARTY_NOTICES.md 第三方许可声明（参考 / 移植项目的版权行、对应模块与 MIT 许可证全文）
 .kettu/listing.json    Marketplace 上架信息（名称、一行简介、分类、标签、截图、示例、多语言）
 .kettu/screenshots/    上架截图（浅色 / 深色 / 手机宽度，演示数据虚构）
 assets/icon.svg|png    WorkBuddy 鲸鱼 logo 图标
@@ -476,12 +478,13 @@ docs/upgrade-plan.md    0.4.14 功能差距分析与升级计划
 | [magpie-community/plugins · `packages/workbuddy`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy) | MIT | 浏览器登录与令牌续期、每日签到、请求头（`sign` / `chatHeaders` / `cliAgent` / `checkinAgent` / `liveModels` / `sendReports`）、请求包装（`systemOn` / `fitTools` / `withDefaultEffort`）与 `/v3/config` 模型目录解析；`src/20-auth.js`、`src/35-forward.js`（移植自 `packages/workbuddy/index.mjs`）与 `src/40-api.js` 的注释中标注了来源。 |
 | [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus) | MIT | 成长任务与福利的动作流程、任务事件形状（`events.mjs`）、`desktop / web / mp` 客户端通道与技能分享（`skills.mjs`）；对应 `src/30-events.js` 与 `src/50-tasks.js`。 |
 | ↳ workbuddy2api-hub、workbuddy2api-panel、WorkBuddy-Daily | — | 上述 `magpie-workbuddy-plus` 在 README / 源码中致谢并参考的上游项目；本项目沿用其任务事件形状与客户端通道约定，未直接复制其代码。 |
-| [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)（`backend/wb_identity.py` 及 [issue #199](https://github.com/niyouqianma/workbuddy2api-hub/issues/199)） | 以仓库实际声明为准 | 每账号转发身份（VSCode 扩展 / 独立 CLI）的 UA、IDE、专用头、B3 链路与会话 ID 语义，见 `src/33-identity.js`；国内独立 CLI 的风控风险提示也参考其 issue #199。仅作协议参考，未把其源码放入本项目。 |
+| [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)（`backend/wb_identity.py` 及 [issue #199](https://github.com/niyouqianma/workbuddy2api-hub/issues/199)） | MIT（Copyright (c) 2026） | 每账号转发身份（VSCode 扩展 / 独立 CLI）的 UA、IDE、专用头、B3 链路与会话 ID 语义，见 `src/33-identity.js`；国内独立 CLI 的风控风险提示也参考其 issue #199。仅作协议参考，未把其源码放入本项目。 |
 | [yetone/magpie](https://github.com/yetone/magpie) 与 [usemagpie.ai 文档](https://usemagpie.ai/docs/zh/start) | MIT | Magpie 官方 WorkBuddy 插件的请求格式与架构参考（与 `magpie-community/plugins` 的 WorkBuddy 插件对应）。 |
 | [KettuAI/Kettu](https://github.com/KettuAI/Kettu) | AGPL-3.0（`@kettuai/plugin-api` 为 MIT） | Kettu 插件 API（`packages/plugin-api`）、`network.listen` / `network.fetch`、`providers.register`、自定义页面与槽位规范，以及离线测试沙盒夹具的建模依据；本项目仅以插件形式调用这些 API，不包含 Kettu 宿主源码。另见 [插件 API 文档](https://www.kettu.sh/docs/plugins/llms-full.txt)。 |
 
 补充说明：
 
+- **第三方许可**：各参考 / 移植项目的版权行、对应源码模块与 MIT 许可证全文随插件包分发，见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)；本项目自身的 MIT 许可见 [LICENSE](./LICENSE)。
 - **品牌与图标**：WorkBuddy 的名称、鲸鱼 logo 与相关商标归腾讯 / 原厂所有；`assets/icon.svg` / `assets/icon.png` 与 `sh.kettu/icon.svg` 仅用于标识本插件对接的服务，不代表官方认可或合作。
 - **演示数据**：`.kettu/screenshots/` 与 `scripts/demo-models.json` 中的账号、模型名、积分与转发记录为虚构或由公开接口整理，不含任何真实账号信息。
 - **第三方上游**：模型目录、签到、积分与任务数据均来自 WorkBuddy 官方接口，上游协议可能随时变化；本项目不对上游可用性作任何保证。
