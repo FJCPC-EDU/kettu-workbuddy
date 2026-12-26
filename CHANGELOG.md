@@ -1,5 +1,24 @@
 # 更新日志
 
+## 0.5.0 — 2026-12-27（未发布）
+
+**Tier 3 原生型升级（`native` 高权限 + 自带 Go 伴随程序）**：在保持全部既有功能不变的前提下，随包附带一个 Go 单文件原生程序（`sh.kettu/bin/kettu-workbuddy-win32-x64.exe`，源码 `native/`，MIT，无 cgo，约 7 MB），经 Kettu 原生程序通道（stdin/stdout JSON 行，`native.start/send/stop`、`native.message/exited`）与脚本互通。不可用/启动失败/旧版 Kettu 时全部功能自动降级回 0.4.x 行为。
+
+- **`plugin.json`**：新增 `native: { source: "https://github.com/FJCPC-EDU/kettu-workbuddy", start: "demand", headless: true, programs: [{ platform: "win32", arch: "x64", path: "./sh.kettu/bin/kettu-workbuddy-win32-x64.exe" }] }` 与 `native` 权限；版本 0.5.0；中英文 about 更新并保持 ≤ 4000 字符（说明伴随程序、新增能力、安装提示与更新需再次同意）。
+- **原生伴随程序（`native/`，Go 1.22+，`go test ./...`）**：
+  - `info`：枚举网卡，返回主局域网 IPv4 + 全部私有/CGNAT/链路本地 IPv4 列表（含网卡名、掩码，物理网卡优先、APIPA/虚拟网卡靠后）+ 主机名/OS/架构；网卡解析逻辑以注入的接口列表做单测。
+  - `reverse`：本地固定端口反代（Go `net/http`），把 `http://<局域网IP>:57675/workbuddy/v1/...`（无随机段）转发到 Kettu 监听器，由伴随程序在内部加上监听器密钥头 `X-WB-Relay-Secret`，并带真实客户端地址 `X-Real-IP`/`X-Forwarded-For`；支持流式 SSE（逐块刷新）、4 MB 请求体上限、LAN 绑定仅放行回环/私有网段来源。伴随程序**不接触任何账号令牌或用户密钥**。
+  - `importRead`：只读读取用户在面板选择的本地账号导出文件（仅常规文件、≤2 MB、绝对路径）。
+  - `probe`：TCP 端口连通性探测。
+  - 忽略未知/畸形消息；stdin 结束后停止反代并自行退出。
+- **脚本接线（`src/40-native.js`、`src/41-lan.js`）**：`native.start` 单飞 + hello 握手；`native.send` 按 id 关联回复 + 超时兜底（默认 8 s）；`native.exited` 清理挂起请求并按有限次退避（2/4/6 s，最多 3 次）重启，`down` 不再重试；`wbTick` 每分钟检查伴随程序状态、按 10 分钟节流刷新网卡信息并让反代与偏好对齐；检测到的 IP 以 `native-state` 存储以便重启后面板立即显示。构建脚本按平台是否带程序写入 `WB_NATIVE_BUNDLED`，缺程序时直接走 Tier 2 降级。
+- **补齐 1：局域网 IP 自动获取**：不再要求用户手填 `prefs.access.lanIp`；快照与设置页的 `lanIp` 自动取伴随程序读到的主 IP（`lanIpSource: "native"`），`lanIps` 列出可切换的多网卡，面板提供「重新探测」与网卡胶囊；手填仍保留为覆盖（`manual`，留空或 `access.save {auto:true}` 恢复自动）。快照只带 IP 字符串，不含密钥/监听器随机段。
+- **补齐 2：固定地址 `http://<局域网IP>:57675/workbuddy/v1/...`（无随机段）**：局域网访问开启且检测到局域网 IP 时，伴随程序同时监听 `127.0.0.1:<端口>` 与 `<局域网IP>:<端口>`（端口为监听器实际端口，默认 57675），把固定路径转发给 Kettu 监听器；`/workbuddy/v1/...` 与 `/workbuddy/mcp` 仍强制校验用户密钥（Bearer / X-API-Key，缺/错 401），旧 `/<监听器密钥>/workbuddy/...`、`/u/v1/...` 与 `/health` 保持兼容，Kettu 注入的供应商与 MCP 不受影响。宿主插件页「允许局域网访问」开关只控制 Kettu 监听器本身是否绑定 `0.0.0.0`，不控制伴随程序反代（脚本读不到该开关；建议两处都打开）；关闭本插件「局域网访问」偏好即停止反代、不暴露端口。固定地址只绑定真实局域网 IPv4（`127.0.0.1:<端口>` 仍归 Kettu 监听器，Windows 实测可同端口共存），只放行回环与私有网段来源，仍强制用户密钥。脚本对带正确 `X-WB-Relay-Secret` 的请求按 `X-Real-IP`/`X-Forwarded-For` 还原真实来源，非回环来源的 `/v1/...` 与 `/mcp` 也强制用户密钥。
+- **补齐 3：本机文件导入（`account.importPath`）**：面板「导入账号」优先尝试宿主文件对话框（Electron `dialog.showOpenDialog`）把路径交给伴随程序只读读取（≤2 MB），读取失败/不可用时回退到页面 `FileReader` 与粘贴；令牌仍只进账号存储，不进日志/消息。
+- **评估后不做/仍需用户同意**：仍不读取 Kettu 会话内容；不调用 shell、不写系统托盘/开机自启；原生程序不直接拿令牌；安装与每次更新程序时用户需在 Kettu 同意 `native` 高权限与「自带程序」提示；跨设备访问仍需在插件页打开「允许局域网访问」。
+- **测试与校验**：新增 Go 单测（网卡过滤/排序/主 IP、消息解析、反代转发+密钥头+SSE 流式+超大请求 413、`importRead`、伴随程序端到端）；新增 `test/native-050.test.mjs`（mock `native.*`：握手/请求/超时/退出重启/降级、LAN IP 自动填充与多网卡切换、固定地址与旧路径/401/来源还原、importPath、validate 规则）；`scripts/validate.mjs` 校验 `native` 块与程序文件；原先版本号断言更新为 0.5.0。
+
+
 ## 0.4.27 — 2026-12-26（未发布）
 
 - **运营活动（campaign）任务真正执行**（新 `src/32-campaign.js`，协议重写自 `magpie-workbuddy-plus/campaign.mjs` 与 `workbuddy2api-hub` `wb_tasks.py` `run_campaign_tasks`）：先 `GET /portal/activity/config` 判断 `in_period === true`（`in_period` 非真、HTTP 410、业务码 12331 视为活动结束，跳过不报错）；`/portal/activity/tasks` 同时兼容 `progress` / `current`、`completed_at` / `claimed_at` / `need_view`。未达成时按任务 kind 触发：`chat`（逐条上报 `chat_request_send` 直到达标，带 `pageURL` / `pageName`）、`expert`（`expert_summon_click → expert_summoned → expert_actual_use → chat_request_send` 四事件，固定专家或 `/v2/operation-platform/market/expert/list` 选取、回退「工作台搭建师」）、`skill`（`skill_info + chat_request_send`，带 `skillId` / `skillName`）、`desktop`（桌面通道 `playbook_prompt_send`，产品目录 id `cnb-content-calendar` / 内容发布排期表）、`app`（`copilot.tencent.com /v2/as/conversations/` 创建 App 会话 → 校验 `boxUrl` 仅限官方域名 https → 用 `network.open` + `network.read` 流式跑 `/acp/bootstrap` 一回合、读到 `"stopReason":"end_turn"` 立即 `network.close`；120 秒与 512 KB 上限）；`invite`（邀请好友）保持手动并注明原因。已达成未领：`need_view !== false` 先 `/viewed`，再 `/claim` 并回读 `claimed_at`；`12304` 视为未达标留待下轮，不算失败；429 / 受限 / 丢连接中断整轮由上层暂停。`WB_CAMPAIGN_SPECS` 补齐 `invite` 与页面上下文，新增 `WB_CAMPAIGN_CASES`。

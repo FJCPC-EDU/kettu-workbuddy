@@ -15,9 +15,13 @@
 //       (also X-API-Key: <userKey>; legacy `/u/v1/...`, `/u/<userKey>/v1/...` and `/u/mcp` stay)
 //   Every `/v1/...` path is served under it. Missing / wrong / stale keys get OpenAI's 401.
 // - Kettu gives the script no NIC address (the listener only returns url/handle/name/port; the LAN
-//   address `lanUrl` lives on the plugin page's `listeners.page` and is not callable). The user
-//   enters the computer's LAN IPv4 once in the Settings block (`prefs.access.lanIp`); every LAN
-//   address and copy text then shows that real IP — no `<LAN-IP>` placeholder is ever displayed.
+//   address `lanUrl` lives on the plugin page's `listeners.page` and is not callable). Since 0.5.0
+//   the Tier 3 native companion enumerates the real LAN IPv4 addresses (40-native.js); the primary
+//   address is used unless the user typed an override in `prefs.access.lanIp` (or picks another
+//   adapter in the panel). When the companion is unavailable the typed IP is used as before.
+// - Fixed-address proxy (0.5.0): while LAN access is on, the companion (41-lan.js) listens on the
+//   real LAN IPv4 at the fixed port and forwards to the listener, so `http://<LAN-IP>:57675/workbuddy/v1/...`
+//   works with no random segment. The listener routes stay available and unchanged.
 // - Loopback callers (Kettu's injected providers, the auto-registered MCP server, existing
 //   `/v1/...` clients on this computer) keep working without a user key, exactly as before.
 //   A request from another device (non-loopback `event.from`) needs the user key even on the
@@ -88,6 +92,35 @@ function wbAccessPrefs(src) {
   return { lan: raw.lan === true, key: wbAccessKeyClean(raw.key), lanIp: wbAccessLanIpClean(raw.lanIp) }
 }
 
+/**
+ * The LAN IPv4 actually shown and used: the user's typed override when set, else the
+ * companion's primary real LAN IPv4 (40-native.js). '' when neither is known.
+ */
+function wbAccessResolvedLanIp(settings) {
+  const typed = wbAccessLanIpClean(settings && settings.access && settings.access.lanIp)
+  if (typed) return typed
+  if (typeof wbNativeLanIps === 'function') {
+    const det = wbNativeLanIps()
+    if (det && det.primary) return wbAccessLanIpClean(det.primary)
+  }
+  return ''
+}
+
+/** All LAN IPv4 candidates: the companion's detected list plus the typed override (primary first). */
+function wbAccessLanIpList(settings) {
+  const out = []
+  const add = (ip, ifName, source) => {
+    const clean = wbAccessLanIpClean(ip)
+    if (clean && !out.some((row) => row.ip === clean)) out.push({ ip: clean, ifName: String(ifName || ''), source: source })
+  }
+  add(settings && settings.access && settings.access.lanIp, '', 'manual')
+  if (typeof wbNativeLanIps === 'function') {
+    const det = wbNativeLanIps()
+    for (const row of det.list || []) add(row.ip, row.ifName, 'native')
+  }
+  return out
+}
+
 /** Length-safe constant-time comparison of a presented key and the stored one. */
 function wbAccessKeyEqual(presented, stored) {
   const a = String(presented || '')
@@ -152,6 +185,13 @@ async function wbAccessKey() {
  */
 async function wbAccessResolve(event, rawPath) {
   const path = String(rawPath || '/')
+  // A request forwarded by the native fixed-address proxy carries the listener secret
+  // header: attribute it to the real client address (41-lan.js) so the loopback-only
+  // exemption cannot be abused from another machine.
+  if (event && typeof wbReverseRealFrom === 'function') {
+    const realFrom = wbReverseRealFrom(event)
+    if (realFrom && realFrom !== event.from) event = Object.assign({}, event, { from: realFrom })
+  }
   if (path === '/health' || path === '/health/' || path === '/v1/health' || path === '/v1/health/') return { ok: true, path: path }
   if (path === WB_ACCESS_PREFIX || path.indexOf(WB_ACCESS_PREFIX + '/') === 0) {
     let rest = path.slice(WB_ACCESS_PREFIX.length) || '/'
@@ -203,8 +243,10 @@ function wbAccessSummary(settings) {
   const port = Number(origin.split(':').pop()) || WB_RELAY_DEFAULT_PORT
   const acc = settings && settings.access ? settings.access : {}
   const key = wbAccessKeyClean(acc.key)
-  const lanIp = wbAccessLanIpClean(acc.lanIp)
+  const typedIp = wbAccessLanIpClean(acc.lanIp)
+  const lanIp = wbAccessResolvedLanIp(settings)
   const lan = acc.lan === true
+  const detected = typeof wbNativeLanIps === 'function' ? wbNativeLanIps() : { primary: '', list: [] }
   return {
     running: !!String(wbForwardUrl || ''),
     enabled: lan,
@@ -213,8 +255,19 @@ function wbAccessSummary(settings) {
     port: port,
     loopbackOrigin: 'http://127.0.0.1:' + port,
     lanIp: lanIp,
+    lanIps: detected.list.map((row) => row.ip),
+    lanIpSource: typedIp ? 'manual' : lanIp ? 'native' : '',
     lanOrigin: lanIp ? 'http://' + lanIp + ':' + port : '',
+    // The native fixed-address proxy binds the LAN IPv4 when LAN access is on; the classic
+    // listener URLs remain available under /<listener path>/workbuddy/....
+    lanMode: lan ? (typeof wbReversePlan === 'function' && wbReversePlan(settings) ? 'fixed' : 'listener') : 'off',
     listenerName: WB_FORWARD_LISTENER_NAME,
+    native: typeof wbNativePublic === 'function' ? wbNativePublic() : null,
+    reverse: typeof wbReversePublic === 'function' ? wbReversePublic() : null,
+    // Fixed-address LAN URL (no random segment) when the native proxy is listening; secret-free.
+    fixedPort: typeof wbReversePublic === 'function' && wbReversePublic().port ? wbReversePublic().port : port,
+    fixedActive: !!(typeof wbReversePublic === 'function' && wbReversePublic().active),
+    fixedLanOrigin: typeof wbReversePublic === 'function' && wbReversePublic().active && lanIp ? 'http://' + lanIp + ':' + (wbReversePublic().port || port) : '',
   }
 }
 
@@ -240,6 +293,16 @@ function wbAccessInfo(settings) {
     }
     return rows
   }
+  const reverse = summary.reverse || null
+  const fixedPort = reverse && reverse.port ? reverse.port : summary.port
+  // Only the LAN address is served by the companion (the loopback port stays Kettu's listener).
+  const fixedLoopOrigin = ''
+  const fixedLanOrigin = reverse && reverse.active && summary.lanIp ? 'http://' + summary.lanIp + ':' + fixedPort : ''
+  const fixedEndpointsFor = (hostOrigin) => {
+    const rows = []
+    for (const ep of WB_RELAY_ENDPOINTS) rows.push({ id: ep.id, method: ep.method, path: EP_PREFIX + ep.path, url: hostOrigin ? hostOrigin + EP_PREFIX + ep.path : '', zh: ep.zh, en: ep.en })
+    return rows
+  }
   return Object.assign({}, summary, {
     key: key,
     keyValid: !!key,
@@ -252,10 +315,25 @@ function wbAccessInfo(settings) {
       loopbackOrigin: summary.loopbackOrigin,
       lanOrigin: summary.lanOrigin,
     },
+    // Fixed-address proxy (0.5.0): when active the LAN client uses these URLs with no random segment.
+    fixed: {
+      active: !!(reverse && reverse.active),
+      port: reverse && reverse.port ? reverse.port : 0,
+      loopback: fixedLoopOrigin ? fixedLoopOrigin + EP_PREFIX + '/v1' : '',
+      lan: fixedLanOrigin ? fixedLanOrigin + EP_PREFIX + '/v1' : '',
+      loopbackOrigin: fixedLoopOrigin,
+      lanOrigin: fixedLanOrigin,
+      error: reverse && reverse.error ? reverse.error : '',
+    },
     endpoints: { loopback: endpointsFor(loopRoot), lan: endpointsFor(lanRoot) },
+    fixedEndpoints: { loopback: fixedEndpointsFor(fixedLoopOrigin), lan: fixedEndpointsFor(fixedLanOrigin) },
     listenerSecretInBase: !!suffix,
-    noteZh: '局域网设备需要：1) 在本插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」；2) 在上面填写这台电脑的局域网 IPv4（Windows 在命令提示符运行 ipconfig 看「无线局域网适配器 / 以太网适配器」的 IPv4 地址；Kettu 插件页「接收请求 / Receives requests」也显示局域网地址；Kettu 插件 API 不把网卡 IP 提供给脚本，所以需要填一次）；3) 请求带上 Authorization: Bearer <密钥>。地址里的随机路径是 Kettu 监听器路径（Kettu 在脚本之前强制校验，跨重启不变），其后的 /workbuddy 路径固定不变；随机路径不会写入日志或快照。',
-    noteEn: 'For LAN devices: 1) turn on "Allow from your local network" on this plugin\'s page (What it may do on its own); 2) enter this computer\'s LAN IPv4 above (on Windows run ipconfig and read the IPv4 address of the wireless / Ethernet adapter; the plugin page under "Receives requests" shows the LAN address too — Kettu\'s plugin API does not give the script the NIC address, so it is entered once); 3) send Authorization: Bearer <key>. The random path in the address is Kettu\'s listener path (checked by Kettu before the script runs, stable across restarts); the /workbuddy path after it is fixed. The random path is never written to logs or snapshots.',
+    noteZh: summary.lanIpSource === 'native'
+      ? '局域网设备需要：1) 本机局域网 IPv4 由原生伴随程序自动读取（' + (summary.lanIp || '') + '），无需手填，可在下方切换其他网卡或手动覆盖；2) 请求带上 Authorization: Bearer <密钥>。局域网访问开启后，伴随程序在固定端口 ' + fixedPort + ' 上提供不带随机段的固定地址 http://<局域网IP>:' + fixedPort + '/workbuddy/v1/...（仅绑定该局域网 IPv4 与私有网段来源）。建议同时在插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」（宿主开关控制 Kettu 监听器本身是否绑定 0.0.0.0；脚本读不到它）。原有的 /<监听器路径>/workbuddy/... 地址仍然可用，随机路径不写入日志或快照。'
+      : '局域网设备需要：1) 在上面填写这台电脑的局域网 IPv4（或使用原生伴随程序自动读取；Windows 在命令提示符运行 ipconfig 看「无线局域网适配器 / 以太网适配器」的 IPv4 地址）；2) 请求带上 Authorization: Bearer <密钥>。建议同时在插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」（宿主开关控制 Kettu 监听器本身是否绑定 0.0.0.0；脚本读不到它）。地址里的随机路径是 Kettu 监听器路径（Kettu 在脚本之前强制校验，跨重启不变），其后的 /workbuddy 路径固定不变；随机路径不会写入日志或快照。',
+    noteEn: summary.lanIpSource === 'native'
+      ? 'For LAN devices: 1) the native companion detects this computer\'s LAN IPv4 automatically (' + (summary.lanIp || '') + ') — no typing needed; switch adapters or type an override; 2) send Authorization: Bearer <key>. With LAN access on, the companion serves the fixed port ' + fixedPort + ' without the random segment: http://<LAN-IP>:' + fixedPort + '/workbuddy/v1/... (bound on that LAN IPv4 only, private-range sources only). We also recommend turning on "Allow from your local network" on the plugin page (it controls what Kettu\'s own listener binds; the plugin cannot read it). The original /<listener path>/workbuddy/... URLs keep working and the random path is never written to logs or snapshots.'
+      : 'For LAN devices: 1) enter this computer\'s LAN IPv4 above (or let the native companion detect it; on Windows run ipconfig and read the IPv4 address of the wireless / Ethernet adapter); 2) send Authorization: Bearer <key>. We also recommend turning on "Allow from your local network" on the plugin page (it controls what Kettu\'s own listener binds; the plugin cannot read it). The random path in the address is Kettu\'s listener path (checked by Kettu before the script runs, stable across restarts); the /workbuddy path after it is fixed. The random path is never written to logs or snapshots.',
   })
 }
 
@@ -266,8 +344,18 @@ function wbAccessCopyText(info, msg) {
   const host = (msg && msg.host) === 'lan' ? 'lan' : 'loopback'
   if (kind === 'key') return info.key || ''
   if (kind === 'auth') return info.key ? info.authHeader : ''
-  if (kind === 'base') return info.base[host] || ''
+  if (kind === 'base') {
+    // 'fixed' prefers the fixed-address (no random segment) base when the proxy is active.
+    const which = String((msg && msg.host) || '')
+    if (which === 'fixed') return (info.fixed && info.fixed.lan) || ''
+    return info.base[host] || ''
+  }
   if (kind === 'endpoint') {
+    if (msg && msg.fixed === true) {
+      const fixedRows = (info.fixedEndpoints && info.fixedEndpoints[host]) || []
+      const fixedRow = fixedRows.find((r) => r.id === String((msg && msg.id) || ''))
+      return fixedRow ? fixedRow.url : ''
+    }
     const rows = info.endpoints[host] || []
     const row = rows.find((r) => r.id === String((msg && msg.id) || ''))
     return row ? row.url : ''

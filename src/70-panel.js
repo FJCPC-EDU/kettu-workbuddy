@@ -173,6 +173,9 @@ async function wbBuildSnapshot() {
   const now = Date.now()
   // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
   await wbEnsureAccessKey().catch(() => {})
+  // Restore the last detected LAN addresses (no secrets) so the panel shows a LAN IP at once;
+  // a fresh detection runs in the background on boot / when the panel asks.
+  if (typeof wbNativeRestoreNet === 'function') await wbNativeRestoreNet().catch(() => {})
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
@@ -263,6 +266,7 @@ async function wbBuildSnapshot() {
     // LAN access summary without the key or the listener secret (the Settings page asks for the
     // full addresses + key with `access.get`, which returns them in an `access` message only).
     access: wbAccessSummary(settings),
+    native: typeof wbNativePublic === 'function' ? wbNativePublic() : null,
     schedule: {
       nextCheckin: settings.autoCheckin ? wbNextAt(checkinTimes, now) : null,
       nextTasks: settings.autoTasks ? wbNextAt(taskTimesList, now) : null,
@@ -466,6 +470,33 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
+  if (type === 'account.importPath') {
+    // Tier 3: read a local account-export file the user picked with the system file dialog in
+    // the panel. The companion reads only regular files ≤ 2 MB, read-only; the text is parsed
+    // by the same importer (tokens never reach logs or messages).
+    const path = String(msg.path || '').trim()
+    if (!path) return await reply({ type: 'error', message: '请选择要导入的账号文件' })
+    let got
+    try {
+      got = await wbNativeRequest('importRead', { path: path, maxBytes: WB_NATIVE_IMPORT_MAX_BYTES }, 5000)
+    } catch (e) {
+      return await reply({ type: 'error', message: '无法读取账号文件：' + wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    const text = got && typeof got.text === 'string' ? got.text : ''
+    if (!text) return await reply({ type: 'error', message: '账号文件不是 UTF-8 文本或为空' })
+    if (text.length > WB_IMPORT_TEXT_MAX) return await reply({ type: 'error', message: '账号文件过大（最多 1 MB）' })
+    let result
+    try {
+      result = await wbImportAccounts(text, 'file')
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    if (!result.ok) return await reply({ type: 'error', message: result.message })
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
+    return await snapReply()
+  }
+
   if (type === 'account.identity') {
     if (WB_IDENTITIES.indexOf(msg.identity) < 0) return await reply({ type: 'error', message: '未知的转发身份' })
     const account = await wbLoadAccount(String(msg.id || ''))
@@ -595,11 +626,33 @@ async function wbHandleUiMessage(message, frame) {
     await wbEnsureAccessKey().catch(() => {})
     return await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
   }
+  if (type === 'access.detect') {
+    // Re-read the real LAN IPv4 addresses from the native companion (saved in memory + storage;
+    // never in the snapshot's secret fields). Falls back to the typed IP when unavailable.
+    const net = await wbNativeRefreshNet(true)
+    const data = await wbBuildSnapshot()
+    const detected = !!net.primary
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({
+      type: 'toast',
+      tone: detected ? 'ok' : 'error',
+      message: detected ? '已读取本机局域网 IP：' + net.primary : '未读到局域网 IP（原生伴随程序不可用或没有局域网网卡）',
+    })
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    await wbReverseSync(await wbReadSettings())
+    return
+  }
   if (type === 'access.save') {
     const patch = {}
     let changed = false
     if (msg.lan !== undefined) {
       patch.lan = msg.lan === true
+      changed = true
+    }
+    // 0.5.0: the manual override can also be cleared in one step (back to auto-detected IP).
+    if (msg.auto === true) {
+      patch.lanIp = ''
       changed = true
     }
     if (msg.key !== undefined) {
@@ -609,7 +662,8 @@ async function wbHandleUiMessage(message, frame) {
       changed = true
     }
     if (msg.lanIp !== undefined) {
-      // Empty clears; otherwise it must be a private / CGNAT / link-local IPv4 of this computer.
+      // Empty clears the manual override (auto-detection applies again); otherwise it must be a
+      // private / CGNAT / link-local IPv4.
       const raw = String(msg.lanIp === null ? '' : msg.lanIp).trim()
       const ip = wbAccessLanIpClean(raw)
       if (raw && !ip) return await reply({ type: 'error', message: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）' })
@@ -622,6 +676,10 @@ async function wbHandleUiMessage(message, frame) {
     if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
     if (patch.lanIp !== undefined && patch.lanIp !== prev.access.lanIp) await wbLog(patch.lanIp ? '已更新本机局域网 IP：' + patch.lanIp : '已清除本机局域网 IP', 'info')
     if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    // Re-plan the fixed-address proxy: binding only the LAN interface while LAN access is on,
+    // stopping it and returning to 127.0.0.1 only when LAN access is off.
+    await wbReverseSync(await wbReadSettings())
     await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
     const data = await wbBuildSnapshot()
     await reply({ type: 'snapshot', data: data })

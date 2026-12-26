@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.27-1f6feb" alt="版本 0.4.27">
+  <img src="https://img.shields.io/badge/version-0.5.0-1f6feb" alt="版本 0.5.0">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.27 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.5.0 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -87,6 +87,17 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.5.0 Tier 3 原生型升级：自带 Go 伴随程序、自动局域网 IP、固定地址与本地文件导入
+
+- **原生伴随程序（`native` 高权限）**：随包附带 `sh.kettu/bin/kettu-workbuddy-win32-x64.exe`（Go，无 cgo，约 7 MB，源码在 `native/`，MIT；`node scripts/build-native.mjs` 可交叉编译 win32-x64 / linux-x64 / darwin-arm64 / darwin-x64），经 Kettu 原生程序通道（stdin/stdout JSON 行：`hello` 握手、`reply` 按 id 关联、`native.exited` 退出事件）与脚本互通。`plugin.json` 的 `native: { source, start: "demand", headless: true, programs: [...] }` 由 Kettu 在安装/重载时复制程序并列出「自带程序」提示；用户需同意 `native` 权限，之后更新若更换程序会再次等待用户同意。伴随程序**不接触任何账号令牌或用户密钥**：脚本只把监听器源地址与监听器密钥（内存中）交给它用于反代。
+- **自动读取本机局域网 IP（补齐 0.4.26 妥协）**：`info` 枚举网卡返回主局域网 IPv4 + 全部私有 / CGNAT / 链路本地 IPv4（网卡名、掩码，物理网卡优先、APIPA 与虚拟网卡靠后）与主机名/OS。设置页不再要求手填 `prefs.access.lanIp`：快照 `access.lanIp` 自动取伴随程序主 IP（`lanIpSource: "native"`），`access.lanIps` 列出可切换的多网卡（点胶囊切换即写入手动覆盖），面板有「重新探测」；手动填写仍保留为覆盖（`lanIpSource: "manual"`，留空或 `access.save { auto: true }` 恢复自动）。检测结果缓存在内存（10 分钟）与插件存储 `native-state`（只存 IP/网卡名，不含密钥），脚本重载后立即显示。伴随程序不可用 / 旧版 Kettu / 启动失败时自动降级回 0.4.x（手填 IP）。
+- **固定地址无随机段（补齐 0.4.26 妥协）**：`prefs.access.lan` 开启且已检测到局域网 IP 时，伴随程序在监听器端口上只绑定**真实局域网 IPv4**（`127.0.0.1:<端口>` 仍是 Kettu 监听器，同端口各绑一个地址，Windows 实测可共存），把 `http://<LAN-IP>:57675/workbuddy/v1/...`、`/workbuddy/mcp`、`/health`、`/u/...` 等路径原样转发到 Kettu 监听器，并在内部加上监听器密钥头 `X-WB-Relay-Secret`、真实客户端地址 `X-Real-IP`/`X-Forwarded-For`；支持流式 SSE 逐块刷新、4 MB 请求体上限（超限 413）、仅放行回环/私有网段来源。`/workbuddy/v1/...` 与 `/workbuddy/mcp` 仍由脚本校验用户密钥（Bearer / X-API-Key，缺/错 401）；脚本对带正确密钥头的请求按 `X-Real-IP` 还原真实来源（伪造头无效），所以经反代从局域网访问原始 `/v1/...` 与 `/mcp` 同样必须带用户密钥；回环调用不受影响，Kettu 注入的供应商与自动注册的 MCP 仍走监听器。旧 `/<监听器密钥>/workbuddy/...`、`/u/v1/...` 与 `/health` 全部保持兼容。关闭局域网访问即停止反代、不占用任何端口（宿主的「允许局域网访问」开关只控制 Kettu 监听器本身是否绑定 `0.0.0.0`，不控制伴随程序的反代；脚本读不到该开关，建议两处都打开，仅开本开关时只有伴随程序固定地址对外可用）。
+- **本地账号文件导入（`account.importPath`）**：面板「导入账号」优先调用宿主文件对话框（Electron `dialog.showOpenDialog`）拿到路径，交给伴随程序只读读取（仅常规文件、绝对路径、≤ 2 MB，UTF-8 当文本、否则 base64），再由原导入器解析；对话框不可用或伴随程序不可用时回退到页面 `FileReader` 与粘贴。令牌仍只进账号存储，不进日志、消息或工具输出。
+- **原生程序协议与安全边界**：消息类型 `info` / `reverse` / `reverseStop` / `importRead` / `probe` / `ping` / `shutdown`（未知类型忽略），回复 `reply`，事件 `reverse`（`listening`/`stopped`/`error`，带代理槽 `key`，不含密钥）与 `log`。脚本侧 `native.start` 单飞 + hello 握手（1.5 s 上限，`native.exited` 立即唤醒），`native.send` 按 id 等待回复，默认 8 s 超时并清理挂起项；`native.exited`：`stopped` 不重启，`ended`/`restarting` 按 2/4/6 s 退避最多重启 3 次（连续崩溃未 hello 时计数），`down` 不再重试；`wbTick` 每分钟做一次有上限的状态检查与反代对齐。没有 `native` 权限入口（旧 Kettu、非 win32-x64 或测试夹具 hook `nativeUnavailable`）时完全不调用 `native.start`。构建脚本按平台写入 `WB_NATIVE_BUNDLED`，缺程序时直接 Tier 2。
+- **测试与校验**：`native/` Go 单测（网卡过滤/排序/主 IP、消息解析、反代转发 + 密钥头 + SSE 流式 + 401 透传 + 超大请求 413、`importRead`、真实伴随程序端到端）；`test/native-050.test.mjs`（mock `native.*`：握手/请求/超时/退出重启/降级/静默不循环、LAN IP 自动填充与多网卡切换、固定地址绑定与停止、来源还原与伪造头拒绝、importPath 不泄漏令牌、状态输出）；`scripts/validate.mjs` 校验 `native` 块、权限配套与程序文件；`scripts/build-native.mjs` 构建程序。
+- **Windows 实测（2026-12-27，Kettu 0.1.109）**：从文件夹以 `install_extension` 安装本包后，Kettu 记录了 `native` 程序并复制到插件目录 `p-b25aed1101b2/kettu-workbuddy-win32-x64.exe`，`runtimeTier: 3`、权限含 `native`，伴随程序由脚本 `native.start` 启动并写入真实网卡结果 `{"primary":"10.0.0.5","lanIps":[{"ip":"10.0.0.5","mask":"255.255.255.0","ifName":"以太网"}]}` 到 `native-state`；用真实 Kettu 监听器端口与密钥起反代后，经 `http://10.0.0.5:<port>/workbuddy/v1/models` 无密钥 401、带用户密钥 200、旧 `/<secret>/workbuddy/...` 200、`/health` 200。
+- 版本号升到 0.5.0（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、README / CHANGELOG / 测试）；`plugin.json` 中英文 about 保持 ≤ 4000 字符并说明 Tier 3、伴随程序与新增能力。
 
 ### 0.4.27 运营活动与成长任务真正执行
 
@@ -419,11 +430,12 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | 模型 | 在 `/v1/models` 中列出媒体 / 语音 / 嵌入模型 `media.models` | 开 | 关闭后 `/v1/models`（与 `/v1/cn/models`、`/v1/intl/models`）只列聊天模型；`/v1/media/models` 与各端点不受影响 |
 | 设置 | 局域网访问 `access.lan` | 关 | 偏好开关（提示并显示局域网地址）；还需在插件页打开宿主开关「允许局域网访问 / Allow from your local network」 |
 | 设置 | 访问密钥 `access.key` | 首次随机生成 | 8–64 位字母 / 数字 / `. _ -`，可改可重新生成；旧密钥立即 401；外部客户端 `Authorization: Bearer <密钥>` 调用 `/workbuddy/v1/...`（旧 `/u/v1/...` 仍可用） |
-| 设置 | 本机局域网 IP `access.lanIp` | 空（需填写一次） | 私有 / CGNAT / 链路本地 IPv4；填好后局域网 Base URL、接口表与复制文本显示真实 IP（无 `<LAN-IP>` 占位符） |
+| 设置 | 本机局域网 IP `access.lanIp` | 空（自动读取，可覆盖） | 0.5.0 起由原生伴随程序自动读取（`lanIpSource: "native"`，可在面板切换多网卡或点「重新探测」）；手填为覆盖（`manual`，留空恢复自动）。私有 / CGNAT / 链路本地 IPv4；局域网 Base URL、接口表与复制文本显示真实 IP（无 `<LAN-IP>` 占位符） |
+| 设置 | 固定地址反代 `native.reverse` | 随局域网开关 | 局域网访问开启时伴随程序在 `http://<LAN-IP>:<端口>` 提供 `/workbuddy/v1/...`（无随机段），停止后不占端口；不需要单独设置 |
 | 模型 | 每账号预留 20 积分 `WB_BALANCE_RESERVE` | 20 | 非 API Key 账号已知余额低于 20 不路由（`balance-reserve`）；卡片与路由账号行显示「预留 20 积分 · 已暂停路由」 |
 | 模型 | 模型额度已用 `quota-usage` | 空 | 独立持久化的窗口 tokens / 调用次数（不依赖实时记录）；窗口重置清零，手动刷新余额不清空；上游限额时显示满值 100% |
 
-> 0.4.25 的局域网访问设置（开关、可改密钥、地址与接口列表）在面板「设置 → 局域网访问」里，存在插件存储 `prefs`；Kettu 插件页仍需用户手动打开「允许局域网访问 / Allow from your local network」，插件无法读取或修改它。
+> 0.4.25 的局域网访问设置（开关、可改密钥、地址与接口列表）在面板「设置 → 局域网访问」里，存在插件存储 `prefs`；Kettu 插件页仍需用户手动打开「允许局域网访问 / Allow from your local network」，插件无法读取或修改它。0.5.0 起同一区块另有：原生伴随程序状态、自动读取 / 重新探测 / 网卡切换、固定地址（无随机段）Base URL 与接口表（「固定地址」主机切换）。
 
 插件页只剩一个设置：**本机模型转发地址** `relay_origin`（url，默认已帮你填好 `http://127.0.0.1:57675`）。它供 Kettu 的 `network.custom` 放行本机回环供应商地址；Kettu 要你亲手改一次本机地址才放行（在末尾加个 `/` 再点一下别处，没有保存按钮；脚本与助手无权修改 url 设置），改完模型就会自动注入，端口固定所以地址不会变。
 
@@ -449,10 +461,11 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | `system.notify` | 任务 / 签到完成与需要重新登录的通知 |
 | `system.clipboard` | 0.4.25 起：设置页「局域网访问」的复制按钮把密钥 / 地址写入宿主剪贴板（仅 `system.clipboard.write`，不读取剪贴板） |
 | `tools` | 5 个智能体工具：`accounts`、`checkin`、`run_tasks`、`task_list`、`status` |
+| `native`（High） | 0.5.0 起：运行随包附带的 Go 伴随程序（`sh.kettu/bin/kettu-workbuddy-win32-x64.exe`）。用途：读取本机局域网 IPv4（自动填 IP）、在局域网 IPv4 上开固定端口反代（无随机段固定地址，仍校验用户密钥）、只读读取用户选择的本地账号导出文件（≤2 MB）、TCP 端口探测。伴随程序以用户权限运行、不接触令牌；安装时 Kettu 显示「自带程序 / Bring its own program」提示并列出程序名与大小，更新若更换程序会再次等待用户同意 |
 
 - **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。0.4.25 的用户访问密钥保存在 `prefs.access.key`，只在设置页按需请求的 `access` 消息里下发供展示 / 复制；本机局域网 IP 存在 `prefs.access.lanIp`（只进快照摘要与设置页，不含监听器密钥）；快照只带 `keyTail`，日志、实时行、状态输出与工具返回都不含密钥或含密钥地址（实时行路径去掉 `/u` 前缀）。
 - **不发送给第三方**：所有请求只发往上表列出的 WorkBuddy 域名；不使用任何中转或统计服务。
-- **不主动读文件、不调用 shell、不读取 Kettu 会话内容**。
+- **不主动读文件、不调用 shell、不读取 Kettu 会话内容**：脚本本身仍受沙箱限制；只有用户在面板「导入账号」里明确选择的本地账号导出文件会经伴随程序只读读取（≤2 MB，仅常规文件），不读取其他路径。
 - **账号同步 / 备份说明**：续期令牌是一次性轮换的；不要把插件存储复制到多台机器同时使用，否则会互相把对方挤下线。
 
 ---
@@ -470,6 +483,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 - 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
 - **0.4.27 活动任务与成长任务新流程仅离线测试（未真号实测）**：活动任务判据事件（starbucks 对话 / 专家、记者节专家 / 技能 / 灵感）、`viewed → claim → claimed_at` 回读、App 云端会话 `/v2/as/conversations/` 与 ACP `/acp/bootstrap` 的 `end_turn` 流（通过 `network.open` + `network.read` 读取），以及 `first_buddy` 的 `agreement + buddy/first` 链、`template_5` 四事件组、`playbook_prompt` 两事件、`Buddy_APP_Click`、专家 / 团队 id 池都按 `magpie-workbuddy-plus` 与 `workbuddy2api-hub` / `workbuddy2api-panel` 的实测记录重写，并用模拟上游做了端到端测试；真实账号效果需真号核验。邀请好友（`invite`）、公益捐赠（`Expert_Philanthropy`）、公众号关注（`wb_wechat_oa_subscribe_task`）仍为手动。
+- **0.5.0 Tier 3 原生伴随程序**：当前随包仅提供 `win32-x64` 程序（`scripts/build-native.mjs --target linux-x64|darwin-arm64|darwin-x64` 可在对应系统/交叉编译后加入 `native.programs` 与发版文件）；其他平台或旧版 Kettu 自动降级为 0.4.x（手填 IP、仅监听器随机路径）。原生程序为 `path` 本地构建方式（Kettu 说明：带 `path` 的包不随 Marketplace/GitHub 分发，上架发版需改为 GitHub Release `url` + `sha256` + `size` 并附构建证明）；副作用：跨机器分发需重建。固定地址反代只绑定真实局域网 IPv4（`127.0.0.1:<端口>` 仍是 Kettu 监听器），只放行回环与私有网段来源，仍强制用户密钥；宿主「允许局域网访问」开关控制 Kettu 监听器自身绑定（脚本读不到），与反代互不依赖，建议两处都打开。Windows 上无 `native` 的旧版 Kettu 走降级路径。`probe` 目前仅作为协议能力提供，面板暂未使用。
 - 定时与「今天」统一使用北京时间（未提供自定义时区）。
 - Kettu 自定义页面无法用 `confirm()`，移除账号采用按钮二次确认；完整面板适配宽（左侧栏页面）与窄宽度，会话右侧边栏改用独立设计的「实时用量」面板（`live-usage.html`）。右侧实时用量面板只做展示，不提供账号、任务、模型等管理操作（这些仍在左侧完整面板里）。
 
@@ -479,6 +493,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 
 ```sh
 npm run build        # src/*.js → sh.kettu/main.js（单文件脚本）
+npm run build:native # 构建 Go 伴随程序到 sh.kettu/bin/（需要 Go 1.22+；可 --target win32-x64|linux-x64|darwin-arm64|darwin-x64）
 npm test             # build + node --test test/*.test.mjs（离线测试，含生命周期、官方插件对齐、60 分钟目录刷新与上架信息校验）
 npm run validate     # 校验 manifest、权限、视图、图标、大小等打包规则
 npm run icon         # assets/icon.svg → assets/icon.png（需要 Edge 或 Chrome）
@@ -514,7 +529,11 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  60-provider.js        偏好 prefs 与模型供应商注入（安装占位 → 登录后目录 → 点选过滤）
  65-jobs.js            后台任务与每分钟调度（含视频任务轮询、提前续期）
  70-panel.js           面板快照与 ui.message 协议（含 tasks.list、key.add、media.tasks）
+ 40-native.js          Tier 3 原生伴随程序协议（native.start/send/message/exited、握手、超时、退避重启、降级、网卡缓存）
+ 41-lan.js             固定地址反代（局域网 IPv4 固定端口、开启/停止、来源还原）与每分钟原生状态检查
  80-main.js            视图 / 动作 / 事件接线（含输入框下方 statusbar.item 积分条）与 5 个智能体工具
+native/                Go 伴随程序源码（cmd/kettu-workbuddy + protocol：网卡枚举/排序、固定端口反代、importRead、probe）
+sh.kettu/bin/          构建出的原生程序（kettu-workbuddy-win32-x64.exe）
 sh.kettu/ui/            自定义面板页面（panel.html / panel.css / panel.js 与右侧边栏 live-usage.html / live-usage.css / live-usage.js）
 sh.kettu/icon.svg       侧边栏按钮用的单色 WorkBuddy logo
 scripts/                build / validate / make-icon / screenshots / preview / theme-tokens

@@ -49,6 +49,7 @@ export function loadPlugin(options = {}) {
   const refreshed = []
   const logs = []
   const addedServers = new Map()
+  const nativeSent = []
   const extensions = options.extensions || {}
   const clock = { now: options.now !== undefined ? options.now : Date.now() }
   const fetcher = options.fetch || (async () => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) }))
@@ -210,6 +211,19 @@ export function loadPlugin(options = {}) {
           const hex = createHmac('sha256', String(input.key || '')).update(String(input.data || ''), 'utf8').digest('hex')
           return { hex, base64: Buffer.from(hex, 'hex').toString('base64') }
         }
+        case 'native.start': {
+          if (options.native && typeof options.native.start === 'function') return await options.native.start()
+          throw new Error('The plugin brings no program for this computer: its system or architecture')
+        }
+        case 'native.stop': {
+          if (options.native && typeof options.native.stop === 'function') return await options.native.stop()
+          return null
+        }
+        case 'native.send': {
+          nativeSent.push(clone(args[0]))
+          if (options.native && typeof options.native.send === 'function') return await options.native.send(args[0])
+          throw new Error('The program does not run; start it with native.start')
+        }
         case 'app.locale':
           return 'zh-CN'
         case 'app.colorMode':
@@ -311,6 +325,7 @@ export function loadPlugin(options = {}) {
     closed,
     listeners,
     addedServers,
+    nativeSent,
     clock,
     store,
     settings,

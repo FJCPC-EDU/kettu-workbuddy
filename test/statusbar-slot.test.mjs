@@ -40,7 +40,7 @@ function assertSlotShape(item, lang) {
 }
 
 test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds system.clipboard for LAN access copies', () => {
-  assert.equal(manifest.version, '0.4.27')
+  assert.equal(manifest.version, '0.5.0')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -73,6 +73,7 @@ test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds syst
     'system.notify',
     'system.clipboard',
     'tools',
+    'native',
     'extensions.register',
   ])
   // The about text mentions the row under the composer and the panel switch, stays under

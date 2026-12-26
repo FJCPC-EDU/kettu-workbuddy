@@ -13,6 +13,7 @@
   - `npm run icon` — `assets/icon.svg`（WorkBuddy 鲸鱼 logo）→ `assets/icon.png` 512×512（用本机 Edge/Chrome 无头渲染）
   - `npm run screenshots` — 起预览服务并用无头浏览器通过 DevTools 协议渲染 `.kettu/screenshots/*.png`
   - `npm run preview` — 用演示数据 + 假 `kettu` 页面 API 预览面板（`http://127.0.0.1:4183`，支持 `?tab=provider&theme=dark&lang=en&confirm=0`）
+  - `npm run build:native` — 构建 Go 伴随程序（Go 1.22+，`go test ./...` 在 `native/` 下运行；`--target win32-x64|linux-x64|darwin-arm64|darwin-x64`）
   - `marketplace_check`（Kettu 工具，传项目路径）— 上架前检查；当前应为 `ready: true` 且 `problems: []`。上架信息在 `.kettu/listing.json`，名称/一行简介宽度（中文/全角算 2）须 ≤ 60，示例须 ≤ 120。
 - 测试夹具在 `test/helpers.mjs`：把 `sh.kettu/main.js` 放进 `new Function(...)`，注入假 `kettu`（storage / settings / network.fetch / network.listen / network.open / providers.* / ui.postMessage…），`Date` 可控制，定时器被压缩。新增功能先补测试；不要削弱既有断言。
 - 实机验证：在 Kettu 里用 `install_extension`（from folder）安装本目录，`check_plugin` 检查视图与动作，确认面板在左侧栏和右侧边栏都能显示。
@@ -31,6 +32,8 @@
 - 供应商注入：安装（监听启动）即注册，无可用账号时用占位模型 `workbuddy-login`；登录后只写入从 `/v3/config` 真实读取的目录，**没有任何内置静态模型表兜底**。`/v3/config` 读取失败且从未成功读到目录时使用占位模型 `workbuddy-catalog-error`（不写假模型），面板显示错误与重试；已有上次成功读取的真实目录时继续显示该目录并在面板标记 `catalogStale` 与错误，下次刷新窗口重试。`prefs.models[site]` 为 `null` 表示全部、数组表示只选这些、空数组或所选模型从目录消失后无剩余模型时用占位 `workbuddy-no-model`（Kettu 要求至少 1 个模型）。`providers.register` 失败时把错误记入 `lastError`，`needsRelayOrigin` 标记 url 尚未确认的情况供面板提示。目录按 `WB_CATALOG_TTL_MS = 60 * 60 * 1000` 刷新：从上一次尝试时间 `catalogAttemptAt` 起算（成功或失败都重新计时），在后台每分钟 `wbTick` → `wbEnsureProviders(false)` 中到期自动重读；失败不会每分钟打上游。登录后立即读一次。设置键（如需新增 manifest 设置）只能用 `^[a-z][a-z0-9_]*$`（snake_case），`secret` 不能有 `default`。
 - 模型目录行（`wbCatalogRow`）：`id / name / title / sub / dev / rate / contextWindow / maxOutputTokens / reasoning / desc / isNew / promos`，由 `wbCatalogFromConfig(cfg, { lang })` 解析 `/v3/config`（`isNew` 只取配置里的 `tags: badge:new`，没有模型 id 硬编码）；面板快照经 `wbModelOption(row, now)` 按当前时间计算 `tags`（`new` / `promo`）、`free`、`promoNote`。写入 Kettu `providers.register/update` 的模型必须经过 `wbProviderModelOf(row)` 保持精简结构。面板模型选择是**点选胶囊**（`sh.kettu/ui/panel.js` 的 `renderModelPicker` / `renderModelGroups`），按 `dev` 分组、按 `DEV_ORDER` 排序，搜索/查找只重绘 `.mp-list`，不要在模型选择里恢复复选框；测试数据在 `scripts/demo-models.json`（由真实 `/v3/config` 生成，供 `preview.mjs`  / 截图演示使用，不是运行时兜底）。转发里的模型显示名（`wbWithGrowth` / `wbReportEvents` / `/v1/models`）只取实时 `/v3/config` 目录，拿不到时用 `step.model`（模型 id），不得引用静态表。
 
+- Tier 3（0.5.0）：`plugin.json` 声明 `native` 权限与 `native.programs`（win32-x64 的 Go 伴随程序 `sh.kettu/bin/kettu-workbuddy-win32-x64.exe`，源码 `native/`，`npm run build:native`）。脚本只通过 `kettu.call('native.start' | 'native.send')` 与 `native.message` / `native.exited` 事件通信（`src/40-native.js`），协议为 stdin/stdout JSON 行。伴随程序不接触账号令牌或用户密钥；监听器密钥只用于 `41-lan.js` 的固定地址反代。`native` 不可用 / 启动失败 / 缺程序（构建脚本写入 `WB_NATIVE_BUNDLED=false`）时所有功能自动降级为 Tier 2 行为，不得抛错或循环重试。`probe` 与 `importRead` 仅处理脚本给出的输入；`importRead` 只读用户选择的常规文件（≤2 MB）。
+
 ## 3. 模块边界
 
 | 文件 | 职责 | 不得做 |
@@ -43,7 +46,9 @@
 | `50-tasks.js` | 任务引擎（`wbPerformAction`、`wbActionSummary`） | 不直接读写 Kettu 事件或 UI |
 | `60-provider.js` | 偏好 `prefs`（`wbLoadPrefs` / `wbSavePrefs` / `wbReadSettings`）与模型供应商注入：安装占位 → 登录后目录（只读 `/v3/config`，无静态兜底）→ 按点选过滤；目录每 60 分钟重读（按 `catalogAttemptAt`）与失败状态 | 不在 `view.data` 里强制同步网络；不依赖已移除的 API Key 设置 |
 | `65-jobs.js` | 后台任务（一次一个）、调度 `wbTick`、通知、状态行 | 不直接拼面板消息（除进度广播） |
-| `70-panel.js` | 快照 `wbBuildSnapshot` 与 `ui.message` 协议 | 快照不得含令牌 / 原始上游响应 |
+| `40-native.js` | Tier 3 伴随程序通道：启动单飞、hello 握手、请求 id 关联与超时、`native.exited` 退避重启、网卡缓存、降级 | 不放业务规则；不把密钥/令牌发给程序 |
+| `41-lan.js` | 固定地址反代（局域网 IPv4 固定端口，仅局域网访问开启时）、来源还原、每分钟原生状态检查 | 不写日志里的密钥；不绕过用户密钥校验 |
+| `70-panel.js` | 快照 `wbBuildSnapshot` 与 `ui.message` 协议（含 `access.detect`、`account.importPath`） | 快照不得含令牌 / 原始上游响应 / 监听器密钥 |
 | `80-main.js` | 视图、动作、事件接线、`exports.*` 工具、启动 | 不放业务规则 |
 
 ## 4. 安全与行为红线

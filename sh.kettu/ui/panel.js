@@ -286,7 +286,7 @@ const STR = {
     setNotifyDesc: '签到 / 任务完成、需要重新登录时发送通知。',
     secAccess: '局域网访问',
     accessEnable: '允许局域网设备访问（偏好开关）',
-    accessEnableDesc: '默认关闭。打开后设置页会提示局域网地址；局域网设备要真正连上，还需要在 Kettu 插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」——这个宿主开关脚本读不到也改不了，请两处都打开。',
+    accessEnableDesc: '默认关闭。打开后伴随程序在本机局域网 IPv4 的固定端口上提供无随机段的固定地址（仍需用户密钥），离线时也可用宿主开关控制是否放行局域网：建议同时打开本开关和 Kettu 插件页「它自己能做什么 / What it may do on its own」中的「允许局域网访问 / Allow from your local network」（宿主开关仅控制 Kettu 监听器自身绑定 0.0.0.0，脚本读不到它）。',
     accessKeySavedToast: '已更新局域网访问设置',
     balanceReserveBadge: '预留 20 积分 · 已暂停路由',
     balanceReserveHint: '余额低于 20 积分，后续请求不再路由到这个账号；充值或余额回到 20 以上后自动恢复。',
@@ -297,11 +297,25 @@ const STR = {
     accessHostSave: '保存 IP',
     accessHostInvalid: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）',
     accessHostSaved: '已保存本机局域网 IP',
-    accessHostMissing: '还没有填写本机局域网 IP：在下面填写一次，局域网地址与复制内容会直接显示真实 IP。',
-    accessHostMissingShort: '未填写局域网 IP',
-    accessHostNoLan: '填写上方本机局域网 IP 后显示局域网地址与接口',
-    accessPathNote: '路径固定为 /workbuddy（例如 /workbuddy/v1/models）；前面的随机串是 Kettu 监听器强制校验的密钥路径，脚本无法去掉或修改，跨重启不变，只在设置页展示与复制，不写入日志或快照。',
+    accessHostMissing: '还没有读到本机局域网 IP：点「重新探测」让原生伴随程序自动读取，或在下面手动填写（局域网地址与复制内容会直接显示真实 IP）。',
+    accessHostMissingShort: '未检测到局域网 IP',
+    accessHostNoLan: '点「重新探测」自动读取局域网 IP，或在上方手动填写后显示局域网地址与接口',
+    accessPathNote: '路径固定为 /workbuddy（例如 /workbuddy/v1/models）。局域网访问开启后，原生伴随程序在本机固定端口上提供不带随机段的地址 http://<局域网IP>:<端口>/workbuddy/v1/...（仍需用户密钥）；下面的 /<监听器路径>/workbuddy/... 地址仍然可用，前面的随机串是 Kettu 监听器强制校验的密钥路径，不写入日志或快照。',
     accessAuthNote: '固定路径 /workbuddy/v1/... 每次都要带 Authorization: Bearer <密钥>（也支持 X-API-Key）；旧的 /u/v1/...、/u/<密钥>/v1/... 仍可用。',
+    accessDetect: '重新探测',
+    accessDetected: '自动读取',
+    accessManual: '手动覆盖',
+    accessNativeLabel: '原生伴随程序',
+    accessNativeOn: '运行中（版本 {v}）',
+    accessNativeOff: '不可用：沿用旧版方式（可手动填写局域网 IP）',
+    accessNativeHost: '主机 {h}',
+    accessLanIpsLabel: '本机局域网 IPv4（点击切换）',
+    accessFixedBase: '固定地址（无随机段）',
+    accessFixedLabel: '固定地址',
+    accessFixedOff: '局域网访问开启且伴随程序运行后可用：http://<局域网IP>:<端口>/workbuddy/v1/...（不带随机段）',
+    accessFixedError: '固定地址代理出错：{e}',
+    accessHostFixed: '固定地址',
+    accessHostHint: '原生伴随程序会自动读取这台电脑的局域网 IPv4（可点「重新探测」刷新、点上方列表切换网卡）；这里填写会覆盖自动结果（留空 = 恢复自动）。',
     accessKeyLabel: '访问密钥（可修改）',
     accessKeyDesc: '外部客户端用 Authorization: Bearer <密钥> 调用；密钥保存在本插件设置中，修改或重新生成后旧密钥立即失效（401），地址保持不变。',
     accessKeyPh: '至少 8 位，字母 / 数字 / . _ -',
@@ -627,21 +641,34 @@ const STR = {
     setNotifyDesc: 'Tell when check-in or tasks finished, or an account needs signing in again.',
     secAccess: 'LAN access',
     accessEnable: 'Allow devices on the local network (preference switch)',
-    accessEnableDesc: 'Off by default. Turning it on shows the LAN addresses here. For LAN devices to connect, also turn on "Allow from your local network" on this plugin\'s page (What it may do on its own) — the plugin can neither read nor change that host switch, so turn on both.',
+    accessEnableDesc: 'Off by default. When on, the native companion serves the fixed port on this computer\'s LAN IPv4 without the random segment (the user key is still required). For LAN devices, we also recommend turning on "Allow from your local network" on this plugin\'s page (what Kettu\'s own listener binds; the plugin can neither read nor change that host switch).',
     accessKeySavedToast: 'LAN access settings updated',
     balanceReserveBadge: 'Reserved 20 credits · routing paused',
     balanceReserveHint: 'Balance is below 20 credits, so later requests are no longer routed here; it resumes automatically once the balance is 20 or more.',
     accessHostSavedToast: 'LAN IP saved',
-    accessHostHint: 'Enter this computer\'s LAN IPv4 (on Windows run ipconfig and read the IPv4 address of the wireless / Ethernet adapter; the plugin page under "Receives requests" shows the LAN address too). Kettu\'s plugin API does not give the script the NIC address, so it is entered once; every LAN address and copy text below then shows the real IP — no placeholder.',
+    accessHostHint: 'The native companion detects this computer\'s LAN IPv4 automatically (click "Detect again" to refresh, or click an adapter above); typing here overrides the detected address (empty restores auto-detection).',
+    accessDetect: 'Detect again',
+    accessDetected: 'Detected automatically',
+    accessManual: 'Manual override',
+    accessNativeLabel: 'Native companion',
+    accessNativeOn: 'Running (version {v})',
+    accessNativeOff: 'Unavailable: using the older behaviour (type a LAN IP manually)',
+    accessNativeHost: 'Host {h}',
+    accessLanIpsLabel: 'This computer\'s LAN IPv4 (click to switch)',
+    accessFixedBase: 'Fixed address (no random segment)',
+    accessFixedLabel: 'Fixed',
+    accessFixedOff: 'Available with LAN access on and the companion running: http://<局域网IP>:<端口>/workbuddy/v1/...（不带随机段，地址始终显示真实 IP，无 `<LAN-IP>` 占位符）',
+    accessFixedError: 'Fixed-address proxy error: {e}',
+    accessHostFixed: 'Fixed',
     accessHostLabel: 'This computer\'s LAN IP',
     accessHostPh: 'e.g. 192.168.1.10 (empty clears)',
     accessHostSave: 'Save IP',
     accessHostInvalid: 'The LAN IP must be a private IPv4 address such as 192.168.1.10, 10.0.0.5 or 172.16.0.8 (no port or path)',
     accessHostSaved: 'LAN IP saved',
-    accessHostMissing: 'No LAN IP entered yet: fill it in below once and the LAN addresses and copy text show the real IP.',
+    accessHostMissing: 'No LAN IP detected yet: click "Detect again" to let the native companion read it, or type it below (the LAN addresses and copy text show the real IP).',
     accessHostMissingShort: 'LAN IP not set',
-    accessHostNoLan: 'Enter the LAN IP above to show the LAN addresses and endpoints',
-    accessPathNote: 'The path is fixed to /workbuddy (e.g. /workbuddy/v1/models); the random segment before it is the secret path Kettu itself checks and the script cannot drop or change it. It stays the same across restarts and is shown and copied here only, never written to logs or snapshots.',
+    accessHostNoLan: 'Click "Detect again" to read the LAN IP automatically, or type it above to show the LAN addresses and endpoints',
+    accessPathNote: 'The path is fixed to /workbuddy (e.g. /workbuddy/v1/models). With LAN access on, the native companion serves the fixed port without the random segment: http://<LAN-IP>:<port>/workbuddy/v1/... (the user key is still required; addresses show the real IP, 无 `<LAN-IP>` 占位符). The /<listener path>/workbuddy/... addresses below keep working; the random listener path is never written to logs or snapshots.',
     accessAuthNote: 'Fixed /workbuddy/v1/... always needs Authorization: Bearer <key> (X-API-Key works too); the older /u/v1/... and /u/<key>/v1/... still work.',
     accessKeyLabel: 'Access key (editable)',
     accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
@@ -875,6 +902,8 @@ const state = {
   accessLanIpDraft: '',
   accessLanIpDirty: false,
   accessLanIpShow: false,
+  // 0.5.0: host switch also offers the fixed-address proxy (no random segment) when active.
+  accessFixedHost: false,
   routingDraft: null,
   routingDirty: false,
   savingPrefs: false,
@@ -1636,11 +1665,31 @@ function renderAccounts(panel) {
       post({ type: 'account.import', text: text, kind: 'file', name: state.importName || '' })
       render()
     }
+    // Tier 3 (0.5.0): when the Kettu window allows the host file dialog, pick a path and let
+    // the native companion read the file directly (bounded, read-only); the page's FileReader
+    // stays as the fallback.
+    const pickNativePath = () => {
+      try {
+        const req = typeof require === 'function' ? require : (typeof window !== 'undefined' && window.require ? window.require : null)
+        const dialog = req && typeof req === 'function' ? req('electron').remote.dialog : null
+        if (!dialog || typeof dialog.showOpenDialog !== 'function') return false
+        dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'JSON / text', extensions: ['json', 'txt'] }] }).then((res) => {
+          const path = res && !res.canceled && res.filePaths && res.filePaths[0] ? String(res.filePaths[0]) : ''
+          if (!path) return
+          state.importBusy = true
+          post({ type: 'account.importPath', path: path })
+          render()
+        }).catch(() => { state.importBusy = false; showToast(t('importFail'), 'error') })
+        return true
+      } catch (e) {
+        return false
+      }
+    }
     kids.push(el('div', { class: 'card import-card' },
       el('h2', { class: 'section-title', text: t('importTitle') }),
       el('p', { class: 'hint', text: t('importHint') }),
       el('div', { class: 'import-actions' },
-        el('button', { class: 'btn', type: 'button', disabled: state.importBusy, on: { click: () => fileInput.click() } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
+        el('button', { class: 'btn', type: 'button', disabled: state.importBusy, on: { click: () => { if (!pickNativePath()) fileInput.click() } } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
         fileInput,
       ),
       textArea,
@@ -2817,6 +2866,10 @@ function renderAccessSection(snap) {
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
   const lanIp = String((info && info.lanIp) || summary.lanIp || '')
   const hasLan = !!(info && info.lanIp && info.base && info.base.lan)
+  const native = (info && info.native) || summary.native || (snap && snap.native) || null
+  const reverse = (info && info.reverse) || summary.reverse || null
+  const fixed = (info && info.fixed) || null
+  const fixedOn = !!(fixed && fixed.active)
   const host = state.accessHost === 'lan' && hasLan ? 'lan' : 'loopback'
   const zh = lang() === 'zh'
   const kids = [el('h2', { class: 'section-title', text: t('secAccess') })]
@@ -2836,6 +2889,15 @@ function renderAccessSection(snap) {
         el('div', { class: 'pref-desc', text: t('accessEnableDesc') })),
       sw),
   )
+  // Tier 3 native companion status (0.5.0): shows whether real LAN IPs are auto-detected.
+  if (native) {
+    const on = native.running === true
+    card.append(el('div', { class: 'pref-row access-native-row' },
+      el('div', { class: 'pref-text' },
+        el('div', { class: 'pref-title', text: t('accessNativeLabel') }),
+        el('div', { class: 'pref-desc access-native-state', text: on ? t('accessNativeOn').replace('{v}', String(native.version || '0.5.0')) + (native.hostname ? ' · ' + t('accessNativeHost').replace('{h}', String(native.hostname)) : '') : t('accessNativeOff') })),
+    ))
+  }
   // Editable access key: the key is shown here in the Settings page only.
   const shownKey = state.accessKeyDirty ? state.accessKeyDraft : (info && info.key ? info.key : '')
   const keyInput = el('input', {
@@ -2868,7 +2930,8 @@ function renderAccessSection(snap) {
         el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
       )),
   )
-  // This computer's LAN IPv4: shown and copied in every LAN address (no placeholder).
+  // This computer's LAN IPv4: auto-detected by the native companion (Tier 3), switchable per adapter,
+  // with a manual override kept for compatibility and for hosts without the companion.
   const shownIp = state.accessLanIpDirty ? state.accessLanIpDraft : lanIp
   const ipInput = el('input', {
     class: 'input access-lanip-input',
@@ -2883,7 +2946,7 @@ function renderAccessSection(snap) {
   const saveIp = () => {
     if (state.accessBusy) return
     const value = String(state.accessLanIpDirty ? state.accessLanIpDraft : shownIp || '').trim()
-    if (value && !/^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})$/.test(value) || value.split('.').some((n) => Number(n) > 255)) {
+    if (value && !/^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})$/.test(value) || value.split('.').some((part) => Number(part) > 255)) {
       showToast(t('accessHostInvalid'), 'error')
       return
     }
@@ -2893,13 +2956,26 @@ function renderAccessSection(snap) {
     post({ type: 'access.save', lanIp: value })
     if (value) showToast(t('accessHostSaved'), 'ok')
   }
+  const lanList = (info && Array.isArray(info.lanIps) && info.lanIps.length ? info.lanIps : (summary && Array.isArray(summary.lanIps) ? summary.lanIps : []))
+  const sourceText = info && info.lanIpSource === 'native' ? t('accessDetected') : info && info.lanIpSource === 'manual' ? t('accessManual') : ''
   card.append(
-    el('div', { class: 'access-block' },
-      el('div', { class: 'pref-title', text: t('accessHostLabel') }),
+    el('div', { class: 'access-block', 'data-access-source': (info && info.lanIpSource) || '' },
+      el('div', { class: 'pref-title', text: t('accessHostLabel') + (sourceText ? ' · ' + sourceText : '') }),
       el('div', { class: 'access-key-row' },
         ipInput,
         el('button', { class: 'btn small primary', type: 'button', on: { click: saveIp } }, el('span', { text: t('accessHostSave') })),
+        el('button', { class: 'btn small ghost access-detect', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.detect' }) } } }, icon('refresh', 13), el('span', { text: t('accessDetect') })),
       ),
+      lanList.length
+        ? el('div', { class: 'access-lanips' },
+            el('span', { class: 'access-lanips-label', text: t('accessLanIpsLabel') }),
+            ...lanList.map((ip) => el('button', {
+              class: 'btn small access-lanip-chip' + (ip === lanIp ? ' primary' : ' ghost'),
+              type: 'button',
+              'data-ip': ip,
+              on: { click: () => { if (state.accessBusy || ip === lanIp) return; state.accessBusy = true; post({ type: 'access.save', lanIp: ip }) } },
+            }, el('span', { text: ip }))))
+        : null,
       el('p', { class: 'hint access-hint', text: t('accessHostHint') }),
     ),
   )
@@ -2910,14 +2986,14 @@ function renderAccessSection(snap) {
   }
   if (!info.running) card.append(el('p', { class: 'hint access-hint', text: t('accessNotRunning') }))
   if (!info.key) card.append(el('p', { class: 'hint access-hint', text: t('accessKeyMissing') }))
-  const copyBtn = (kind, hostName, id, aria, disabled) => el('button', {
+  const copyBtn = (kind, hostName, id, aria, disabled, fixedRow) => el('button', {
     class: 'btn small ghost access-copy',
     type: 'button',
     disabled: !!disabled,
-    'data-copy': kind + (id ? ':' + id : '') + ':' + (hostName || host),
+    'data-copy': kind + (id ? ':' + id : '') + ':' + (hostName || host) + (fixedRow ? ':fixed' : ''),
     'aria-label': aria || t('accessCopy'),
     title: t('accessCopy'),
-    on: { click: () => { if (!disabled) post({ type: 'access.copy', kind: kind, host: hostName || host, id: id || '' }) } },
+    on: { click: () => { if (!disabled) post(Object.assign({ type: 'access.copy', kind: kind, host: hostName || host, id: id || '' }, fixedRow ? { fixed: true } : {})) } },
   }, el('span', { text: t('accessCopy') }))
   const kvRows = []
   kvRows.push(el('dt', { text: t('accessPortLabel') }), el('dd', {},
@@ -2932,26 +3008,46 @@ function renderAccessSection(snap) {
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
   card.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
+  // Fixed-address proxy (0.5.0): the LAN origin on the fixed port with no random segment.
+  if (fixed) {
+    const fixedRows = []
+    fixedRows.push(el('dt', { text: t('accessFixedBase') }), el('dd', {},
+      fixedOn && fixed.lan
+        ? el('span', { class: 'mono access-url access-fixed-url', text: fixed.lan })
+        : el('span', { class: 'access-row-note access-fixed-off', text: fixed.error ? t('accessFixedError').replace('{e}', String(fixed.error)) : t('accessFixedOff') }),
+      copyBtn('base', 'fixed', '', t('accessCopy') + ' ' + t('accessFixedBase'), !(fixedOn && fixed.lan))))
+    if (fixedOn && fixed.loopback) {
+      fixedRows.push(el('dt', { text: t('accessLoopbackBase') + ' · ' + t('accessFixedLabel') }), el('dd', {},
+        el('span', { class: 'mono access-url access-fixed-loopback', text: fixed.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessFixedLabel'), false, true)))
+    }
+    card.append(el('dl', { class: 'kv access-kv access-fixed-kv' }, ...fixedRows))
+  }
   card.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
   card.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
   card.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
   if (!hasLan) card.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
   // Host switch + every endpoint URL on one shared port.
+  const useFixed = state.accessFixedHost && fixedOn && hasLan
   const hostRow = el('div', { class: 'access-host-row' },
     el('div', { class: 'pref-title', text: t('accessEndpointsTitle') }),
     el('div', { class: 'access-host-switch' },
-      el('button', { class: 'btn small' + (host === 'loopback' ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; render() } } }, el('span', { text: t('accessHostLoopback') })),
-      el('button', { class: 'btn small' + (host === 'lan' ? ' primary' : ' ghost') + (hasLan ? '' : ' is-disabled'), type: 'button', disabled: !hasLan, title: hasLan ? lanIp : t('accessHostMissingShort'), on: { click: () => { if (!hasLan) return; state.accessHost = 'lan'; render() } } }, el('span', { text: t('accessHostLan') + (lanIp ? ' ' + lanIp : '') })),
+      el('button', { class: 'btn small' + (host === 'loopback' && !useFixed ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLoopback') })),
+      el('button', { class: 'btn small' + (host === 'lan' && !useFixed ? ' primary' : ' ghost') + (hasLan ? '' : ' is-disabled'), type: 'button', disabled: !hasLan, title: hasLan ? lanIp : t('accessHostMissingShort'), on: { click: () => { if (!hasLan) return; state.accessHost = 'lan'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLan') + (lanIp ? ' ' + lanIp : '') })),
+      fixedOn && hasLan
+        ? el('button', { class: 'btn small' + (useFixed ? ' primary' : ' ghost'), type: 'button', 'data-host': 'fixed', on: { click: () => { state.accessHost = 'lan'; state.accessFixedHost = true; render() } } }, el('span', { text: t('accessHostFixed') + (lanIp ? ' ' + lanIp : '') }))
+        : null,
     ))
-  const rows = (info.endpoints && info.endpoints[host]) || []
+  const rows = useFixed
+    ? ((info.fixedEndpoints && info.fixedEndpoints.lan) || []).map((r) => Object.assign({}, r, { fixed: true }))
+    : ((info.endpoints && info.endpoints[host]) || [])
   const table = el('div', { class: 'access-endpoints', role: 'table' })
   for (const row of rows) {
-    table.append(el('div', { class: 'access-ep' + (row.id === 'mcp' ? ' is-mcp' : ''), role: 'row', 'data-endpoint': row.id },
+    table.append(el('div', { class: 'access-ep' + (row.id === 'mcp' ? ' is-mcp' : '') + (row.fixed ? ' is-fixed' : ''), role: 'row', 'data-endpoint': row.id },
       el('span', { class: 'access-ep-method', text: row.method }),
       el('span', { class: 'access-ep-body' },
         el('span', { class: 'access-ep-label', text: zh ? row.zh : row.en }),
         el('span', { class: 'mono access-ep-url', text: row.url || row.path })),
-      copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en), !row.url)))
+      copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en), !row.url, row.fixed === true)))
   }
   card.append(hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') }))
   kids.push(card)
@@ -3874,7 +3970,11 @@ kettu.onMessage((msg) => {
       if (acc) {
         const tail = String(acc.keyTail || '')
         const mismatch = !state.access || !state.access.key || (!!tail && !String(state.access.key).endsWith(tail))
-        if (mismatch || state.accessKeyTail !== tail) {
+        // 0.5.0: also re-read the full access view when the fixed-address proxy state or the
+        // detected LAN IP changed (e.g. the companion restarted or the proxy started/stopped).
+        const fixedChanged = !!(state.access && acc.reverse && (!!acc.reverse.active !== !!(state.access.fixed && state.access.fixed.active)))
+        const ipChanged = !!(state.access && acc.lanIp && state.access.lanIp && acc.lanIp !== state.access.lanIp)
+        if (mismatch || state.accessKeyTail !== tail || fixedChanged || ipChanged) {
           state.accessKeyTail = tail
           state.accessRequested = true
           post({ type: 'access.get' })

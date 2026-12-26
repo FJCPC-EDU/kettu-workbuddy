@@ -357,6 +357,28 @@ kettu.on('settings.changed', async (event) => {
   }
 })
 
+// ---- native companion wiring (Tier 3, 0.5.0) -----------------------------------
+// Start the companion on load (when the host can) and read the real LAN IPv4
+// addresses. Everything degrades to the tier 2 behaviour when `native` is missing.
+function wbNativeBoot() {
+  wbNativeStart()
+    .then(() => wbNativeRefreshNet(true))
+    .then(() => wbReverseSync())
+    .catch((e) => {
+      // Not an error: older Kettu hosts have no `native`, or the program is not runnable here.
+      console.error('native companion unavailable: ' + ((e && e.message) || e))
+    })
+}
+// Providers.register reads wbForwardUrl; the native boot runs alongside it.
+wbNativeBoot()
+// Expose the pure native helpers to the offline test harness (it tests wbNativeRequest
+// timeouts and the fixed-address source restore directly). No effect inside Kettu.
+if (typeof __wbTestHooks === 'object' && __wbTestHooks) {
+  __wbTestHooks.wbNativeRequest = wbNativeRequest
+  __wbTestHooks.wbReverseRealFrom = wbReverseRealFrom
+  __wbTestHooks.wbNative = wbNative
+}
+
 // ---- tools for agents --------------------------------------------------------
 
 function wbToolAccountsText(accounts) {
@@ -488,6 +510,10 @@ exports.status = async () => {
     else if (a.routingBlocks && a.routingBlocks.length) lines.push('路由冷却 ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, snap.now))
   }
   if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')
+  if (snap.access && snap.access.enabled && snap.access.lanIp) {
+    const fixed = snap.access.reverse && snap.access.reverse.active ? '；固定地址 http://' + snap.access.lanIp + ':' + (snap.access.reverse.port || snap.access.port) + '/workbuddy/v1/...' : ''
+    lines.push('局域网访问开启：本机局域网 IP ' + snap.access.lanIp + (snap.access.lanIpSource === 'native' ? '（自动读取）' : '（手动填写）') + '，需在插件页打开 Allow from your local network' + fixed)
+  }
   return lines.join('\n')
 }
 
@@ -500,6 +526,7 @@ wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + 
 wbForwardStart()
   .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
   .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))
+  .then(() => wbNativeStart().then(() => wbNativeRefreshNet(false)).then(() => wbReverseSync()).catch(() => {}))
   .catch((e) => {
     console.error('boot forwarder: ' + (e && e.message))
     return wbEnsureProviders(false)
