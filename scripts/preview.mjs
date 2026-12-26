@@ -50,10 +50,39 @@ const demoTaskList = {
     },
   ],
 }
+const demoUsage = {
+  day: bjDay, total: 3.65, estimated: 0.5, count: 4, callsTotal: 9, tokensTotal: 52000, mediaCalls: 2, mediaCredits: 1.1,
+  accounts: [
+    { name: '示例账号 · 演示团队', site: 'workbuddy', siteShort: '国内版', intl: false, credits: 2.75, estimated: 0.5, calls: 6 },
+    { name: '157****5332 · 演示账号', site: 'workbuddy', siteShort: '国内版', intl: false, credits: 0.65, estimated: 0, calls: 2 },
+    { name: 'Demo AI Account', site: 'workbuddy-ai', siteShort: '国际版', intl: true, credits: 0.25, estimated: 0, calls: 1 },
+  ],
+  models: [
+    { model: 'deepseek-v4.1-flash', kind: 'chat', media: false, credits: 1.95, estimated: 0.5, calls: 4, tokens: 42000 },
+    { model: 'glm-5.3', kind: 'chat', media: false, credits: 0.6, estimated: 0, calls: 2, tokens: 8000 },
+    { model: 'kimi-k3.1-pro', kind: 'chat', media: false, credits: 0.5, estimated: 0, calls: 1, tokens: 2000 },
+    { model: 'hunyuan-image-alpha', kind: 'image', media: true, credits: 0.85, estimated: 0, calls: 1, tokens: 0 },
+    { model: 'glm-5.3-flash', kind: 'chat', media: false, credits: 0.5, estimated: 0, calls: 1, tokens: 0 },
+  ],
+  kinds: [
+    { kind: 'chat', credits: 2.55, calls: 7, tokens: 52000 },
+    { kind: 'image', credits: 0.85, calls: 1, tokens: 0 },
+    { kind: 'tts', credits: 0, calls: 1, tokens: 0 },
+  ],
+  sources: { http: { credits: 2.15, calls: 6 }, mcp: { credits: 1.5, calls: 3 } },
+  history: [
+    { day: '2026-12-24', total: 1.8, count: 3 },
+    { day: '2026-12-25', total: 4.2, count: 5 },
+    { day: bjDay, total: 3.65, count: 9 },
+  ],
+}
 const snapshot = {
-  version: '0.4.23',
+  version: '0.4.24',
   now,
   busy: false,
+  liveLimit: 200,
+  usage: demoUsage,
+  mcp: { name: 'workbuddy-media', registered: true, error: '' },
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
   live: [
     { id: 'live-demo-6', startedAt: now - 8000, endedAt: now - 3200, durationMs: 4800, tPreparedMs: 240, tOpenMs: 760, tFirstByteMs: 1260, tEndMs: 4800, state: 'done', stage: 'complete', requestedModel: 'workbuddy:deepseek-v4.1-flash', model: 'deepseek-v4.1-flash', site: 'workbuddy', accountName: '157****5332 · 演示账号', uidTail: 'demo01', path: '/v1/cn/chat/completions', status: 200, messages: 24, tools: 12, stream: true, maxTokens: 8192, context: { system: 9800, tools: 5600, toolResults: 55300, conversation: 4300, total: 75000, estimated: true, messageCount: 24, toolCount: 12 }, usage: { prompt_tokens: 442394, completion_tokens: 536, total_tokens: 442930 }, credits: 0.4, creditSource: 'upstream', error: '' },
@@ -67,7 +96,7 @@ const snapshot = {
     {
       id: 'wb_demo1', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
       identity: 'desktop', identityRisk: false, routingEnabled: true,
-      name: '示例账号 · 演示团队', uidTail: 'a1b2c3', enterprise: true, enterpriseName: '演示团队',
+      name: '示例账号 · 演示团队', uidTail: 'a1b2c3', enterprise: true, enterpriseName: '演示团队', userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0',
       expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
       credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
       streak: { days: 12, nextTier: '14d', remaining: 2, makeup: 1, active: true, at: now }, lastError: '', lastErrorAt: 0, tasksAt: now,
@@ -82,7 +111,7 @@ const snapshot = {
     {
       id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
       identity: 'vscode', identityRisk: false, routingEnabled: false,
-      name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '',
+      name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '', userAgent: 'VSCode/1.151.1 CodeBuddy/4.12.44272834',
       expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
       credits: { total: 42, soonest: 0, at: now }, checkin: null,
       streak: { days: 3, nextTier: '14d', remaining: 11, makeup: 0, active: false, at: now }, lastError: '', lastErrorAt: 0, tasksAt: now,
@@ -126,7 +155,7 @@ const snapshot = {
   },
   taskList: demoTaskList,
   mediaTasks: [],
-  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, mediaCatalog: true },
+  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true },
   schedule: { nextCheckin: { at: now + 18 * 3600000, clock: '09:05' }, nextTasks: null },
   actions: [],
   sites: [],
@@ -228,7 +257,7 @@ const stub = `
     live.successRate = live.done + live.failed ? Math.round((live.done / (live.done + live.failed)) * 1000) / 10 : null;
     live.avgDurationMs = timed ? Math.round(durationSum / timed) : null;
     const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8);
-    return { type: 'usage', version: snapshot.version, now: Date.now(), day, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), hourly, hourlyRows, rows: rows.slice(0, 60) };
+    return { type: 'usage', version: snapshot.version, now: Date.now(), day, liveLimit: snapshot.liveLimit, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), hourly, hourlyRows, rows: rows.slice(0, 60) };
   }
   window.kettu = {
     view: location.pathname.indexOf('live-usage') >= 0 ? 'live-usage' : 'panel', params: {}, locale, theme: { mode, tokens: THEMES[mode] },
@@ -246,10 +275,27 @@ const stub = `
       }
       else if (message.type === 'live.clear') {
         snapshot.live = [];
-        emit({ type: 'live', rows: [], creditUsage: snapshot.creditUsage });
+        emit({ type: 'live', rows: [], creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: snapshot.liveLimit });
       }
       else if (message.type === 'live.poll') {
-        emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage });
+        emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: snapshot.liveLimit });
+      }
+      else if (message.type === 'live.limit') {
+        const n = Number(message.limit);
+        if (!(n >= 50 && n <= 2000)) emit({ type: 'error', message: '保留条数需为 50–2000 之间的整数' });
+        else {
+          snapshot.liveLimit = n; snapshot.settings.liveLimit = n;
+          snapshot.live = snapshot.live.slice(0, n);
+          emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: n });
+        }
+      }
+      else if (message.type === 'provider.refresh') {
+        emit({ type: 'toast', tone: 'ok', message: '模型目录已刷新（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'account.import') {
+        emit({ type: 'toast', tone: 'ok', message: '已导入 1 个账号（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
       }
       else if (message.type === 'tasks.list') {
         emit({ type: 'tasklist', data: snapshot.taskList });

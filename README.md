@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.23-1f6feb" alt="版本 0.4.23">
+  <img src="https://img.shields.io/badge/version-0.4.24-1f6feb" alt="版本 0.4.24">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,13 +13,13 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.23 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.24 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
 - **成长任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后两者默认关闭）。
 - **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入真实的模型目录并每 60 分钟重新读取一次（没有内置模型列表），可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
-- **自己的面板**：左侧栏有 **WorkBuddy** 完整页面（`sidebar.page` 槽位，使用 WorkBuddy 鲸鱼 logo，含「账号 / 任务 / 模型 / 设置 / 记录 / 实时」六个页签）；会话右侧边栏的「Plugins → WorkBuddy 实时用量」是**独立设计**的窄栏面板（`live-usage` 视图 `pane: true`），只展示今日已用积分（含按小时柱状图）、调用 / Tokens / 账号 KPI 卡、按模型 / 账号的用量分布（环形图 + 占比条）与带状态查找、自动跟随的最近请求流，不是完整面板的裁窄版本。两处页面共用统一的现代仪表盘设计系统（暖黑分层画布、细边框、10–14px 圆角、蓝色主强调色、等宽数字），浅色 / 深色主题随宿主切换。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」「WorkBuddy 实时用量概览」。插件自己的「设置 → 状态」页自 0.4.15 起改为 **Kettu 原生详情视图**（`status`，`page: true`）：按界面语言显示运行状态徽标、账号 / 可用 / 今日签到 / 积分合计 / 已启用路由账号、模型供应商注入状态（国内版 / 国际版各已注入模型数或未注入 / 待确认）、路由冷却摘要与插件版本；卡片内不再有任何按钮（自 0.4.18 起去掉「打开 WorkBuddy 面板」「刷新状态」），由 Kettu 在卡片下方画顶层的「打开 WorkBuddy 面板」动作、每 30 秒通过 `refreshSeconds` 自动刷新；只读已有快照缓存，不做慢请求。
+- **自己的面板**：左侧栏有 **WorkBuddy** 完整页面（`sidebar.page` 槽位，使用 WorkBuddy 鲸鱼 logo，含「账号 / 用量 / 任务 / 模型 / 设置 / 记录 / 实时」七个页签）；会话右侧边栏的「Plugins → WorkBuddy 实时用量」是**独立设计**的窄栏面板（`live-usage` 视图 `pane: true`），只展示今日已用积分（含按小时柱状图）、调用 / Tokens / 账号 KPI 卡、按模型 / 账号的用量分布（环形图 + 占比条）与带状态查找、自动跟随的最近请求流，不是完整面板的裁窄版本。两处页面共用统一的现代仪表盘设计系统（暖黑分层画布、细边框、10–14px 圆角、蓝色主强调色、等宽数字），浅色 / 深色主题随宿主切换。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」「WorkBuddy 实时用量概览」。插件自己的「设置 → 状态」页自 0.4.15 起改为 **Kettu 原生详情视图**（`status`，`page: true`）：按界面语言显示运行状态徽标、账号 / 可用 / 今日签到 / 积分合计 / 已启用路由账号、模型供应商注入状态（国内版 / 国际版各已注入模型数或未注入 / 待确认）、路由冷却摘要与插件版本；卡片内不再有任何按钮（自 0.4.18 起去掉「打开 WorkBuddy 面板」「刷新状态」），由 Kettu 在卡片下方画顶层的「打开 WorkBuddy 面板」动作、每 30 秒通过 `refreshSeconds` 自动刷新；只读已有快照缓存，不做慢请求。
 - **输入框下方积分条**：WorkBuddy 在 Kettu 输入框下方提供一个状态条条目（`statusbar.item` 槽位 id `credits-summary`，无需额外权限）：显示所有账号的**总剩余积分**与**今日已用积分**（北京时间自然日，与面板「积分合计」「今日已用积分（合计）」同一口径；只读内存 / 缓存数据，不发网络请求，不含百分比或进度条；每 60 秒重问一次）。`text` 放剩余积分（中文 `剩余 11521.68`、英文 `left 11521.68`，不带 WorkBuddy 前缀，未知积分 `—`，按宽字符 2 的单位截断到 ≤18 以适配 Kettu 130px 标签宽度），`value` 放今日已用（中文 `今日已用 365.38`、英文 `used today 365.38`，超长先退 `今用` / `used` 再截断数字，始终 ≤24 字符），`tone: 'success'` 让 Kettu 把 `value` 染绿（图标同色是宿主行为，剩余在 `text` 中保持白色），不使用任何 emoji / 圆点；该条没有重置或充值时间，因此不返回 `detail`，悬停只保留 Kettu 自带的文字与插件名。读取失败兜底为 `text: 读取失败` / `Unavailable`、`value: —`、`tone: 'danger'`。账号页工具栏「添加 API Key」后有一个与同排按钮等大、同圆角同字号的「固定到输入框下方」/ "Pin under composer" 开关（`btn ghost` + 状态圆点，默认开启，保存在插件存储 `prefs`；关闭后 `slot.item` 返回 `null` 并立即用 `ui.setItem` 清空已显示的条目；重新开启时恢复并立即刷新一次条目）。没有登录账号时不占位；点击打开 WorkBuddy 面板。
 
 登录与签到流程参考 [magpie-community/plugins · packages/workbuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)。
@@ -87,6 +87,18 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.4.24 面板与 MCP 更新
+
+- **实时（Live）页「保留条数」设置**：实时页顶部新增设置卡，可选 50–2000 条（默认仍 200），输入校验为整数；保存到插件存储 `prefs.liveLimit`（`live.limit` 或 `prefs.save` scope `live`），立即作用于内存缓冲、写入存储并截断当前已加载记录，`live` 推送与 `live.poll` / `snapshot` 都带 `liveLimit`；会话右侧栏「实时用量」面板也显示同一设置的「保留条数」下拉（100 / 200 / 500 / 1000 / 2000，其他合法值会补入）。内存最多保留 2000 条已保存行，视图按当前上限切片；新记录写入按上限截断。
+- **请求路由显示使用的 UA**：请求路由卡片账号节点新增 `UA` 行（真实构造逻辑：`wbIdentityUserAgent` 与聊天头 `wbForwardChatHeaders` / `wbBuildIdentityHeaders` 同源，按账号所选身份与版本给出 desktop / VSCode / CLI 的 User-Agent），悬停看完整值；快照 `accounts[].userAgent` 只含 UA 字符串。模型页路由账号行右侧同样显示该账号的 UA 标签（长值省略、悬停完整）。
+- **顶部新增「用量」页签**：按北京时间自然日统计每个账号与每个模型消耗的积分（聊天的各模型 + 图片 / 改图 / 视频 / 语音合成 / 语音转写 / 文本嵌入），以及调用次数、tokens、类型表与 HTTP / MCP 来源占比、最近 14 天柱状图；无数据显示明确空态。数据来自 `credit-daily`（`wbUsageReport` 生成 `snapshot.usage` 与 `live` 消息的 `usage`）：`byAccount` / `byModel` / `byKind` / `bySource` / `estimated`、`calls.{total,byAccount,byKind,byModel,bySource}`、`tokens.{total,byModel,byKind}`、`modelKind`、`days`；未返回积分的调用只计次数、积分保持 0 不编造；旧 `credit-daily` 读取时兼容补全，跨日重置并保留最近 14 天汇总。
+- **账号页「导入账号」**：账号页工具栏新增按钮，打开导入卡：选择文件（面板内 `FileReader` 读取，不上传）或粘贴文本，提交 `account.import` 后由脚本解析：单个账号对象、账号数组、`{accounts:[…]}` / `{data:{accounts:[…]}}` 等常见导出包装、`access=… / refresh=…` 文本块或裸令牌均可；提取 `access/refresh/key/uid/name/enterprise/domain/expires/identity` 等字段，并从 JWT claims 推导缺失的 `uid` / 过期时间 / 版本；按账号 schema 补全 `id`、显示名（昵称 → uid → 版本名）、`tokenType`、`createdAt/loginAt/updatedAt`、默认身份 `desktop`、空企业字段、`expired`（访问令牌过期且无可用刷新令牌才标过期）、API Key 账号 `source/kind` 与 `anonymous_<末 8 位>` uid；同一账号（版本 + uid + 企业）合并更新保留 id / createdAt / 本地积分等数据；解析失败返回明确错误且不写入半成品；日志与消息只给数量，不含令牌。
+- **任务页精简**：去掉重复的「定时」汇总行与「选项」徽标行；「每日自动签到」与「自动执行成长任务」各自一行：标题 + 说明 + 时间输入 + 开关 + 下次运行时间（北京时间）；「自动分享技能」「旅行后自动开盲盒」改为整项可点击的芯片按钮（`role="switch"`，开启时整块以主题成功色变绿点亮并显示「开启」，关闭为中性），功能说明放在各选项下方（中英文）。
+- **模型页路由策略删除「用户配置」**：不再展示或使用按模型自定义价格 / 容量 / 免费到期（见上文路由表说明）；非手动模式不显示顺序 / 权重输入，仅手动模式显示；路由账号行收紧为单行（开关、名称、余额、UA 标签）。
+- **模型页两张「图片 / 视频 / 语音 / 嵌入模型」卡片加版本标注**：标题右侧显示徽标「WorkBuddy 国内版」/「WorkBuddy AI 国际版」（英文 WorkBuddy China / WorkBuddy AI International）；两张供应商卡片的「已注入 / 未注入」状态标签旁新增「刷新模型目录」按钮（`provider.refresh`，按版本重新读取真实 `/v3/config` 并重新注入，toast 反馈成功或失败）。
+- **媒体 / 语音 / 嵌入模型自动注册为 MCP 服务器（0.4.24）**：插件启动（监听就绪、供应商同步后）与后台唤醒（地址变化时）调用 `extensions.addMcpServer({ name: 'workbuddy-media', type: 'streamable-http', url: '<本机监听地址>/mcp' })` 自动把非聊天模型注册成 Kettu 的 MCP 服务器（权限新增 `extensions.register`；URL 含监听密钥路径，不写日志、快照或存储）。同一个本机监听新增 `POST /mcp`（无状态 Streamable HTTP，JSON-RPC 2.0：`initialize` / `notifications/initialized`（202）/ `ping` / `tools/list` / `tools/call`；GET / DELETE 返回 405；错误按 JSON-RPC error；慢调用以 `more: true` 先应答再写入）；无密钥路径的其他地址仍 404。工具：`workbuddy_generate_image`（文生图，返回 MCP image 内容（base64）与模型 / 积分摘要）、`workbuddy_edit_image`（改图，支持单图 / 多图 data URL 或公网 URL）、`workbuddy_generate_video`（提交即返回 task id）、`workbuddy_get_video`、`workbuddy_cancel_video`、`workbuddy_tts`（返回 MCP audio 内容 WAV / PCM）、`workbuddy_transcribe`、`workbuddy_embed`、`workbuddy_list_media_models`；全部复用现有 relay 处理函数（同一鉴权、路由、模型校验、错误形状与实时 / 用量记录），调用以 `source: 'mcp'` 标注来源。HTTP 端点（`/v1/images/*`、`/v1/videos`、`/v1/audio/*`、`/v1/embeddings`、`/v1/media/*`）继续保留。
+- **非聊天模型用量统计**：图片 / 改图（上游 `usage.credit`）、视频（完成时上游 `credit` 一次入账到提交账号 × 模型，提交计 1 次调用、无积分不编造）、TTS / ASR（计调用次数）、embedding（记录 `usage` tokens）都进入 `credit-daily` 的按账号、按模型、按类型与按来源（HTTP / MCP）统计，并在「用量」页展示。
 
 ### 会话右侧边栏：实时用量面板（0.4.11，0.4.12 视觉重绘）
 
@@ -244,7 +256,7 @@ flowchart LR
 | `POST /v1/embeddings` | `<endpoint>/v2/embeddings` | 文本嵌入：模型 `bge-m3`（可带 `workbuddy:` 前缀）；`input` 字符串或字符串数组，最多 256 条、每条 8192 字符，空串拒绝；规范化上游 `{code,msg,model,data,usage}` 为 OpenAI 形状；`code 11351` → 404 `model_not_found`，条数不符 502。 |
 | `GET /health` | — | 健康检查。 |
 
-所有非聊天端点与聊天共用：多账号路由（`ignoreCatalog`，媒体/语音/嵌入不查聊天目录）、限流/余额/模型额度避让（账号级 403/风控绝不换号）、`invalid_token` 401 续期一次、统一 OpenAI 错误形状、实时脱敏记录（`kind` = `messages` / `responses` / `image` / `video` / `tts` / `asr` / `embedding`）与当日积分累计。上游较慢的端点（图片 / 视频 / TTS / 嵌入）超过 20 秒仍未完成时先以 HTTP 200 + `more:true` 应答再补写正文，避免超过 `network.request` 30 秒期限。**Kettu 的 `providers.register` 模型结构只有 `id / name / contextWindow / maxOutputTokens / reasoning`，没有模态字段**，因此图片 / 视频 / 语音 / 嵌入模型不写入 Kettu 聊天供应商，只在模型页「图片 / 视频 / 语音 / 嵌入模型」卡片展示（可由「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开关控制仅影响 `/v1/models` 展示），并通过上述端点使用。
+所有非聊天端点与聊天共用：多账号路由（`ignoreCatalog`，媒体/语音/嵌入不查聊天目录）、限流/余额/模型额度避让（账号级 403/风控绝不换号）、`invalid_token` 401 续期一次、统一 OpenAI 错误形状、实时脱敏记录（`kind` = `messages` / `responses` / `image` / `video` / `tts` / `asr` / `embedding`）与当日积分累计。上游较慢的端点（图片 / 视频 / TTS / 嵌入）超过 20 秒仍未完成时先以 HTTP 200 + `more:true` 应答再补写正文，避免超过 `network.request` 30 秒期限。**Kettu 的 `providers.register` 模型结构只有 `id / name / contextWindow / maxOutputTokens / reasoning`，没有模态字段**，因此图片 / 视频 / 语音 / 嵌入模型不写入 Kettu 聊天供应商，只在模型页「图片 / 视频 / 语音 / 嵌入模型」卡片展示（可由「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开关控制仅影响 `/v1/models` 展示）。**0.4.24 起这些模型自动注册为 MCP 服务器 `workbuddy-media`**（`<本机监听地址>/mcp`，`extensions.addMcpServer`），安装插件后新开的智能体会话即可直接用 `workbuddy_*` 工具生成图片 / 改图 / 生视频 / 语音 / 转写 / 嵌入，无需自己发 HTTP 请求；上述 HTTP 端点仍然保留给手写脚本或其它客户端使用。
 
 **无需 API Key**：供应商不带密钥，插件用已登录账号的 OAuth 令牌鉴权。
 
@@ -254,7 +266,7 @@ flowchart LR
 
 ### 同模型多账号路由（0.4.7）
 
-在「模型」页选择路由模式胶囊并保存，默认 **smart / 智能**；同页可配置每个账号是否参与、顺序、1–1000 权重，manual 按国内 / 国际分别指定账号。供应商注入开关也在模型页。自动签到、任务时段、技能分享和盲盒设置移至任务页，通用设置仅保留通知；保存 / 恢复默认只作用于本页字段，后端偏好串行合并，不覆盖其它页草稿或模型选择。
+在「模型」页选择路由模式胶囊并保存，默认 **smart / 智能**；同页可配置每个账号是否参与（紧凑行，右侧显示该账号实际转发使用的 User-Agent 标签，长值省略、悬停看完整 UA），manual 模式下显示手动账号选择与顺序 / 1–1000 权重输入（非手动模式不显示顺序 / 权重，保持默认值）。供应商注入开关也在模型页。自动签到、任务时段、技能分享和盲盒设置移至任务页，通用设置仅保留通知；保存 / 恢复默认只作用于本页字段，后端偏好串行合并，不覆盖其它页草稿或模型选择。
 
 | 模式 | 行为与数据来源 |
 | --- | --- |
@@ -267,14 +279,14 @@ flowchart LR
 | pace / 均衡 | 余额 / 距最近积分到期或额度重置小时数最高优先 |
 | weight / 权重 | 平滑加权轮询，不按权重成批连续发送 |
 | fast / 最快 | 仅用成功真实流式请求的首字节延迟和每输出 token 耗时，按近期平滑速度加权，定期探索未知账号 |
-| cheap / 最便宜 | 用户配置真实价格最低优先，未知最后；使用相同计价单位，目录积分倍率不冒充真实价格 |
-| expiring / 免费将到期 | 已知免费模型促销或用户配置免费额度最近到期优先，免费不可用后采用付费 smart |
-| free-cheap / 免费再低价 | 已知免费优先，再按用户配置真实价格排序 |
-| fit / 刚好装下 | 能装下请求的最小已知 context 优先，未知最后；使用目录 / 用户配置容量，与估算 token + max tokens 比较，真实目录容量优先于用户补充 |
-| free / 免费优先 | 仅取真实目录生效免费标记或用户明确配置的免费属性 |
+| cheap / 最便宜 | 目录积分倍率（`/v3/config` 的 `credits`，rate）最低优先，未知最后（0.4.24 起只用官方目录数据） |
+| expiring / 免费将到期 | 免费促销（当前生效且免费的 `modelPromotions`）最早到期优先，再付费智能 |
+| free-cheap / 免费再低价 | 目录免费优先，再按目录倍率排序 |
+| fit / 刚好装下 | 目录上下文窗口（`maxInputTokens`）能装下请求的最小值优先，未知最后；与估算 token + max tokens 比较 |
+| free / 免费优先 | 仅取真实目录倍率 0 或当前生效的免费促销 |
 | manual / 手动 | 只使用该版本指定账号，不退回其它账号 |
 
-缺少依据时显示「当前账号数据不足」，同模型没有差异时显示「同模型无差异」，再按稳定顺序处理。账号下「用户配置」展开项可按模型设置真实价格、容量、免费额度到期，留空表示未知；明确价格 0 才视为免费价格，到期使用本地时间输入。不声称从 WorkBuddy 获取免费套餐或精确货币价格。免费属性只影响排序，不覆盖服务返回的额度阻塞。
+缺少依据时显示「当前账号数据不足」，同模型没有差异时显示「同模型无差异」，再按稳定顺序处理。**0.4.24 起移除了「用户配置」（按模型自定义价格 / 容量 / 免费到期）**：路由与面板只使用官方 `/v3/config` 目录中的真实数据（倍率 `rate`、上下文窗口、免费标记、当前生效的促销）；旧 `prefs.routing.accounts[id].models` 在读取时被忽略并丢弃。不声称从 WorkBuddy 获取免费套餐或精确货币价格。免费属性只影响排序，不覆盖服务返回的额度阻塞。
 
 所有聊天入口使用同一路由器，先排除过期、禁用、已知零余额、冷却、已知模型不可用与已知容量不足的账号；只在已确定的国内或国际版本内使用原模型，路径与模型前缀版本冲突时返回 400。真实目录按账号和身份缓存；未知目录不编造模型表，发送前读 config 再确认，config 失败保留未知语义。
 
@@ -411,7 +423,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 - **0.4.14 新增端点与任务列表均只做离线测试，未用真号核验**：`/v1/messages` 仅按 Magpie README 的实测结论对国内版 `claude-*` 直通；`/v1/responses` 为最小文本桥接；图片 / 改图 / 视频（`/v2/images/*`、`/v2/videos/generations` 与 `/v2/videos/tasks`、`videoGeneration` 字段）、TTS/ASR（`/agenttool/v1/tts` 的 16 kHz PCM SSE、`/agenttool/v1/asr` 的 multipart `audio`）、嵌入（`/v2/embeddings` 的 `bge-m3`）协议取自 workbuddy2api-hub 与 Magpie 插件的记录，未在本插件内真号验证；运营活动任务（`/portal/activity/tasks`）的读取与领奖同样未真号验证，活动埋点类任务只标记「需手动」，不伪造事件。沙盒版不支持 multipart 表单上传（图片 edits、ASR），已用 JSON base64 / 原始音频替代并返回明确 400 说明。
 - **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、App 对话活动埋点、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）、reasoning `extra_fields` 签名回传与「仅免费模型」请求拦截（路由已有 `free` / `free-cheap` 模式）。模型 token 窗口自 0.4.17 起改为本地估算，见下一条。
 - 请求包装与真号实测：2026-12-24 父会话正式重载后，使用已登录国内版账号完成了修复实例的 `glm-5.3-flash` 流式、非流式及官方 Claude → OpenAI 协议桥接工具历史请求，均成功；源码生成内容、构建与安装脚本 SHA-256 一致。历史 502 EOF 尚未原样复现，具体触发原因仍未确认；较大请求、慢回答、断开路径及国际版仍未进行修复后真实验证，不能据最小探测宣称全部场景已恢复。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
-- **0.4.17 模型额度与自动刷新验证范围**：真实账号只读探测确认账单接口与 `/v3/config` 没有逐模型日额度字段；`deepseek` 2e8（国内）/ 5e7（国际）与 `kimi-k3.2-flash` 25e6/5h 的上限取自 Magpie 实测，并非上游对本账号的承诺，已用量只统计本机 `forward-live` 最近 200 条成功转发（仅经本插件转发的请求；清空实时记录、用其他客户端 / 机器或超过 200 条后都会低估）。账号卡片与路由都标为估算，未用真号验证 95% 阈值触发与 6004 → 重置 → 自动恢复全链路；若上游 6004 文案改变，重置解析会回退到北京时间次日零点。自动刷新与 95% 预留均为离线测试验证。
+- **0.4.17 模型额度与自动刷新验证范围**：真实账号只读探测确认账单接口与 `/v3/config` 没有逐模型日额度字段；`deepseek` 2e8（国内）/ 5e7（国际）与 `kimi-k3.2-flash` 25e6/5h 的上限取自 Magpie 实测，并非上游对本账号的承诺，已用量只统计本机 `forward-live` 最近 200 条（0.4.24 起为 `prefs.liveLimit` 设定的 50–2000 条）成功转发（仅经本插件转发的请求；清空实时记录、用其他客户端 / 机器或超过保留条数后都会低估）。账号卡片与路由都标为估算，未用真号验证 95% 阈值触发与 6004 → 重置 → 自动恢复全链路；若上游 6004 文案改变，重置解析会回退到北京时间次日零点。自动刷新与 95% 预留均为离线测试验证。
 - **0.4.15 试用激活（429 / 14017）仅离线验证**：链路按 workbuddy2api-hub `wb_accounts.py` 的 `activate_intl_trial` 移植，地区白名单、`/console/login/account` 属性形状与 `/billing/ide/trial` 14051 幂等码均取自该实现；未用真实国际版新号验证，失败原因记录在插件日志。
 - **0.4.15 指纹对齐仅离线验证**：CLI 2.191.9、SDK 7.39.0、国际版桌面 5.13.4、桌面兼容头（X-Agent-Core / X-Client-* / trace-b3 / baggage）与 `cache_retention: "long"` 参考 workbuddy2api-hub v2.8.8 的 wb_identity.py / wb_accounts.py 核对，未用真实账号重新请求上游；请求体 gzip 因沙箱限制未实现；国际版 5.13.4 的 build.commit / releaseDate 仍为旧值。
 - 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。

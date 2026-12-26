@@ -1,5 +1,18 @@
 # 更新日志
 
+## 0.4.24 — 2026-12-26（未发布）
+
+- **实时（Live）页「保留条数」设置**：实时页顶部新增设置卡（50–2000 整数校验，默认仍 200），经 `live.limit`（或 `prefs.save` scope `live`）保存到 `prefs.liveLimit`，立即作用于内存缓冲、写入存储并截断当前记录；`live` 推送与 `live.poll` / `snapshot` 带 `liveLimit`；会话右侧栏「实时用量」面板同样提供「保留条数」下拉。内存最多保留 2000 条已保存行，视图按当前上限切片。
+- **请求路由显示实际 UA**：实时页请求路由卡片账号节点新增 `UA` 行，模型页路由账号行右侧也显示该账号的 UA 标签（长值省略、悬停看完整值），来源为 `wbIdentityUserAgent`（与聊天请求头构造同源，按桌面 / VSCode / CLI 身份与国内 / 国际版本给出）；快照新增 `accounts[].userAgent`。
+- **顶部新增「用量」页签**：按北京时间自然日统计每个账号与每个模型（聊天各模型 + 图片 / 改图 / 视频 / TTS / 转写 / 嵌入）消耗积分、调用次数、tokens、类型表、HTTP / MCP 来源占比与最近 14 天柱状图，无数据显示空态。`credit-daily` 扩展 `byModel / bySource / estByAccount / estByModel / calls / tokens / modelKind / days`（跨日重置、保留 14 天汇总、兼容旧记录），`wbUsageReport` 输出 `snapshot.usage` 与 `live` 消息 `usage`；未返回积分的调用只计次数、积分保持 0，不编造数字。非聊天模型经 HTTP 或 MCP 调用的积分 / tokens 一并入账（视频在完成时把上游返回的 `credit` 记一次到提交账号 × 模型；embedding 记录 `usage` tokens）。
+- **账号页「导入账号」**：新增按钮与导入卡（面板内 `FileReader` 选文件或粘贴文本，提交 `account.import`），宽松解析单个账号对象、账号数组、`{accounts:[…]}` / `{data:{accounts:[…]}}` 等包装、`access=… / refresh=…` 文本块或裸令牌；提取凭证并从 JWT claims 推导缺失的 uid / 过期时间 / 版本，补全 id、显示名、默认身份、时间戳、企业字段、过期状态与 API Key 字段；同账号合并更新保留本地数据；校验失败明确提示且不写入；令牌不进入日志、消息或快照。
+- **任务页精简**：去掉重复的「定时」汇总与「选项」徽标行；自动签到 / 自动任务各自合并为一行（标题 + 说明 + 时间输入 + 开关 + 下次运行）；「自动分享技能」「旅行后自动开盲盒」改为整项可点击的芯片（`role="switch"`，开启时以主题成功色变绿点亮），说明放在选项下方（中英文）。
+- **模型页路由策略**：删除「用户配置」（按模型自定义价格 / 容量 / 免费到期，后端 `wbRoutePrefs` / `wbRouteSelect` 不再读取旧 `models` 字段）；路由仅用官方 `/v3/config` 真实数据（倍率作为价格、上下文窗口、免费标记与当前免费促销）；顺序 / 权重仅在手动模式显示，非手动模式保持默认；账号行收紧为单行。路由序列选择与 hash 粘性逻辑未改。
+- **模型页供应商卡片**：两张「图片 / 视频 / 语音 / 嵌入模型」卡片标题加版本徽标「WorkBuddy 国内版」/「WorkBuddy AI 国际版」（英文 WorkBuddy China / WorkBuddy AI International）；供应商「已注入 / 未注入」状态标签旁新增「刷新模型目录」按钮（`provider.refresh`，按版本重读 `/v3/config` 并重新注入，toast 反馈）。
+- **媒体 / 语音 / 嵌入模型自动注册为 MCP 服务器**：新增 `src/38-mcp.js`，插件启动与后台唤醒在监听就绪后调用 `extensions.addMcpServer({ name: 'workbuddy-media', type: 'streamable-http', url: '<listener>/mcp' })`（manifest 权限新增 `extensions.register`，`scripts/validate.mjs` 白名单同步）；同一密钥监听新增 `POST /mcp`（无状态 Streamable HTTP JSON-RPC 2.0：initialize / notifications/initialized / ping / tools/list / tools/call，GET / DELETE 405，慢调用 `more: true` 续写）；工具 `workbuddy_generate_image`、`workbuddy_edit_image`、`workbuddy_generate_video`、`workbuddy_get_video`、`workbuddy_cancel_video`、`workbuddy_tts`、`workbuddy_transcribe`、`workbuddy_embed`、`workbuddy_list_media_models`，全部复用现有 relay 处理函数并以 `source: 'mcp'` 入账；含密钥的 MCP 地址不写日志、快照或存储。
+- 测试：新增 `test/mcp.test.mjs`、`test/panel-0424.test.mjs`、`test/panel-ui-0424.test.mjs`；更新 `test/routing.test.mjs`（改用真实目录事实）、`test/panel.test.mjs`、`test/statusbar-slot.test.mjs`、`test/live-usage.test.mjs`、`test/ui-runtime.test.mjs`、`test/ui-dom.mjs`、`test/helpers.mjs`。
+- 文档与版本：`README.md`、`plugin.json` 中英文 `about`（均 ≤4000 字符）同步；版本 0.4.23 → 0.4.24（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## Unreleased
 
 （下个版本）

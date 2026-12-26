@@ -189,7 +189,7 @@ function bootPanel(options) {
   doc.documentElement.append(tabs)
   const main = make('main', 'main')
   doc.documentElement.append(main)
-  for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log', 'live']) {
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) {
     const tab = make('button', 'tab-' + name)
     tab.className = 'tab'
     tab.dataset.tab = name

@@ -125,7 +125,7 @@ test('panel login flow adds an account through the panel messages', async () => 
   assert.equal(plugin.notifications[0].title, 'WorkBuddy 已登录')
 })
 
-test('account.toggle persists routingEnabled while preserving order, weight and models, and reflects in tools', async () => {
+test('account.toggle persists routingEnabled while preserving order and weight (user model facts removed), and reflects in tools', async () => {
   const cn = makeAccount({ id: 'wb_cn', name: '国内主号' })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际辅号' })
   const plugin = loadPlugin({
@@ -151,7 +151,8 @@ test('account.toggle persists routingEnabled while preserving order, weight and 
   assert.equal(savedOff.accounts.wb_cn.enabled, false)
   assert.equal(savedOff.accounts.wb_cn.order, 3)
   assert.equal(savedOff.accounts.wb_cn.weight, 7)
-  assert.deepEqual(savedOff.accounts.wb_cn.models['glm-5.3'], { price: 1.5, contextWindow: 128000 })
+  // User supplied per-model facts were removed in 0.4.24: old stored maps are dropped, routing uses /v3/config only.
+  assert.equal(savedOff.accounts.wb_cn.models, undefined)
 
   const toolText = await plugin.exports.accounts({})
   assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/任务/续签）'), toolText)

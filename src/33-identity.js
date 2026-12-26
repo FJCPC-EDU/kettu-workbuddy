@@ -15,6 +15,14 @@ function wbIdentityProfile(site, account) {
   return { type: 'WorkBuddy', version: site.app, ua: wbCliAgent(site) }
 }
 
+/** The User-Agent a chat relay request actually sends for this account: the desktop CLI agent
+ *  string, or the VSCode / CLI profile of the selected identity. Derived from the same header
+ *  construction as wbForwardChatHeaders / wbBuildIdentityHeaders (never hard-coded in the UI). */
+function wbIdentityUserAgent(account) {
+  const site = wbSite(account && account.site)
+  return wbIdentityProfile(site, account).ua
+}
+
 function wbIdentityUuid(hex) {
   return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
 }

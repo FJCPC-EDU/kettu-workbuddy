@@ -47,6 +47,8 @@ export function loadPlugin(options = {}) {
   const statuses = []
   const refreshed = []
   const logs = []
+  const addedServers = new Map()
+  const extensions = options.extensions || {}
   const clock = { now: options.now !== undefined ? options.now : Date.now() }
   const fetcher = options.fetch || (async () => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) }))
   let idCounter = 0
@@ -168,6 +170,16 @@ export function loadPlugin(options = {}) {
         case 'views.refresh':
           refreshed.push(args[0])
           return null
+        case 'extensions.addMcpServer': {
+          const server = Object.assign({}, args[0] || {})
+          if (extensions.fail) throw new Error(String(extensions.fail))
+          let added = { kind: 'mcp', name: server.name, type: server.type, on: true, agents: 'all' }
+          if (typeof extensions.addMcpServer === 'function') added = await extensions.addMcpServer(server)
+          addedServers.set(server.name, server)
+          return added
+        }
+        case 'extensions.list':
+          return [...addedServers.values()].map((s) => ({ kind: 'mcp', name: s.name, type: s.type }))
         case 'random.bytes': {
           idCounter++
           const len = Math.max(2, Number(args[0]) * 2)
@@ -292,6 +304,7 @@ export function loadPlugin(options = {}) {
     finishes,
     closed,
     listeners,
+    addedServers,
     clock,
     store,
     settings,

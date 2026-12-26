@@ -38,14 +38,8 @@ function wbRoutePrefs(raw) {
     row.enabled = a.enabled !== false
     row.order = Number.isFinite(a.order) ? Math.max(0, Math.min(10000, Math.floor(a.order))) : 0
     row.weight = Number.isFinite(a.weight) ? Math.max(1, Math.min(1000, Math.floor(a.weight))) : 1
-    // These are explicitly user supplied, per-model facts. No invented prices or free tiers.
-    row.models = {}
-    for (const model of Object.keys(a.models || {}).slice(0, 100)) {
-      const v = a.models[model] || {}, m = {}
-      for (const k of ['price', 'contextWindow', 'freeUntil']) if (typeof v[k] === 'number' && Number.isFinite(v[k]) && v[k] >= 0) m[k] = v[k]
-      if (typeof v.available === 'boolean') m.available = v.available
-      row.models[model.slice(0, 150)] = m
-    }
+    // Per-model user supplied facts (price / context / free expiry) were removed: routing and
+    // the panel use only the real /v3/config catalogue rows. Old stored `models` maps are ignored.
     // Set only when routing was switched off automatically because upstream revoked the sign-in;
     // cleared when the account signs in again (a manual off switch has no flag).
     if (a.autoDisabled === true) {
@@ -504,7 +498,7 @@ function wbQuotaModelLimits(account, rows, routingState, now, names) {
   return out
 }
 
-async function wbRouteBlock(account, model, refusal) {
+async function wbRouteBlock(account, model, refusal, kind) {
   if (!refusal) return
   // A revoked sign-in stays off for routing (persisted in prefs) until the user signs in again.
   if (refusal.reason === 'revoked' && account && account.id) {
@@ -516,6 +510,7 @@ async function wbRouteBlock(account, model, refusal) {
     const keyModel = refusal.scope === 'model' ? wbRouteScopeModel(account, model, refusal, aliases) : '*'
     const block = { reason: refusal.reason, until: refusal.until || 0, at: Date.now(), balanceAt: Number((account.credits || {}).at) || 0, loginAt: account.loginAt || 0 }
     if (refusal.resetSource) block.resetSource = refusal.resetSource
+    if (kind) block.kind = String(kind).slice(0, 32)
     if (refusal.scope === 'model' && refusal.reason === 'model-quota' && block.until) {
       const win = wbQuotaWindowFor(account.site, model, aliases)
       if (win) {
@@ -549,7 +544,7 @@ async function wbRouteSetAutoDisabled(accountId, disabled, reason) {
   let changed = false
   await wbSavePrefs((current) => {
     const routing = wbRoutePrefs(current.routing)
-    const prev = routing.accounts[accountId] || { enabled: true, order: 0, weight: 1, models: {} }
+    const prev = routing.accounts[accountId] || { enabled: true, order: 0, weight: 1 }
     if (disabled) {
       // Already off (either auto-disabled earlier or manually switched off): leave the flag as it is.
       if (prev.enabled === false) return { routing: routing }
@@ -604,7 +599,8 @@ function wbRouteActiveBlocks(routingState, accounts, now) {
       if ((a.loginAt || 0) > (b.loginAt || 0)) continue
       const bal = a.credits || {}
       if (b.reason === 'balance-exhausted' && bal.at > b.balanceAt && bal.at >= b.at && bal.total > 0) continue
-      list.push({ model: model === '*' ? '' : model, reason: String(b.reason || ''), label: wbRouteReasonLabel(b.reason), until: Number(b.until) || 0, at: Number(b.at) || 0 })
+        // kind tags the record (e.g. 'image' / 'video') so the panel can show only the real catalogue models.
+      list.push({ model: model === '*' ? '' : model, reason: String(b.reason || ''), label: wbRouteReasonLabel(b.reason), until: Number(b.until) || 0, at: Number(b.at) || 0, ...(b.kind ? { kind: String(b.kind).slice(0, 32) } : {}) })
     }
     list.sort((x, y) => (y.until || Infinity) - (x.until || Infinity) || x.model.localeCompare(y.model))
     if (list.length) out[a.id] = list
@@ -624,7 +620,8 @@ function wbRouteBlocksText(blocks, now) {
   const at = now === undefined ? Date.now() : now
   const parts = []
   for (const b of Array.isArray(blocks) ? blocks : []) {
-    const who = b.model ? '模型 ' + b.model : '账号'
+    const kindLabel = b.kind === 'image' ? '图片模型 ' : b.kind === 'video' ? '视频模型 ' : ''
+    const who = b.model ? (kindLabel ? kindLabel + b.model : '模型 ' + b.model) : '账号'
     if (b.until && b.until > at) parts.push(who + ' 冷却至 ' + wbRouteWhenText(b.until, at) + '（' + wbRouteReasonLabel(b.reason) + '）')
     else parts.push(who + ' 已暂停路由（' + wbRouteReasonLabel(b.reason) + '，重新登录或手动启用后恢复）')
   }
@@ -753,11 +750,12 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     // Shared context stats when the caller already counted them (never scan a big body twice).
     const ctx = synthetic ? null : options.context !== undefined ? options.context : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
     for (const a of pool) {
-      const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1, models: {} }
-      const supplied = opt.models[model] || {}, cat = d.catalogs[a.id]
+      const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1 }
+      const cat = d.catalogs[a.id]
       const known = !synthetic && cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
       const row = known && known.find((m) => m.id === model)
-      const capacity = synthetic ? 0 : (row && row.contextWindow) || supplied.contextWindow || 0
+      // Only real catalogue facts: context window from /v3/config; no user supplied values.
+      const capacity = synthetic ? 0 : (row && row.contextWindow) || 0
       const checked = wbRouteCheckBlocked(d, a, model, now)
       if (checked.changed) routeDirty = true
       const block = checked.block
@@ -765,7 +763,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       // API-key accounts have no known balance and no chat catalogue.
       const keyAccount = wbIsKeyAccount(a)
       // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
-      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : !synthetic && (supplied.available === false || (known && !row)) ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
       if (reason) {
         skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
@@ -774,7 +772,13 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       const expiry = a.credits && (a.credits.soonest > now ? a.credits.soonest : a.credits.resets > now ? a.credits.resets : 0) || 0
       const speed = d.speed[a.id + '|' + model]
       const promo = row ? wbLivePromoOf(row.promos, now) : null
-      candidates.push({ a, opt, balance, expiry, capacity, price: supplied.price, free: supplied.price === 0 || supplied.freeUntil > now || !!(row && row.rate === 0) || !!(promo && promo.free), freeUntil: supplied.freeUntil > now ? supplied.freeUntil : promo && promo.free && promo.until > now ? promo.until : 0, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
+      // Official catalogue facts only: credit multiplier (`rate`) as the price proxy,
+      // free when the rate is 0 or a live promotion is free, expiry from that promotion.
+      const price = row && typeof row.rate === 'number' && Number.isFinite(row.rate) ? row.rate : row ? null : undefined
+      const free = !!(row && (row.rate === 0 || (promo && promo.free)))
+      // Free tier expiry: a free live promotion's end; a permanently free model counts as free without an end.
+      const freeUntil = promo && promo.free && promo.until > now ? promo.until : 0
+      candidates.push({ a, opt, balance, expiry, capacity, price: price, free: free, hasFree: free, freeUntil: freeUntil, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
     }
     if (routeDirty) await wbRoutePersist(d)
     const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
@@ -835,7 +839,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     }
     const dimensions = { smart: 'expiry', drain: 'expiry', usage: 'balance', pace: 'pace', 'pace-drain': 'pace', cheap: 'price', fit: 'capacity', expiring: 'freeUntil', 'free-cheap': 'price', free: 'free', fast: 'speed' }
     const dimension = dimensions[p.mode]
-    if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil', 'free'].includes(dimension) && !c[dimension]))) trace.note = 'insufficient-data'
+    if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil'].includes(dimension) && !c[dimension]) || (dimension === 'free' && !c.hasFree))) trace.note = 'insufficient-data'
     else if (dimension && candidates.length > 1 && candidates.every((c) => c[dimension] === candidates[0][dimension])) trace.note = 'same-model-no-difference'
     cursor.current = chosen.a.id
     if (turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }

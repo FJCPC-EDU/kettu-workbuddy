@@ -610,6 +610,8 @@ async function wbTick() {
     // Runs every minute: reconciles provider state and triggers the 60-minute
     // catalogue refresh internally when its TTL is due (not once per wake).
     await wbEnsureProviders(false)
+    // Keep the auto-added MCP server pointed at the current listener address.
+    if (wbForwardUrl) await wbMcpEnsureRegistered()
   } catch (e) {
     console.error('provider sync: ' + (e && e.message))
   }

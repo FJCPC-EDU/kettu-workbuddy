@@ -39,8 +39,8 @@ function assertSlotShape(item, lang) {
   assert.ok(item.value.length <= 24, lang + ' value fits Kettu\'s 24-char value cap: ' + item.value.length)
 }
 
-test('0.4.23 manifest declares the statusbar.item credits slot without new permissions', () => {
-  assert.equal(manifest.version, '0.4.23')
+test('0.4.24 manifest declares the statusbar.item credits slot; permissions only gain extensions.register', () => {
+  assert.equal(manifest.version, '0.4.24')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -72,6 +72,7 @@ test('0.4.23 manifest declares the statusbar.item credits slot without new permi
     'system.open',
     'system.notify',
     'tools',
+    'extensions.register',
   ])
   // The about text mentions the row under the composer and the panel switch, stays under
   // Kettu's 4000-char cap and mentions no red/green dots.
@@ -87,7 +88,7 @@ test('0.4.23 manifest declares the statusbar.item credits slot without new permi
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   assert.ok(readme.includes('statusbar.item'))
   assert.ok(readme.includes('credits-summary'))
-  assert.ok(readme.includes('0.4.23'))
+  assert.ok(readme.includes('0.4.24'))
   assert.ok(readme.includes('固定到输入框下方'))
   assert.ok(readme.includes('Pin under composer'))
   assert.ok(!readme.includes('🔴') && !readme.includes('🟢'), 'README mentions no coloured dots')

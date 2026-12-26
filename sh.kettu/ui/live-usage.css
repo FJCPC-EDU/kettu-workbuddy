@@ -1398,3 +1398,63 @@ html:not([data-wb-theme]) .lu-card {
     transition: none !important;
   }
 }
+
+/* ---- 0.4.24: rows-to-keep setting + non-chat usage note ---- */
+
+.lu-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: var(--lu-r-sm);
+  background: var(--bg-subtle, var(--wb-hover));
+}
+
+.lu-limit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.lu-limit-label {
+  color: var(--text-primary, var(--wb-fg));
+  font-size: var(--lu-fs-sm, 12px);
+  font-weight: 650;
+}
+
+.lu-limit-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lu-limit-select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border, var(--wb-border));
+  border-radius: var(--lu-r-xs);
+  background: var(--bg-surface, var(--wb-surface));
+  color: var(--text-primary, var(--wb-fg));
+  font-family: var(--wb-mono);
+  font-size: var(--lu-fs-sm, 12px);
+  font-variant-numeric: tabular-nums;
+}
+
+.lu-limit-select:disabled {
+  opacity: 0.55;
+}
+
+.lu-limit-note {
+  margin: 0;
+  color: var(--text-tertiary, var(--wb-fg-3));
+  font-size: var(--lu-fs-micro, 11px);
+  line-height: 1.45;
+}
+
+.lu-note.media {
+  color: var(--text-tertiary, var(--wb-fg-3));
+}

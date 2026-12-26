@@ -93,6 +93,10 @@ const STR = {
     footVersionUnknown: 'v…',
     durationMs: '{n} ms',
     durationSec: '{n} s',
+    limitLabel: '保留条数',
+    limitNote: '这个窄栏最多读取最近多少条请求记录（50–2000，默认 200）；保存在插件偏好里，与完整面板实时页共用。',
+    limitUnit: '条',
+    limitBad: '请输入 50–2000',
   },
   en: {
     title: 'WorkBuddy Live Usage',
@@ -179,6 +183,10 @@ const STR = {
     footVersionUnknown: 'v…',
     durationMs: '{n} ms',
     durationSec: '{n} s',
+    limitLabel: 'Rows to keep',
+    limitNote: 'How many recent request records this pane reads (50–2000, default 200); saved in plugin preferences.',
+    limitUnit: 'rows',
+    limitBad: 'Pick 50–2000',
   },
 }
 
@@ -212,7 +220,7 @@ const FILTERS = [
   ['running', 'filterRunning'],
   ['limited', 'filterLimited'],
 ]
-const ORDER = ['head', 'banner', 'hero', 'kpis', 'usage', 'stream', 'foot']
+const ORDER = ['head', 'banner', 'hero', 'limit', 'kpis', 'usage', 'stream', 'foot']
 
 const state = {
   data: null,
@@ -221,6 +229,7 @@ const state = {
   pollInFlight: false,
   spinning: false,
   rankBy: 'model', // 'model' | 'account'
+  limitSaving: false,
   filter: 'all',
   now: Date.now(),
   timer: null,
@@ -468,6 +477,7 @@ function stopTimer() {
 function handleUsage(msg) {
   state.pollInFlight = false
   state.loading = false
+  state.limitSaving = false
   if (isHidden()) {
     // In-flight reply while hidden: keep the state fresh without touching DOM or animations.
     if (msg && Array.isArray(msg.rows)) {
@@ -666,6 +676,33 @@ function renderHero(data) {
     ),
   )
   return hero
+}
+
+// ---- rendering: rows-to-keep setting ----------------------------------------
+// The pane shares the plugin's live keep-limit (50–2000, default 200). Changing it posts
+// live.limit; the script saves the preference and replies with the trimmed rows.
+
+function renderLimit(data) {
+  const current = num(data && data.liveLimit) || 200
+  const options = [100, 200, 500, 1000, 2000]
+  if (options.indexOf(current) < 0) options.push(current)
+  options.sort((a, b) => a - b)
+  const select = el('select', { class: 'lu-limit-select', 'aria-label': t('limitLabel'), disabled: state.limitSaving, value: String(current) },
+    ...options.map((n) => el('option', { value: String(n), text: String(n), selected: n === current })),
+  )
+  select.addEventListener('change', () => {
+    const n = Number(select.value)
+    if (!Number.isFinite(n) || n < 50 || n > 2000) return
+    state.limitSaving = false
+    kettu.postMessage({ type: 'live.limit', limit: n })
+  })
+  return el('section', { class: 'lu-limit', 'aria-label': t('limitLabel') },
+    el('div', { class: 'lu-limit-row' },
+      el('span', { class: 'lu-limit-label', text: t('limitLabel') }),
+      el('span', { class: 'lu-limit-ctrl' }, select, el('span', { class: 'lu-note', text: t('limitUnit') })),
+    ),
+    el('p', { class: 'lu-limit-note', text: t('limitNote') }),
+  )
 }
 
 // ---- rendering: KPI cards ----------------------------------------------------
@@ -1050,6 +1087,7 @@ function render() {
   syncSection('banner', state.error || '', () => renderBanner())
   if (!data) {
     syncSection('hero', '', () => null)
+    syncSection('limit', '', () => null)
     syncSection('kpis', '', () => null)
     syncSection('usage', '', () => null)
     syncSection('stream', '', () => null)
@@ -1061,6 +1099,8 @@ function render() {
   const hourly = hourlyOf(data)
   const heroSig = [zh, data.day, credit.total, credit.estimated, credit.count, live.running, data.hourlyRows, hourly.kind, hourly.list.map((b) => b.calls + '/' + b.ok + '/' + b.credits + '/' + b.tokens).join(','), hourOfNow(data)].join('|')
   syncSection('hero', heroSig, () => renderHero(data))
+  const limitSig = [zh, num(data.liveLimit) || 200, state.limitSaving].join('|')
+  syncSection('limit', limitSig, () => renderLimit(data))
 
   const kpiSig = [zh, credit.count, live.done, live.failed, live.running, live.tokens && live.tokens.prompt, live.tokens && live.tokens.completion, live.tokens && live.tokens.total, live.tokens && live.tokens.cached, data.accounts.length, data.accounts.filter((a) => !a.expired).length, data.accounts.filter((a) => !a.expired && a.routingEnabled).length, data.forward ? data.forward.running + ':' + data.forward.port : ''].join('|')
   syncSection('kpis', kpiSig, () => renderKpis(data))

@@ -1811,6 +1811,8 @@ async function wbForwardRequest(event) {
   const path = String(event.path || '/')
   const method = String(event.method || 'GET').toUpperCase()
   if (method === 'OPTIONS') return { status: 204, headers: { 'access-control-allow-origin': 'null' } }
+  // MCP Streamable HTTP endpoint on the same secret listener (non-chat models as agent tools).
+  if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(event)
   if (path === '/health' || path === '/v1/health') {
     const accounts = await wbListAccounts()
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true, accounts: accounts.length, version: WB_VERSION }) }

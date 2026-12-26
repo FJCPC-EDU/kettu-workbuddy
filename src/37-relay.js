@@ -199,7 +199,7 @@ async function wbRelayLoop(event, routeBody, control, opts) {
       await wbLog('国际版账号 ' + (a.name || a.id) + ' 试用激活未完成（' + ((act && act.reason) || 'unknown') + '）', 'warn', a)
     }
     lastAnswer = got.answer
-    if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal)
+    if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
     // Never rotate after an account-level restriction; explicit safe refusals may try the next account.
     if (refusal.reason === 'restricted' || !refusal.safe) return got.answer
     if (got.noRotate) return got.answer
@@ -675,6 +675,7 @@ async function wbRelayImage(event, method, control, kind) {
   const answer = await wbRelayLoop(event, { model: picked.siteId ? picked.siteId + ':' + modelRow.id : modelRow.id }, control, {
     scopeModel: 'media:image',
     blockModel: modelRow.id,
+    blockKind: 'image',
     liveModel: modelRow.id,
     run: async (account, target) => {
       const site = wbForwardSite(account)
@@ -692,7 +693,7 @@ async function wbRelayImage(event, method, control, kind) {
           const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'account', safe: true, until: 0 } : null)
           wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [{ account: account.name || account.id, status: res.status, durationMs: Date.now() - startedAt, reason: mapped ? mapped.reason : 'stopped' }] }) }, account)
           if (mapped && mapped.reason === 'authentication' && res.account && res.account.signInGone) await wbNoteAccountError(res.account, wbErr('登录已过期', { status: 401, signInGone: true }))
-          if (mapped && mapped.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, mapped)
+          if (mapped && mapped.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, mapped, 'image')
           return { refusal: mapped || { reason: 'upstream', scope: 'request', safe: false }, answer: wbMediaErrAnswer(f) }
         }
         const env = wbJsonParse(res.text || '')
@@ -842,7 +843,12 @@ async function wbMediaPollTask(task, opts) {
       task.videos = got.videos.slice(0, 8)
       task.completed_at = Math.floor(now / 1000)
       task.progress = 100
-      if (typeof got.credit === 'number') task.credit = got.credit
+      if (typeof got.credit === 'number') {
+        task.credit = got.credit
+        // The submit call was already counted when it returned 202; here the upstream credit
+        // (when it returned one) is added once to today's usage for that account and model.
+        if (got.credit > 0) wbCreditAdd({ id: task.accountId || '', name: task.accountName || task.accountId || '' }, got.credit, false, 'video', task.model, task.source || 'http', 0, true)
+      }
     } else if (got.status === 'failed' || got.status === 'cancelled') {
       task.status = 'failed'
       task.error = got.error || '上游任务失败'
@@ -929,6 +935,8 @@ async function wbRelayVideoSubmit(event, method, control) {
     id: 'video_' + createdAt.toString(36) + '_' + (++wbMediaTaskSeq).toString(36) + '_' + (Date.now() % 0x100000).toString(36),
     upstreamId: '',
     accountId: '',
+    accountName: '',
+    source: control && control.live && control.live.source === 'mcp' ? 'mcp' : 'http',
     site: picked.siteId || 'workbuddy',
     model: modelRow.id,
     status: 'submitting',
@@ -957,6 +965,7 @@ async function wbRelayVideoSubmit(event, method, control) {
     answer = await wbRelayLoop(event, { model: picked.siteId ? picked.siteId + ':' + modelRow.id : modelRow.id }, control, {
       scopeModel: 'media:video',
       blockModel: modelRow.id,
+      blockKind: 'video',
       liveModel: modelRow.id,
       run: async (account, target) => {
         try {
@@ -970,7 +979,7 @@ async function wbRelayVideoSubmit(event, method, control) {
             const f = wbRelayStatusError(res, 'video', 'submit')
             if (f.code === 'UPSTREAM') ambiguous = true
             const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
-            if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal)
+            if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal, 'video')
             // Submission 4xx means no task was created and no credit was spent (rejected).
             const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
             return { refusal: refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
@@ -985,6 +994,7 @@ async function wbRelayVideoSubmit(event, method, control) {
           // Fill the reserved row in place: one request creates exactly one task id.
           placeholder.upstreamId = sub.taskId
           placeholder.accountId = (res.account || account).id
+          placeholder.accountName = (res.account || account).name || placeholder.accountId
           placeholder.status = 'queued'
           placeholder.created_at = Math.floor(now / 1000)
           await wbMediaTasksSave()
@@ -1189,6 +1199,11 @@ async function wbRelayEmbeddings(event, method, control) {
         try { out = wbParseEmbeddingResponse(env.ok ? env.value : null, inputs.length, model) } catch (e) {
           const st = e.mediaCode === 'MODEL_NOT_FOUND' ? 404 : e.mediaCode === 'RESTRICTED' ? 403 : 502
           return { refusal: null, answer: wbErrorResponse(st, e.message, { code: (e.mediaCode || 'upstream_error').toLowerCase() }) }
+        }
+        if (control && control.live) {
+          const u = out.usage && typeof out.usage === 'object' ? out.usage : null
+          if (u && typeof u.total_tokens === 'number' && u.total_tokens > 0) control.live.usage = { prompt_tokens: typeof u.prompt_tokens === 'number' ? u.prompt_tokens : 0, total_tokens: u.total_tokens }
+          control.live.embeddingCount = inputs.length
         }
         return { answer: wbMediaJson(200, out) }
       } catch (e) {

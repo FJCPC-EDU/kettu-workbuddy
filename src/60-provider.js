@@ -26,6 +26,7 @@ const WB_PREFS_DEFAULT = {
   notify: true,
   registerProviders: true,
   statusbarPin: true,
+  liveLimit: 200,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
   media: { models: true },
@@ -44,9 +45,13 @@ function wbNormalizePrefs(saved) {
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
+  // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
+  prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
   prefs.media = { models: !(src.media && src.media.models === false) }
   if (typeof src.checkinTime === 'string') prefs.checkinTime = src.checkinTime
   if (typeof src.taskTimes === 'string') prefs.taskTimes = src.taskTimes
+  // The auto-added MCP server URL depends on the listener (which is up before providers sync),
+  // so its state is tracked in memory only (wbMcpReg), never in prefs or the provider state.
   const models = src.models && typeof src.models === 'object' ? src.models : {}
   for (const siteId of WB_SITE_IDS) {
     const picked = models[siteId]
@@ -120,6 +125,8 @@ async function wbSyncProviders(opts) {
   const accounts = await wbListAccounts()
   const now = Date.now()
   const result = {}
+  // options.refreshSite limits an explicit catalogue refresh to one build ('' or missing = both).
+  const refreshSite = options.refreshCatalog ? String(options.refreshSite || '') : ''
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
     const record = Object.assign({}, state[siteId] || {})
@@ -162,9 +169,10 @@ async function wbSyncProviders(opts) {
         ? record.catalog
         : null
     const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
+    const wantRefresh = due || (options.refreshCatalog === true && (!refreshSite || refreshSite === siteId))
     let catalogError = ''
     let attempted = false
-    if (catalogAccounts.length && (options.refreshCatalog || due)) {
+    if (catalogAccounts.length && wantRefresh) {
       attempted = true
       const personal = catalogAccounts.filter((a) => !a.enterpriseId).concat(catalogAccounts.filter((a) => a.enterpriseId))
       let got = null
@@ -268,7 +276,7 @@ async function wbSyncProviders(opts) {
 }
 
 /** Reconciles providers with the current preferences when something changed, the catalogue TTL came due, or when forced. */
-async function wbEnsureProviders(refreshCatalog) {
+async function wbEnsureProviders(refreshCatalog, refreshSite) {
   const settings = await wbReadSettings()
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
   const fingerprint = wbProviderFingerprint(settings)
@@ -302,7 +310,7 @@ async function wbEnsureProviders(refreshCatalog) {
   }
   if (!need) return state
   try {
-    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow })
+    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
   } catch (e) {
     console.error('provider sync failed: ' + (e && e.message))
     return state
@@ -342,6 +350,9 @@ function wbProviderPublic(state, settings, now) {
       // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
       media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],
       services: wbSpeechCatalogRows(siteId),
+      // The build tag for the two non-chat model cards (China / International).
+      siteTitle: site.ai ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版',
+      siteTitleZh: site.nameZh,
     }
   }
   return out

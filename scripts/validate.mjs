@@ -54,7 +54,7 @@ if (existsSync(join(root, script))) {
 
 const allowedPermissions = new Set([
   'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:open.workbuddy.cn', 'network:*',
-  'background', 'providers.register', 'system.open', 'system.notify', 'tools', 'network.listen', 'network.custom'
+  'background', 'providers.register', 'system.open', 'system.notify', 'tools', 'network.listen', 'network.custom', 'extensions.register'
 ])
 for (const permission of ext.permissions || []) {
   if (!allowedPermissions.has(permission)) fail(`unexpected permission ${permission}`)

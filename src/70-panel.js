@@ -162,6 +162,7 @@ async function wbSidebarUsage() {
     hourly: hourly,
     hourlyRows: hourlyRows,
     rows: rows.slice(0, 60),
+    liveLimit: wbLiveLimit(),
   }
 }
 
@@ -200,6 +201,8 @@ async function wbBuildSnapshot() {
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
       modelLimits: wbQuotaModelLimits(a, quotaRows, routingState || {}, now, quotaNames[a.site] || {}),
+      // The User-Agent the chat relay actually sends for this account (identity + build).
+      userAgent: wbIdentityUserAgent(a),
     })
   })
   const logins = (rawLogins || [])
@@ -209,13 +212,17 @@ async function wbBuildSnapshot() {
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const taskTimesList = wbParseTimes(settings.taskTimes)
+  const creditUsage = wbCreditPublic()
   return {
     version: WB_VERSION,
     now: now,
     busy: !!(wbJob && wbJob.state === 'running'),
     forward: wbForwardPublic(),
     live: live,
-    creditUsage: wbCreditPublic(),
+    liveLimit: wbLiveLimit(),
+    creditUsage: creditUsage,
+    usage: wbUsageReport(creditUsage, rawAccounts),
+    mcp: wbMcpPublic(),
     accounts: accounts,
     logins: logins,
     job: job,
@@ -235,8 +242,13 @@ async function wbBuildSnapshot() {
       notify: settings.notify,
       registerProviders: settings.registerProviders,
       statusbarPin: settings.statusbarPin !== false,
+      liveLimit: wbLiveLimitOf(settings.liveLimit),
       mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
+      nonChatTitles: {
+        workbuddy: 'WorkBuddy 国内版',
+        'workbuddy-ai': 'WorkBuddy AI 国际版',
+      },
     },
     relay: {
       origin: wbForwardOrigin(),
@@ -326,13 +338,33 @@ async function wbHandleUiMessage(message, frame) {
     }
     return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
   }
-  if (type === 'live.poll') return await reply({ type: 'live', rows: await wbLivePublic(undefined, wbListAccounts()), creditUsage: wbCreditPublic() })
+  if (type === 'live.poll') {
+    const accounts = await wbListAccounts()
+    const rows = await wbLivePublic(undefined, accounts)
+    const credit = wbCreditPublic()
+    return await reply({ type: 'live', rows: rows, creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimit() })
+  }
+  // How many recent live rows to keep: validated (50–2000), saved in prefs and applied at once
+  // to the in-memory buffer, storage and every open page.
+  if (type === 'live.limit') {
+    const raw = msg.limit
+    const n = typeof raw === 'number' ? raw : Number(String(raw === undefined || raw === null ? '' : raw).trim())
+    if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) {
+      return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
+    }
+    await wbSavePrefs({ liveLimit: wbLiveLimitOf(n) })
+    await wbLiveApplyLimit(n)
+    const accounts = await wbListAccounts()
+    const credit = wbCreditPublic()
+    await reply({ type: 'toast', tone: 'ok', message: '实时记录将保留最近 ' + wbLiveLimitOf(n) + ' 条' })
+    return await reply({ type: 'live', rows: await wbLivePublic(undefined, accounts), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimitOf(n) })
+  }
   // The session side panel's own view: one read-only summary assembled from the same
   // live rows, daily credit totals and account list, so it never opens the full panel.
   if (type === 'usage.poll') return await reply(await wbSidebarUsage())
   if (type === 'live.clear') {
     await wbLiveClear()
-    return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic() })
+    return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   }
 
   if (type === 'login.start') {
@@ -409,6 +441,19 @@ async function wbHandleUiMessage(message, frame) {
       await wbLog('已移除账号 ' + (account.name || account.id), 'info')
       await wbEnsureProviders(true).catch(() => {})
     }
+    return await snapReply()
+  }
+
+  if (type === 'account.import') {
+    let result
+    try {
+      result = await wbImportAccounts(msg.text, msg.kind === 'url' ? 'url' : 'file')
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    if (!result.ok) return await reply({ type: 'error', message: result.message })
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
     return await snapReply()
   }
 
@@ -513,11 +558,33 @@ async function wbHandleUiMessage(message, frame) {
     return
   }
 
+  if (type === 'provider.refresh') {
+    const siteId = String(msg.site || '')
+    if (siteId && !WB_SITES[siteId]) return await reply({ type: 'error', message: '未知的版本：' + siteId })
+    // Re-read the real /v3/config catalogue for this build (or both) and re-inject it.
+    const state = await wbEnsureProviders(true, siteId || '')
+    const data = await wbBuildSnapshot()
+    const providers = data.providers || {}
+    const targets = siteId ? [siteId] : WB_SITE_IDS
+    const failed = targets.map((id) => providers[id]).find((p) => p && p.enabled && p.hasAccounts && (p.placeholder === 'error' || p.catalogStale || (!p.registered && p.lastError)))
+    if (failed) await reply({ type: 'toast', tone: 'error', message: (failed.name || '模型目录') + ' 刷新失败：' + (failed.lastError || '读取失败') })
+    else await reply({ type: 'toast', tone: 'ok', message: siteId ? (WB_SITES[siteId].nameZh + ' 模型目录已刷新') : '已刷新模型目录与注入状态' })
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    await wbRefreshNativeViews()
+    return
+  }
+
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'] }
+    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'], live: ['liveLimit'] }
     const allowed = scopes[msg.scope]
+    if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
+      const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
+      if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
+      patch.liveLimit = wbLiveLimitOf(n)
+    }
     for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'notify', 'registerProviders']) {
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
@@ -531,6 +598,7 @@ async function wbHandleUiMessage(message, frame) {
       }
     }
     await wbSavePrefs(patch)
+    if (patch.liveLimit !== undefined) await wbLiveApplyLimit(patch.liveLimit)
     await wbEnsureProviders(false)
     const data = await wbBuildSnapshot()
     await reply({ type: 'toast', tone: 'ok', message: '设置已保存' })

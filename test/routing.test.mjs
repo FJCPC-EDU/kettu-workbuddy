@@ -31,24 +31,61 @@ test('concurrent rotate selections advance atomically and weight is smooth rathe
   }
 })
 
+// 0.4.24: routing uses official /v3/config catalogue facts only (rate as price proxy,
+// context window, free flag / live free promotion). User supplied price / context / free
+// facts were removed, so each account's policy facts come from its /v3/config catalogue.
+const catalogue = async (models) => ({ agents: [{ name: 'cli', models: models.map((m) => m.id) }], models })
+const CATALOG_MODEL = {
+  a0: [{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x3' }],      // expensive, mid context
+  a1: [{ id: 'model', name: 'Model', maxInputTokens: 1000, credits: 'x2' }],      // mid price, small context
+  a2: [{ id: 'model', name: 'Model', maxInputTokens: 2000, credits: 'x1' }],      // cheapest
+}
 for (const [mode, expected] of [['smart', 'u1'], ['order', 'u2'], ['usage', 'u2'], ['pace', 'u1'], ['pace-drain', 'u1'], ['cheap', 'u2'], ['fit', 'u1'], ['free', 'u0'], ['free-cheap', 'u0'], ['expiring', 'u0'], ['manual', 'u1']]) test('policy ranking: ' + mode, async () => {
   const list = accounts.map((a, i) => ({ ...a, credits: { total: [10, 20, 40][i], at: now, soonest: now + [10, 1, 20][i] * hour } }))
-  const p = await boot(mode, { routing: { manual: { workbuddy: 'a1' }, accounts: { a0: { order: 2, models: { model: { price: 3, contextWindow: 4000, freeUntil: now + hour } } }, a1: { order: 1, models: { model: { price: 2, contextWindow: 1000 } } }, a2: { order: 0, models: { model: { price: 1, contextWindow: 2000 } } } } } }, list)
+  const fetch = async (url, init) => {
+    if (String(url).includes('/v3/config')) {
+      const uid = init && init.headers ? init.headers['X-User-Id'] : ''
+      const i = uid === 'u0' ? 0 : uid === 'u1' ? 1 : 2
+      if (['free', 'free-cheap', 'expiring'].includes(mode) && i === 0) return apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x0' }]))
+      return apiResponse(await catalogue(CATALOG_MODEL['a' + i]))
+    }
+    return apiResponse({})
+  }
+  // Per-account catalogue snapshots (what the relay caches after reading /v3/config on each account).
+  const catalogRows = (i) => {
+    const models = ['free', 'free-cheap', 'expiring'].includes(mode) && i === 0 ? [{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x0' }] : CATALOG_MODEL['a' + i]
+    return [{ id: 'model', contextWindow: models[0].maxInputTokens, rate: Number(models[0].credits.slice(1)), promos: [] }]
+  }
+  const catalogs = Object.fromEntries(list.map((a, i) => [a.id, { at: now, identity: 'desktop', models: catalogRows(i) }]))
+  const p = await boot(mode, { fetch, storage: { ...storageWithAccounts(list), 'routing-state': { blocks: {}, catalogs } }, routing: { manual: { workbuddy: 'a1' }, accounts: { a0: { order: 2 }, a1: { order: 1 }, a2: { order: 0 } } } }, list)
   assert.equal((await send(p, mode)).status, 200)
   assert.equal(users(p)[0], expected)
 })
 
-test('missing facts stay unknown, price zero is real, known context and disabled/model filters run first', async () => {
+test('missing facts stay unknown, a real catalogue rate zero is free, catalogue context and disabled filters run first', async () => {
   for (const mode of ['smart', 'usage', 'pace', 'cheap', 'fit', 'free', 'expiring', 'free-cheap', 'fast']) {
     const p = await boot(mode)
     await send(p, mode)
     assert.equal((await live(p))[0].routing.note, 'insufficient-data', mode)
   }
-  const p = await boot('cheap', { routing: { accounts: { a0: { enabled: false }, a1: { models: { model: { contextWindow: 1 } } }, a2: { models: { model: { price: 0, contextWindow: 1000 } } } } } })
+  // a0 disabled; a1 catalogue context 1 (too small); a2 catalogue context 1000 with rate 0 (real free).
+  const fetch = async (url, init) => {
+    if (!String(url).includes('/v3/config')) return apiResponse({})
+    const uid = init && init.headers ? init.headers['X-User-Id'] : ''
+    if (uid === 'u1') return apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 1, credits: 'x2' }]))
+    if (uid === 'u2') return apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 1000, credits: 'x0' }]))
+    return apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x3' }]))
+  }
+  const list = accounts
+  const catalogs = {
+    a1: { at: now, identity: 'desktop', models: [{ id: 'model', contextWindow: 1, rate: 2, promos: [] }] },
+    a2: { at: now, identity: 'desktop', models: [{ id: 'model', contextWindow: 1000, rate: 0, promos: [] }] },
+  }
+  const p = await boot('cheap', { fetch, storage: { ...storageWithAccounts(list), 'routing-state': { blocks: {}, catalogs } }, routing: { accounts: { a0: { enabled: false } } } })
   await send(p, 'filters')
   assert.equal(users(p)[0], 'u2')
   assert.deepEqual((await live(p))[0].routing.skips.map(s => s.reason), ['disabled', 'context-too-small'])
-  assert.equal((await live(p))[0].routing.note || '', '', 'a real price zero is data, not missing')
+  assert.equal((await live(p))[0].routing.note || '', '', 'a real catalogue rate zero is data, not missing')
 })
 
 test('drain does not return to the first account when it recovers; rotate keeps tool results but advances new turns', async () => {
@@ -233,7 +270,9 @@ test('conflicting path/prefix builds are rejected before any upstream request', 
 })
 
 test('equal real model facts show no-difference and an unknown quota reset emits no frequency Retry-After', async () => {
-  const p = await boot('cheap', { routing: { accounts: Object.fromEntries(accounts.map(a => [a.id, { models: { model: { price: 2 } } }])) } })
+  const same = async (url) => String(url).includes('/v3/config') ? apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x2' }])) : apiResponse({})
+  const equalCatalogs = Object.fromEntries(accounts.map((a) => [a.id, { at: now, identity: 'desktop', models: [{ id: 'model', contextWindow: 4000, rate: 2, promos: [] }] }]))
+  const p = await boot('cheap', { fetch: same, storage: { ...storageWithAccounts(accounts), 'routing-state': { blocks: {}, catalogs: equalCatalogs } } })
   await send(p, 'equal')
   assert.equal((await live(p))[0].routing.note, 'same-model-no-difference')
   const q = await boot('order', { open: async () => ({ status: 429, headers: { 'retry-after': '2' }, handle: 'up' }), read: async () => ({ data: JSON.stringify({ code: 14018 }), done: true }) }, [accounts[0]])

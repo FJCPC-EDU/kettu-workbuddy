@@ -7,10 +7,15 @@ const STR = {
   zh: {
     liveModel: '模型', liveStatus: '状态', liveTime: '时间', liveElapsed: '耗时', liveResult: '结果', liveUsage: '↑输入 ↓输出',
     refresh: '刷新',
-    tabAccounts: '账号',
+    tabAccounts: '账号', tabUsage: '用量',
     identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到、积分与任务不受影响。', identityRisk: '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险。默认建议使用桌面端。',
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
-    liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}',
+    nonChatChina: 'WorkBuddy 国内版', nonChatIntl: 'WorkBuddy AI 国际版',
+    liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}', liveRouteUa: 'UA',
+    liveLimitLabel: '保留条数', liveLimitHint: '实时页最多保留最近多少条请求记录（{min}–{max}），默认 200；修改后立即生效并保存。', liveLimitApply: '应用', liveLimitRange: '请输入 {min}–{max} 之间的整数', liveLimitSaved: '实时记录将保留最近 {n} 条', liveLimitUnit: '条',
+    usageTabTitle: '今日用量', usageTabHint: '按北京时间自然日统计每个账号与每个模型消耗的积分（含图片、改图、视频、语音合成与转写、文本嵌入），以及调用次数与 tokens。积分来自上游返回或余额差估算；未返回积分的调用只计入次数，不编造数值。', usageAccountsTitle: '按账号', usageModelsTitle: '按模型', usageKindsTitle: '按类型', usageSourceTitle: '来源',
+    usageTotalCredits: '今日积分', usageTotalCalls: '调用次数', usageTotalTokens: 'Tokens', usageMediaCredits: '非聊天模型积分', usageMediaCalls: '非聊天调用', usageEstimated: '含估算 {n}', usageNoData: '今日还没有消耗记录', usageNoDataDesc: '向 WorkBuddy 聊天模型或图片 / 视频 / 语音 / 嵌入模型发起请求后，这里会按账号与模型统计用量。', usageNoCredits: '未返回积分', usageCallsUnit: '{n} 次', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} 积分', usageEstTag: '估', usageSourceHttp: '本机 HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: '最近 {n} 天', usageModelMedia: '非聊天', usageKindChat: '聊天', usageKindImage: '图片', usageKindVideo: '视频', usageKindTts: '语音合成', usageKindAsr: '语音转写', usageKindEmbedding: '嵌入', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: '模型积分 + 调用次数 + tokens', usageCreditHintAccount: '账号积分 + 调用次数',
+
     liveKpiTotal: '请求数', liveKpiSuccess: '成功', liveKpiFailed: '失败', liveKpiRunning: '进行中', liveKpiRate: '成功率', liveKpiAvg: '平均耗时', liveKpiCredits: '累计积分',
     liveHourTitle: '最近 24 小时请求', liveHourTip: '{h}:00 · 成功 {ok} · 失败 {fail}', liveModelMix: '模型分布', liveModelCalls: '{n} 次', liveModelOther: '其他 {n} 个', liveModelEmpty: '暂无可统计的模型请求', liveChartRows: '最近 {n} 条记录', statSparkTip: '{h}:00 · {n} 次请求',
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
@@ -83,6 +88,10 @@ const STR = {
     bootLoading: '正在加载…',
     addCn: '添加国内版账号',
     addIntl: '添加国际版账号',
+    importAccount: '导入账号', importTitle: '导入账号', importHint: '选择导出的账号文件（单个账号 JSON、账号数组，或 {"accounts":[…] } 导出均可；也支持 access=… 形式的凭证文本），或在下方粘贴内容。插件在本地解析并提取身份凭证，自动补全 id、显示名、默认状态等缺失字段后写入本机账号存储；文件只在面板内读取，不会上传或写入日志。', importPick: '选择文件', importPaste: '粘贴凭证或 JSON', importPlaceholder: '粘贴账号 JSON 或 access=… / refresh=… 文本', importSubmit: '导入', importCancel: '取消', importBusy: '正在导入…', importEmpty: '请先选择文件或粘贴账号凭证', importFail: '读取文件失败', importNoFile: '无法读取该文件内容', importParsed: '已导入 {n} 个账号', importUpdated: '，更新 {n} 个',
+    modelHintNote: '路由只使用官方 /v3/config 模型目录中的真实数据（倍率、上下文、促销）；不再提供用户自定义价格 / 容量 / 免费到期。', routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重', routeManualNote: '手动模式下按「顺序」依次尝试所选账号，权重仅用于权重模式。', routeNonManualNote: '当前为非手动模式：顺序与权重使用默认值（顺序按账号列表，权重 1），仅在「手动」或「权重」模式下需要调整。', routeModelNote: '价格按目录倍率（rate）比较，免费取目录免费标记或当前免费促销，容量取目录上下文窗口。', routingHint: '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。', routeDefault: '默认', routeModelCtx: '目录上下文',
+    refreshSite: '刷新模型目录', refreshSiteBusy: '刷新中…', injectedLabel: '{name} 已注入', notInjectedLabel: '{name} 未注入',
+    optSkillShareDesc: '为 skill_share 任务创建真实分享渠道，会消耗积分或成长能量；默认关闭，可随时单独执行该任务。', optBuddyAutoDesc: '猫猫旅行归来后自动开 Buddy 盲盒，会消耗成长能量；默认关闭，开启后才会在自动任务里执行。', scheduleMergedNote: '自动签到与自动任务的开关和时间在下方「自动任务」中设置。',
     checkinAll: '一键签到',
     refreshAll: '刷新余额',
     accountSection: '账号',
@@ -278,10 +287,18 @@ const STR = {
   en: {
     liveModel: 'Model', liveStatus: 'Status', liveTime: 'Time', liveElapsed: 'Duration', liveResult: 'Result', liveUsage: '↑In ↓Out',
     refresh: 'Refresh',
-    tabAccounts: 'Accounts',
+    tabAccounts: 'Accounts', tabUsage: 'Usage',
     identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in, credits and tasks keep their client profile.', identityRisk: 'Using the standalone CLI identity with a China account risks upstream restrictions or forced sign-in. Desktop is the recommended default.',
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
-    liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}',
+    nonChatChina: 'WorkBuddy China', nonChatIntl: 'WorkBuddy AI International',
+    liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}', liveRouteUa: 'UA',
+    liveLimitLabel: 'Rows to keep', liveLimitHint: 'How many recent request records the Live tab keeps ({min}–{max}), default 200. Takes effect and saves immediately.', liveLimitApply: 'Apply', liveLimitRange: 'Enter an integer between {min} and {max}', liveLimitSaved: 'Live records now keep the latest {n}', liveLimitUnit: 'rows',
+    usageTabTitle: 'Usage today', usageTabHint: "Today's used credits by Beijing calendar day for every account and every model (chat plus image, edit, video, speech synthesis and transcription, embeddings), with call counts and tokens. Credits come from the upstream reply or a balance-difference estimate; calls without credit data count as calls only — never an invented number.", usageAccountsTitle: 'By account', usageModelsTitle: 'By model', usageKindsTitle: 'By kind', usageSourceTitle: 'Source',
+    usageTotalCredits: 'Credits today', usageTotalCalls: 'Calls', usageTotalTokens: 'Tokens', usageMediaCredits: 'Non-chat credits', usageMediaCalls: 'Non-chat calls', usageEstimated: 'incl. est. {n}', usageNoData: 'No usage yet today', usageNoDataDesc: 'Send a request to a WorkBuddy chat model or to an image / video / speech / embedding model and usage appears here per account and model.', usageNoCredits: 'No credit returned', usageCallsUnit: '{n} calls', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} credits', usageEstTag: 'est', usageSourceHttp: 'Local HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: 'Last {n} days', usageModelMedia: 'Non-chat', usageKindChat: 'Chat', usageKindImage: 'Image', usageKindVideo: 'Video', usageKindTts: 'Text to speech', usageKindAsr: 'Speech to text', usageKindEmbedding: 'Embedding', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: 'credits + calls + tokens', usageCreditHintAccount: 'credits + calls', liveRouteUa: 'UA',
+    liveLimitLabel: 'Rows to keep', liveLimitHint: 'How many recent request records the Live tab keeps ({min}–{max}), default 200. Takes effect and saves immediately.', liveLimitApply: 'Apply', liveLimitRange: 'Enter an integer between {min} and {max}', liveLimitSaved: 'Live records now keep the latest {n}', liveLimitUnit: 'rows',
+    usageTabTitle: 'Usage today', usageTabHint: "Today's used credits by Beijing calendar day for every account and every model (chat plus image, edit, video, speech synthesis and transcription, embeddings), with call counts and tokens. Credits come from the upstream reply or a balance-difference estimate; calls without credit data count as calls only — never an invented number.", usageAccountsTitle: 'By account', usageModelsTitle: 'By model', usageKindsTitle: 'By kind', usageSourceTitle: 'Source',
+    usageTotalCredits: 'Credits today', usageTotalCalls: 'Calls', usageTotalTokens: 'Tokens', usageMediaCredits: 'Non-chat credits', usageMediaCalls: 'Non-chat calls', usageEstimated: 'incl. est. {n}', usageNoData: 'No usage yet today', usageNoDataDesc: 'Send a request to a WorkBuddy chat model or to an image / video / speech / embedding model and usage appears here per account and model.', usageNoCredits: 'No credit returned', usageCallsUnit: '{n} calls', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} credits', usageEstTag: 'est', usageSourceHttp: 'Local HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: 'Last {n} days', usageModelMedia: 'Non-chat', usageKindChat: 'Chat', usageKindImage: 'Image', usageKindVideo: 'Video', usageKindTts: 'Text to speech', usageKindAsr: 'Speech to text', usageKindEmbedding: 'Embedding', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: 'credits + calls + tokens', usageCreditHintAccount: 'credits + calls',
+
     liveKpiTotal: 'Requests', liveKpiSuccess: 'Succeeded', liveKpiFailed: 'Failed', liveKpiRunning: 'Running', liveKpiRate: 'Success rate', liveKpiAvg: 'Avg duration', liveKpiCredits: 'Total credits',
     liveHourTitle: 'Requests in the last 24 h', liveHourTip: '{h}:00 · {ok} ok · {fail} failed', liveModelMix: 'Model mix', liveModelCalls: '{n} calls', liveModelOther: '{n} more', liveModelEmpty: 'No model requests to chart yet', liveChartRows: 'last {n} rows', statSparkTip: '{h}:00 · {n} calls',
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
@@ -354,6 +371,10 @@ const STR = {
     bootLoading: 'Loading…',
     addCn: 'Add China account',
     addIntl: 'Add International account',
+    importAccount: 'Import accounts', importTitle: 'Import accounts', importHint: 'Choose an exported account file (a single account JSON, an array, or an {"accounts":[…]} export; access=… credential text works too) or paste it below. The plugin parses it locally, extracts the credentials and fills missing fields such as id, display name and defaults before saving to local account storage. The file is read in the panel only — never uploaded or logged.', importPick: 'Choose file', importPaste: 'Paste credentials or JSON', importPlaceholder: 'Paste account JSON or access=… / refresh=… text', importSubmit: 'Import', importCancel: 'Cancel', importBusy: 'Importing…', importEmpty: 'Choose a file or paste credentials first', importFail: 'Could not read the file', importNoFile: 'The file has no readable text', importParsed: 'Imported {n} account(s)', importUpdated: ', updated {n}',
+    modelHintNote: 'Routing uses only real /v3/config catalogue data (rate, context, promotions); custom user prices / capacity / free expiry are removed.', routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight', routeManualNote: 'Manual mode tries the selected account first; order and weight apply to order / weight modes.', routeNonManualNote: 'Not in manual mode: order and weight stay at their defaults (list order, weight 1) and are only needed for Manual or Weight mode.', routeModelNote: 'Price compares the catalogue rate, free uses the catalogue free flag or a live free promotion, capacity uses the catalogue context window.', routingHint: 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.', routeDefault: 'Default', routeModelCtx: 'Catalogue context',
+    refreshSite: 'Refresh catalogue', refreshSiteBusy: 'Refreshing…', injectedLabel: '{name} injected', notInjectedLabel: '{name} not injected',
+    optSkillShareDesc: 'Creates a real share channel for the skill_share task; spends credits or growth energy; off by default and can still be run alone.', optBuddyAutoDesc: 'Opens Buddy boxes after the cat returns from travel; spends growth energy; off by default and only runs in automatic tasks when on.', scheduleMergedNote: 'Auto check-in and auto tasks switches and times are in "Automatic tasks" below.',
     checkinAll: 'Check in all',
     refreshAll: 'Refresh balances',
     accountSection: 'Accounts',
@@ -549,6 +570,8 @@ const STR = {
 }
 
 const ICONS = {
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  download: '<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/>',
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 5v6h-6"/>',
   check: '<path d="m5 12.5 4.2 4.2L19 7"/>',
@@ -572,6 +595,7 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 }
 
@@ -695,6 +719,12 @@ const state = {
   liveSelected: '',
   liveFollowing: true,
   tab: 'accounts',
+  showImportForm: false,
+  importText: '',
+  importName: '',
+  importBusy: false,
+  liveLimitDraft: '',
+  refreshingSite: '',
   taskCode: '',
   taskList: null,
   taskQuery: '',
@@ -722,7 +752,7 @@ const state = {
   modelFilter: {},
   modelCollapsed: {},
   themeDirty: false,
-  dirty: { full: false, live: false, accounts: false, durations: false },
+  dirty: { full: false, live: false, accounts: false, durations: false, usage: false },
 }
 
 const panelGate = createPanelGate({
@@ -941,10 +971,13 @@ function renderHeader() {
   else refresh.classList.remove('spinning')
 }
 
+const PANEL_TABS = ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']
+
 function renderTabs() {
   const snap = state.snap
   const tabs = [
     ['accounts', 'user', 'tabAccounts', snap ? snap.accounts.length : 0],
+    ['usage', 'chart', 'tabUsage', 0],
     ['tasks', 'list', 'tabTasks', snap && snap.job && snap.job.state === 'running' ? '•' : 0],
     ['provider', 'layers', 'tabProvider', snap ? Object.keys(snap.providers || {}).filter((k) => snap.providers[k].registered).length : 0],
     ['settings', 'gear', 'tabSettings', 0],
@@ -958,7 +991,7 @@ function renderTabs() {
     if (count) kids.push(el('span', { class: 'count', text: String(count) }))
     btn.replaceChildren.apply(btn, kids)
   }
-  for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log', 'live']) {
+  for (const name of PANEL_TABS) {
     const panel = document.getElementById('panel-' + name)
     if (name === state.tab) panel.removeAttribute('hidden')
     else panel.setAttribute('hidden', '')
@@ -1392,6 +1425,18 @@ function renderAccounts(panel) {
       el('button', {
         class: 'btn ghost',
         type: 'button',
+        disabled: state.importBusy,
+        on: {
+          click: () => {
+            state.showImportForm = !state.showImportForm
+            if (!state.showImportForm) { state.importText = ''; state.importName = '' }
+            render()
+          },
+        },
+      }, icon('upload', 14), el('span', { text: t('importAccount') })),
+      el('button', {
+        class: 'btn ghost',
+        type: 'button',
         disabled: busy || state.startingLogin,
         on: {
           click: () => {
@@ -1411,6 +1456,54 @@ function renderAccounts(panel) {
       }, el('span', { class: 'pin-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: t('pinComposer') })),
     ),
   )
+
+  if (state.showImportForm) {
+    // Import accounts: a local file is read in the page (FileReader) or credentials are pasted;
+    // only the text goes to the script for parsing. Tokens never appear in logs or messages.
+    const textArea = el('textarea', { class: 'input import-text', rows: '5', placeholder: t('importPlaceholder'), 'aria-label': t('importPaste'), spellcheck: 'false', autocomplete: 'off' })
+    textArea.value = state.importText || ''
+    const submitBtn = el('button', { class: 'btn primary', type: 'button', disabled: state.importBusy || !String(state.importText || '').trim(), on: { click: () => submitImport() } }, icon('check', 14), el('span', { text: state.importBusy ? t('importBusy') : t('importSubmit') }))
+    textArea.addEventListener('input', () => {
+      state.importText = textArea.value
+      submitBtn.disabled = state.importBusy || !String(state.importText || '').trim()
+    })
+    const fileInput = el('input', { class: 'import-file', type: 'file', accept: '.json,.txt,application/json,text/plain', 'aria-label': t('importPick'), hidden: true })
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0]
+      if (!file) return
+      if (typeof FileReader === 'undefined') { showToast(t('importFail'), 'error'); return }
+      const reader = new FileReader()
+      reader.onload = () => {
+        state.importText = String(reader.result || '')
+        state.importName = String(file.name || '')
+        if (!state.importText.trim()) showToast(t('importNoFile'), 'error')
+        render()
+      }
+      reader.onerror = () => showToast(t('importFail'), 'error')
+      reader.readAsText(file)
+    })
+    const submitImport = () => {
+      const text = String(state.importText || '').trim()
+      if (!text) { showToast(t('importEmpty'), 'error'); return }
+      if (state.importBusy) return
+      state.importBusy = true
+      post({ type: 'account.import', text: text, kind: 'file', name: state.importName || '' })
+      render()
+    }
+    kids.push(el('div', { class: 'card import-card' },
+      el('h2', { class: 'section-title', text: t('importTitle') }),
+      el('p', { class: 'hint', text: t('importHint') }),
+      el('div', { class: 'import-actions' },
+        el('button', { class: 'btn', type: 'button', disabled: state.importBusy, on: { click: () => fileInput.click() } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
+        fileInput,
+      ),
+      textArea,
+      el('div', { class: 'btn-row' },
+        submitBtn,
+        el('button', { class: 'btn ghost', type: 'button', disabled: state.importBusy, on: { click: () => { state.showImportForm = false; state.importText = ''; state.importName = ''; render() } } }, el('span', { text: t('importCancel') })),
+      ),
+    ))
+  }
 
   if (state.showKeyForm) {
     const keySiteSel = el('select', { class: 'input', 'aria-label': t('keySiteLabel') })
@@ -1747,46 +1840,10 @@ function renderTasks(panel) {
   kids.push(el('h2', { class: 'section-title', text: t('jobTitle') }))
   kids.push(snap.job ? renderJobCard(snap.job) : el('div', { class: 'note' }, el('p', { text: t('jobEmpty') })))
 
-  // schedule summary
-  const s = snap.settings
-  const schedRow = (label, on, times, next) =>
-    el(
-      'div',
-      { class: 'sched' },
-      el('span', { class: 'badge ' + (on ? 'success' : ''), text: label + ' · ' + (on ? t('scheduleOn') : t('scheduleOff')) }),
-      el('span', { class: 'sched-times', text: times.length ? times.join('、') : '—' }),
-      next ? el('span', { class: 'sched-next', text: next }) : null,
-    )
-  kids.push(el('h2', { class: 'section-title', text: t('scheduleTitle') }))
-  kids.push(
-    el(
-      'div',
-      { class: 'card' },
-      schedRow(
-        t('scheduleCheckin'),
-        s.autoCheckin,
-        s.checkinTimes,
-        snap.schedule && snap.schedule.nextCheckin
-          ? t('scheduleNext', { day: snap.schedule.nextCheckin.at - snap.now < 20 * 3600 * 1000 ? t('scheduleToday') : t('scheduleTomorrow'), clock: snap.schedule.nextCheckin.clock })
-          : '',
-      ),
-      schedRow(t('scheduleTasks'), s.autoTasks, s.taskTimesList, ''),
-    ),
-  )
-
-  kids.push(el('h2', { class: 'section-title', text: t('options') }))
-  kids.push(
-    el(
-      'div',
-      { class: 'card' },
-      el(
-        'div',
-        { class: 'btn-row' },
-        el('span', { class: 'badge ' + (s.skillShare ? 'success' : ''), text: t('optSkillShare') + ' · ' + (s.skillShare ? t('scheduleOn') : t('scheduleOff')) }),
-        el('span', { class: 'badge ' + (s.buddyAuto ? 'success' : ''), text: t('optBuddyAuto') + ' · ' + (s.buddyAuto ? t('scheduleOn') : t('scheduleOff')) }),
-      ),
-    ),
-  )
+  // Automatic tasks (merged schedule: each task row carries its switch, time and next run
+  // inline, so the page no longer repeats a separate schedule summary and options card).
+  // Options are clickable chips that light up green with the theme success colour; each
+  // carries its own explanation below the title instead of a switch on the right.
   const settings = el('div')
   renderSettings(settings, 'tasks')
   kids.push(settings)
@@ -2125,7 +2182,7 @@ function repaintPicker(siteId) {
 
 const ROUTE_LABELS = {
   smart: ['智能', 'Smart', '有余量账号中，积分最早到期优先', 'Available credit expiring soonest first'],
-  order: ['顺序', 'Order', '按配置顺序，不可用换下一个', 'Configured order, skip unavailable accounts'],
+  order: ['顺序', 'Order', '按顺序依次使用，不可用换下一个', 'Try accounts in order, skip unavailable ones'],
   drain: ['用完再换', 'Drain', '持续使用当前账号，恢复的前者不抢回', 'Stay until unavailable; no switch back on recovery'],
   'pace-drain': ['均衡用完', 'Pace drain', '按余额/距到期小时选中后持续使用', 'Select by credit per remaining hour, then stay'],
   rotate: ['轮询', 'Rotate', '每个新轮次轮流，同轮工具结果保持', 'Round robin each new turn; keep tool results together'],
@@ -2133,68 +2190,68 @@ const ROUTE_LABELS = {
   pace: ['均衡', 'Pace', '余额/距最近积分到期小时优先', 'Most credit per hour until credit expiry'],
   weight: ['权重', 'Weight', '1–1000 平滑加权轮询', 'Smooth weighted round robin, weights 1–1000'],
   fast: ['最快', 'Fast', '近期真实流式首字节/输出速度，定期探索未知账号', 'Recent real stream latency/output speed; explore unknowns'],
-  cheap: ['最便宜', 'Cheap', '用户配置的真实价格最低优先，未知最后', 'Lowest user supplied real price; unknown last'],
-  expiring: ['免费将到期', 'Expiring', '已知免费额度最早到期，再付费智能', 'Known free quota expiring first, then paid smart'],
-  'free-cheap': ['免费再低价', 'Free cheap', '已知免费优先，再按用户配置真实价格', 'Known free first, then user supplied real prices'],
-  fit: ['刚好装下', 'Fit', '已知能装下请求的最小上下文容量', 'Smallest known context that fits the request'],
-  free: ['免费优先', 'Free', '仅以真实目录免费标记或用户配置判断', 'Use real catalog free flags or user supplied facts'],
+  cheap: ['最便宜', 'Cheap', '目录倍率最低优先，未知最后', 'Lowest catalogue rate first; unknown last'],
+  expiring: ['免费将到期', 'Expiring', '免费促销最早到期，再付费智能', 'Free promotion expiring first, then paid smart'],
+  'free-cheap': ['免费再低价', 'Free cheap', '免费优先，再按目录倍率', 'Free first, then catalogue rate'],
+  fit: ['刚好装下', 'Fit', '目录上下文窗口能装下请求的最小值', 'Smallest catalogue context window that fits the request'],
+  free: ['免费优先', 'Free', '仅以目录免费标记或促销判断', 'Catalogue free flags or live promotions only'],
   manual: ['手动', 'Manual', '只使用该版本手动指定账号', 'Only use the selected account for each build'],
 }
 
+// Account routing: official catalogue data only (no user-supplied price / capacity / free facts).
+// Rows are compact; order and weight are saved with the draft but only shown in manual mode
+// (order decides the manual order; weight is kept at its default outside manual mode).
 function renderRouting() {
   const zh = lang() === 'zh', snap = state.snap
   if (!state.routingDraft) state.routingDraft = JSON.parse(JSON.stringify((snap.settings || {}).routing || { mode: 'smart', accounts: {}, manual: {} }))
   const draft = state.routingDraft
   draft.accounts = draft.accounts || {}; draft.manual = draft.manual || {}
   const change = () => { state.routingDirty = true }
+  const manual = draft.mode === 'manual'
   const card = el('section', { class: 'card routing-card' }, el('h2', { class: 'section-title', text: zh ? '多账号路由策略' : 'Account routing' }))
   const modes = el('div', { class: 'route-modes', role: 'group', 'aria-label': zh ? '路由模式' : 'Routing mode' })
   for (const [id, labels] of Object.entries(ROUTE_LABELS)) modes.append(el('button', { class: 'btn small ' + (draft.mode === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': String(draft.mode === id), title: labels[zh ? 2 : 3], text: labels[zh ? 0 : 1], on: { click: () => { draft.mode = id; change(); render() } } }))
   card.append(modes, el('p', { class: 'hint', text: (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
-  card.append(el('p', { class: 'hint', text: zh ? '当前账号数据不足 / 同模型无差异时按顺序处理。余额与最近到期时间来自积分刷新；免费套餐、真实价格、容量无法推测。以下属性均为用户配置，仅影响路由。' : 'Insufficient account data / no difference for the same model: use order. Credit and nearest expiry come from balance refresh. Free quotas, real prices and capacity are never inferred. Properties below are user supplied and only affect routing.' }))
+  card.append(el('p', { class: 'hint', text: t('routeModelNote') }))
   for (const site of ['workbuddy', 'workbuddy-ai']) {
     const accounts = snap.accounts.filter((a) => a.site === site)
     card.append(el('h3', { class: 'route-site', text: site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International') }))
-    if (draft.mode === 'manual') {
-      const select = el('select', { class: 'input', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
-      select.append(el('option', { value: '', text: zh ? '请选择账号' : 'Select account' }))
+    if (manual) {
+      const select = el('select', { class: 'input route-manual-select', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
+      select.append(el('option', { value: '', text: t('routeManualPick') }))
       for (const a of accounts) select.append(el('option', { value: a.id, text: a.name, selected: draft.manual[site] === a.id }))
       select.addEventListener('change', () => { draft.manual[site] = select.value; change() })
-      card.append(select)
+      card.append(el('label', { class: 'route-manual' }, el('span', { text: t('routeManualTitle') }), select))
     }
     for (const [index, a] of accounts.entries()) {
-      if (!draft.accounts[a.id]) draft.accounts[a.id] = { enabled: true, order: index, weight: 1, models: {} }
-      const opt = draft.accounts[a.id], row = el('div', { class: 'route-account' })
+      if (!draft.accounts[a.id]) draft.accounts[a.id] = { enabled: true, order: index, weight: 1 }
+      const opt = draft.accounts[a.id]
+      delete opt.models
+      const row = el('div', { class: 'route-account' })
       const enabled = el('input', { type: 'checkbox', checked: opt.enabled !== false, 'aria-label': (zh ? '启用 ' : 'Enable ') + a.name })
       enabled.addEventListener('change', () => { opt.enabled = enabled.checked; change() })
-      row.append(el('label', { class: 'route-account-title' }, enabled, el('strong', { text: a.name })), el('span', { class: 'hint', text: a.expired ? (zh ? '登录过期' : 'Expired') : a.credits && Number.isFinite(a.credits.total) ? (zh ? '余额 ' : 'Credit ') + a.credits.total : (zh ? '余额未知' : 'Credit unknown') }))
-      const number = (label, key, source, min, max, placeholder) => {
-        const input = el('input', { class: 'input', type: 'number', min: String(min), max: String(max), step: 'any', value: source[key] === undefined ? '' : String(source[key]), placeholder: placeholder || '', 'aria-label': label + ' ' + a.name })
-        input.addEventListener('input', () => { if (input.value === '') delete source[key]; else if (Number.isFinite(Number(input.value))) source[key] = Number(input.value); change() })
-        return el('label', { class: 'route-field' }, el('span', { text: label }), input)
+      const ua = a.userAgent || ''
+      const uaText = ua ? (ua.length > 44 ? ua.slice(0, 43) + '…' : ua) : ''
+      row.append(
+        el('div', { class: 'route-account-main' },
+          el('label', { class: 'route-account-title' }, enabled, el('strong', { text: a.name })),
+          el('span', { class: 'hint route-account-bal', text: a.expired ? (zh ? '登录过期' : 'Expired') : a.credits && Number.isFinite(a.credits.total) ? (zh ? '余额 ' : 'Credit ') + a.credits.total : (zh ? '余额未知' : 'Credit unknown') }),
+          ua ? el('span', { class: 'route-account-ua', title: ua }, el('span', { class: 'route-account-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'route-account-ua-val', text: uaText })) : null,
+        ),
+      )
+      if (manual) {
+        const number = (label, key, source, min, max) => {
+          const input = el('input', { class: 'input', type: 'number', min: String(min), max: String(max), step: '1', value: source[key] === undefined ? String(min) : String(source[key]), 'aria-label': label + ' ' + a.name })
+          input.addEventListener('input', () => { if (input.value !== '' && Number.isFinite(Number(input.value))) { source[key] = Number(input.value); change() } })
+          return el('label', { class: 'route-field' }, el('span', { text: label }), input)
+        }
+        row.append(el('div', { class: 'route-account-fields' }, number(t('routeOrder'), 'order', opt, 0, 10000), number(t('routeWeight'), 'weight', opt, 1, 1000)))
       }
-      row.append(number(zh ? '顺序' : 'Order', 'order', opt, 0, 10000), number(zh ? '权重' : 'Weight', 'weight', opt, 1, 1000))
-      const facts = el('details', { class: 'route-facts' }, el('summary', { text: zh ? '用户配置：模型价格 / 容量 / 免费到期' : 'User supplied: model price / context / free expiry' }))
-      const provider = snap.providers[site] || {}, models = provider.available || []
-      const select = el('select', { class: 'input', 'aria-label': (zh ? '配置模型 ' : 'Configure model ') + a.name })
-      select.append(el('option', { value: '', text: zh ? '选择模型以配置' : 'Select model to configure' }))
-      for (const m of models) select.append(el('option', { value: m.id, text: m.name || m.id }))
-      const fields = el('div', { class: 'route-fact-fields' })
-      select.addEventListener('change', () => {
-        fields.replaceChildren()
-        if (!select.value) return
-        opt.models = opt.models || {}
-        const value = opt.models[select.value] || (opt.models[select.value] = {})
-        fields.append(number(zh ? '真实价格（统一单位）' : 'Real price (same unit)', 'price', value, 0, 1e12), number(zh ? '上下文 tokens' : 'Context tokens', 'contextWindow', value, 1, 1e8))
-        const date = el('input', { class: 'input', type: 'datetime-local', 'aria-label': zh ? '免费额度到期（本地时间）' : 'Free quota expiry (local time)' })
-        if (value.freeUntil) { const d = new Date(value.freeUntil); date.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
-        date.addEventListener('change', () => { const at = Date.parse(date.value); if (Number.isFinite(at)) value.freeUntil = at; else delete value.freeUntil; change() })
-        fields.append(el('label', { class: 'route-field' }, el('span', { text: zh ? '免费额度到期（本地时间）' : 'Free quota expiry (local time)' }), date))
-      })
-      facts.append(select, fields); row.append(facts); card.append(row)
+      card.append(row)
     }
   }
-  card.append(el('p', { class: 'hint', text: zh ? '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。' : 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.' }))
+  card.append(el('p', { class: 'hint', text: manual ? t('routeManualNote') : t('routeNonManualNote') }))
+  card.append(el('p', { class: 'hint', text: t('routingHint') }))
   card.append(el('div', { class: 'btn-row' },
     el('button', { class: 'btn primary', type: 'button', text: zh ? '保存路由策略' : 'Save routing', on: { click: () => { state.routingDirty = false; post({ type: 'routing.save', routing: draft }) } } }),
     el('button', { class: 'btn ghost', type: 'button', text: t('resetDefaults'), on: { click: () => { state.routingDraft = { mode: 'smart', accounts: {}, manual: {} }; change(); render() } } })))
@@ -2207,8 +2264,13 @@ function renderNonChatModels(p) {
   const services = Array.isArray(p.services) ? p.services : []
   const images = media.filter((m) => (m.tags || []).indexOf('text-to-image') >= 0 || (m.tags || []).indexOf('image-to-image') >= 0)
   const videos = media.filter((m) => (m.tags || []).indexOf('text-to-video') >= 0 || (m.tags || []).indexOf('image-to-video') >= 0)
-  const card = el('div', { class: 'card nonchat-card' })
-  card.append(el('h3', { class: 'section-title', text: t('providerNonChatTitle') }))
+  const card = el('div', { class: 'card nonchat-card', 'data-site': p.site || '' })
+  // Version badge: both builds show the same non-chat title, so tag which build the card lists.
+  const siteKey = p.site === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'
+  card.append(el('div', { class: 'nonchat-head' },
+    el('h3', { class: 'section-title', text: t('providerNonChatTitle') }),
+    el('span', { class: 'badge ' + (siteKey === 'workbuddy-ai' ? 'info' : 'accent'), 'data-site': siteKey, text: siteKey === 'workbuddy-ai' ? t('nonChatIntl') : t('nonChatChina') }),
+  ))
   const list = el('div', { class: 'nc-list' })
   const group = (title, rows) => {
     if (!rows.length) return
@@ -2276,12 +2338,32 @@ function renderProvider(panel) {
     if (!p) continue
     const status = providerStatus(p)
     const card = el('article', { class: 'card provider-card' })
+    const spinning = state.refreshingSite === siteId
+    // Manual catalogue refresh button right beside the injected status label.
+    const refreshProvider = el('button', {
+      class: 'btn small ghost provider-refresh' + (spinning ? ' spinning' : ''),
+      type: 'button',
+      disabled: spinning,
+      'aria-label': t('refreshSite') + ' · ' + p.name,
+      title: t('refreshSite'),
+      on: {
+        click: () => {
+          if (state.refreshingSite) return
+          state.refreshingSite = siteId
+          post({ type: 'provider.refresh', site: siteId })
+          render()
+        },
+      },
+    }, icon('refresh', 13), el('span', { text: spinning ? t('refreshSiteBusy') : t('refreshSite') }))
     card.append(
       el(
         'div',
         { class: 'provider-head' },
         el('span', { class: 'provider-name', text: p.name }),
-        el('span', { class: 'badge ' + status.cls, text: status.text }),
+        el('span', { class: 'provider-status' },
+          el('span', { class: 'badge ' + status.cls, text: status.text }),
+          refreshProvider,
+        ),
       ),
     )
     const dl = el('dl', { class: 'kv' })
@@ -2425,34 +2507,71 @@ function renderSettings(panel, section = 'general') {
     )
 
   if (section === 'tasks') {
-  // Automatic tasks
-  kids.push(el('h2', { class: 'section-title', text: t('secAuto') }))
-  const autoCard = el('div', { class: 'card pref-card' })
-  autoCard.append(switchRow('autoCheckin', 'setAutoCheckin', 'setAutoCheckinDesc'))
-  const checkinInput = el('input', { class: 'input', type: 'text', value: draft.checkinTime, placeholder: t('setCheckinTimePh'), 'aria-label': t('setCheckinTime'), maxlength: '120' })
-  checkinInput.addEventListener('input', () => {
-    draft.checkinTime = checkinInput.value
-    state.prefsDirtyKeys.add('checkinTime')
-    state.prefsDirty = true
-  })
-  autoCard.append(el('div', { class: 'pref-row pref-inline' }, el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setCheckinTime') })), checkinInput))
-  autoCard.append(switchRow('autoTasks', 'setAutoTasks', 'setAutoTasksDesc'))
-  const taskInput = el('input', { class: 'input', type: 'text', value: draft.taskTimes, placeholder: t('setTaskTimesPh'), 'aria-label': t('setTaskTimes'), maxlength: '200' })
-  taskInput.addEventListener('input', () => {
-    draft.taskTimes = taskInput.value
-    state.prefsDirtyKeys.add('taskTimes')
-    state.prefsDirty = true
-  })
-  autoCard.append(el('div', { class: 'pref-row pref-inline' }, el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setTaskTimes') })), taskInput))
-  kids.push(autoCard)
+    const s = snap.settings || {}
+    // Automatic tasks: compact rows — title + switch + time input + next run in one line.
+    kids.push(el('h2', { class: 'section-title', text: t('secAuto') }))
+    const autoCard = el('div', { class: 'card pref-card auto-card' })
+    const timeInput = (key, labelKey, value, ph, maxLen) => {
+      const input = el('input', { class: 'input auto-time', type: 'text', value: value, placeholder: ph, 'aria-label': t(labelKey), maxlength: String(maxLen) })
+      input.addEventListener('input', () => {
+        draft[key] = input.value
+        state.prefsDirtyKeys.add(key)
+        state.prefsDirty = true
+      })
+      return input
+    }
+    const autoRow = (key, titleKey, descKey, timeNode, nextNode) =>
+      el('div', { class: 'auto-row' + (draft[key] ? ' is-on' : ' is-off') },
+        el('div', { class: 'auto-row-main' },
+          el('div', { class: 'auto-row-text' },
+            el('div', { class: 'pref-title', text: t(titleKey) }),
+            el('div', { class: 'pref-desc', text: t(descKey) }),
+          ),
+          el('div', { class: 'auto-row-ctrl' }, timeNode, toggle(key, titleKey)),
+        ),
+        nextNode ? el('div', { class: 'auto-row-next' }, nextNode) : null,
+      )
+    const nextCheckin = s.autoCheckin && snap.schedule && snap.schedule.nextCheckin
+      ? el('span', { text: t('scheduleNext', { day: snap.schedule.nextCheckin.at - snap.now < 20 * 3600 * 1000 ? t('scheduleToday') : t('scheduleTomorrow'), clock: snap.schedule.nextCheckin.clock }) })
+      : (s.autoCheckin ? el('span', { text: t('scheduleCheckin') + ' · ' + (s.checkinTimes && s.checkinTimes.length ? s.checkinTimes.join('、') : '—') }) : null)
+    const nextTasks = s.autoTasks ? el('span', { text: t('scheduleTasks') + ' · ' + (s.taskTimesList && s.taskTimesList.length ? s.taskTimesList.join('、') : '—') }) : null
+    autoCard.append(
+      autoRow('autoCheckin', 'setAutoCheckin', 'setAutoCheckinDesc', timeInput('checkinTime', 'setCheckinTime', draft.checkinTime, t('setCheckinTimePh'), 120), nextCheckin),
+      autoRow('autoTasks', 'setAutoTasks', 'setAutoTasksDesc', timeInput('taskTimes', 'setTaskTimes', draft.taskTimes, t('setTaskTimesPh'), 200), nextTasks),
+    )
+    kids.push(autoCard)
 
-  // Options
-  kids.push(el('h2', { class: 'section-title', text: t('secOptions') }))
-  const optCard = el('div', { class: 'card pref-card' })
-  optCard.append(switchRow('skillShare', 'setSkillShare', 'setSkillShareDesc'))
-  optCard.append(switchRow('buddyAuto', 'setBuddyAuto', 'setBuddyAutoDesc'))
-  kids.push(optCard)
-
+    // Options: whole row is a clickable chip button; on = lit green with the theme success colour.
+    kids.push(el('h2', { class: 'section-title', text: t('secOptions') }))
+    const optCard = el('div', { class: 'card pref-card opt-card' })
+    const optChip = (key, titleKey, descKey, iconName) => {
+      const on = !!draft[key]
+      return el('button', {
+        class: 'opt-chip' + (on ? ' is-on' : ' is-off'),
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(on),
+        'aria-label': t(titleKey),
+        title: t(titleKey),
+        on: {
+          click: () => {
+            draft[key] = !draft[key]
+            state.prefsDirtyKeys.add(key)
+            state.prefsDirty = true
+            render()
+          },
+        },
+      },
+        el('span', { class: 'opt-chip-indicator', 'aria-hidden': 'true' }, icon(on ? 'check' : 'play', 13)),
+        el('span', { class: 'opt-chip-body' },
+          el('span', { class: 'opt-chip-title', text: t(titleKey) }),
+          el('span', { class: 'opt-chip-state', text: on ? t('scheduleOn') : t('scheduleOff') }),
+          el('span', { class: 'opt-chip-desc', text: t(descKey) }),
+        ),
+      )
+    }
+    optCard.append(optChip('skillShare', 'setSkillShare', 'optSkillShareDesc', 'star'), optChip('buddyAuto', 'setBuddyAuto', 'optBuddyAutoDesc', 'gift'))
+    kids.push(optCard)
   }
   // Notifications and models
   if (section !== 'tasks') kids.push(el('h2', { class: 'section-title', text: section === 'models' ? t('setRegisterProviders') : t('setNotify') }))
@@ -2659,17 +2778,24 @@ function liveRouteSection(row) {
   const status = row.status ? 'HTTP ' + row.status : t(statusKey)
   const resultValue = row.state === 'running' ? t('liveRunning') : row.state === 'done' ? t('liveDone') + ' · ' + status : t(statusKey) + (row.status ? ' · ' + status : '')
   const resultSub = liveStageLabel(row) + (row.error ? ' · ' + row.error : '')
+  const accountNode = node('account', t('liveRouteAccount'), row.accountName || '—', accountSub)
+  // User-Agent actually sent for this account: the built-in chat profile plus the selected
+  // identity's relay UA from the live account list (full value in the tooltip).
+  const liveAccounts = state.snap && Array.isArray(state.snap.accounts) ? state.snap.accounts : []
+  const liveAccount = liveAccounts.find((a) => (a.id && row.accountId && a.id === row.accountId) || (a.name && a.name === row.accountName))
+  if (liveAccount && liveAccount.userAgent) accountNode.append(el('div', { class: 'live-flow-ua', title: liveAccount.userAgent }, el('span', { class: 'live-flow-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'live-flow-ua-val', text: liveAccount.userAgent })))
   const steps = [
     node('client', t('liveRouteClient'), 'KETTU', row.path || ''),
     node('model', t('liveRouteModel'), requested, resolvedSub),
     node('site', t('liveRouteSite'), site, row.stream ? 'stream' : 'json'),
-    node('account', t('liveRouteAccount'), row.accountName || '—', accountSub),
+    accountNode,
     node('result', t('liveRouteResult'), resultValue, resultSub, 'tone-' + statusTone),
   ]
   for (let i = 0; i < steps.length; i++) {
     if (i) flow.append(el('span', { class: 'live-flow-link', 'aria-hidden': 'true' }, liveChevron()))
     flow.append(steps[i])
   }
+  if (row.source === 'mcp') card.append(el('p', { class: 'hint', text: t('usageSourceMcp') + ' · ' + (row.kind ? usageKindLabel(row.kind) : '') }))
   card.append(flow)
   // Request summary: time · duration · HTTP · tokens · credits.
   const usage = row.usage || {}
@@ -2990,12 +3116,199 @@ function liveContextSection(row) {
   return card
 }
 
+// Live tab setting: how many recent records to keep (50–2000, default 200). Applies and
+// persists at once through live.limit; the server trims the in-memory rows and storage.
+function liveLimitSetting() {
+  const snap = state.snap || {}
+  const current = Number(snap.liveLimit || (snap.settings && snap.settings.liveLimit) || 200)
+  if (!state.liveLimitDraft) state.liveLimitDraft = String(current)
+  if (state.liveLimitDraft === '' && state.liveLimitDirty !== true) state.liveLimitDraft = String(current)
+  const input = el('input', { class: 'input live-limit-input', type: 'number', min: '50', max: '2000', step: '50', value: state.liveLimitDraft, 'aria-label': t('liveLimitLabel'), inputmode: 'numeric' })
+  const validDraft = () => {
+    const raw = String(state.liveLimitDraft).trim()
+    const n = Number(raw)
+    return /^\d+$/.test(raw) && n >= 50 && n <= 2000
+  }
+  const applyBtn = el('button', { class: 'btn small primary', type: 'button', disabled: !validDraft() || !state.liveLimitDirty, text: t('liveLimitApply') })
+  const apply = () => {
+    if (!validDraft()) { showToast(t('liveLimitRange', { min: 50, max: 2000 }), 'error'); return }
+    const n = Number(String(state.liveLimitDraft).trim())
+    state.liveLimitDirty = false
+    state.liveLimitDraft = String(n)
+    post({ type: 'live.limit', limit: n })
+    renderLive(document.getElementById('panel-live'))
+  }
+  applyBtn.addEventListener('click', apply)
+  input.addEventListener('input', () => {
+    state.liveLimitDraft = input.value
+    state.liveLimitDirty = true
+    applyBtn.disabled = !validDraft()
+  })
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); apply() } })
+  return el('section', { class: 'live-card live-limit-card' },
+    el('div', { class: 'live-limit-row' },
+      el('label', { class: 'live-limit-label', for: 'live-limit-input', text: t('liveLimitLabel') }),
+      el('div', { class: 'live-limit-control' },
+        input,
+        el('span', { class: 'live-limit-unit', text: t('liveLimitUnit') }),
+        applyBtn,
+      ),
+    ),
+    el('p', { class: 'hint', text: t('liveLimitHint', { min: 50, max: 2000 }) }),
+  )
+}
+
+// ---- render: usage (today's credits by account and by model) -----------------
+// Everything comes from snapshot.usage / live.usage (server wbUsageReport): account rows,
+// model rows (chat + image / video / tts / asr / embedding), kind rows with call counts and
+// tokens, HTTP vs MCP sources and a 14-day history strip. Bars are pure CSS on the theme
+// tokens; no data = clear empty state, no invented numbers.
+
+function usageCreditsText(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return String(Math.round(n * 100) / 100)
+}
+
+function usageKindLabel(kind) {
+  const map = { chat: 'usageKindChat', image: 'usageKindImage', video: 'usageKindVideo', tts: 'usageKindTts', asr: 'usageKindAsr', embedding: 'usageKindEmbedding', messages: 'usageKindMessages', responses: 'usageKindResponses' }
+  return map[kind] ? t(map[kind]) : String(kind || '—')
+}
+
+function usageBarList(rows, opts) {
+  const options = opts || {}
+  const list = el('div', { class: 'usage-bars' })
+  const max = rows.reduce((m, r) => Math.max(m, Number(r.credits) || 0), 0)
+  const shown = rows.slice(0, options.limit || 12)
+  for (const row of shown) {
+    const name = options.name(row)
+    const credits = Number(row.credits) || 0
+    const pct = max > 0 ? Math.max(credits > 0 ? 3 : 0, Math.round((credits / max) * 100)) : 0
+    const fill = el('span', { class: 'usage-bar-fill' + (credits > 0 ? '' : ' zero') })
+    fill.style.width = pct + '%'
+    const meta = []
+    meta.push(el('span', { class: 'usage-bar-num', text: t('usageCreditsUnit', { n: usageCreditsText(credits) }) }))
+    if (Number(row.estimated) > 0) meta.push(el('span', { class: 'usage-est', text: t('usageEstTag'), title: t('usageEstimated', { n: usageCreditsText(row.estimated) }) }))
+    meta.push(el('span', { class: 'usage-bar-calls', text: t('usageCallsUnit', { n: Number(row.calls) || 0 }) }))
+    if (options.tokens && Number(row.tokens) > 0) meta.push(el('span', { class: 'usage-bar-calls', text: t('usageTokensUnit', { n: row.tokens }) }))
+    const tag = options.tag ? options.tag(row) : ''
+    const titleBits = [name, t('usageCreditsUnit', { n: usageCreditsText(credits) }), t('usageCallsUnit', { n: Number(row.calls) || 0 })]
+    if (credits <= 0 && Number(row.calls) > 0) titleBits.push(t('usageNoCredits'))
+    if (options.tokens && Number(row.tokens) > 0) titleBits.push(t('usageTokensUnit', { n: row.tokens }))
+    list.append(el('div', { class: 'usage-bar-row', title: titleBits.join(' · ') },
+      el('div', { class: 'usage-bar-head' },
+        el('span', { class: 'usage-bar-name', text: name }),
+        tag ? el('span', { class: 'usage-tag' + (tag.media ? ' media' : ''), text: tag.text }) : null,
+        el('span', { class: 'usage-bar-meta' }, meta),
+      ),
+      el('span', { class: 'usage-bar-track', 'aria-hidden': 'true' }, fill),
+    ))
+  }
+  if (rows.length > shown.length) list.append(el('p', { class: 'hint', text: '+' + (rows.length - shown.length) }))
+  return list
+}
+
+function renderUsage(panel) {
+  if (!panel) return
+  const snap = state.snap
+  const u = snap && snap.usage && typeof snap.usage === 'object' ? snap.usage : null
+  const kids = []
+  const head = el('div', { class: 'section-head' },
+    el('h2', { class: 'section-title', text: t('usageTabTitle') }),
+    u && u.day ? el('span', { class: 'usage-day', text: u.day }) : null,
+  )
+  kids.push(head)
+  kids.push(el('p', { class: 'hint', text: t('usageTabHint') }))
+  const accounts = (u && Array.isArray(u.accounts) ? u.accounts : []).slice()
+  const models = (u && Array.isArray(u.models) ? u.models : []).slice()
+  const kinds = (u && Array.isArray(u.kinds) ? u.kinds : []).slice()
+  const callsTotal = u ? Number(u.callsTotal) || 0 : 0
+  if (!u || (!callsTotal && !(Number(u.total) > 0) && !accounts.length && !models.length)) {
+    kids.push(el('div', { class: 'card usage-empty' },
+      el('span', { class: 'empty-icon' }, icon('chart', 20)),
+      el('div', { class: 'empty-title', text: t('usageNoData') }),
+      el('div', { class: 'empty-desc', text: t('usageNoDataDesc') }),
+    ))
+    panel.replaceChildren.apply(panel, kids)
+    return
+  }
+  const est = Number(u.estimated) || 0
+  const total = Number(u.total) || 0
+  kids.push(el('div', { class: 'stats stats-4 usage-stats' },
+    statCard(t('usageTotalCredits'), usageCreditsText(total), [est > 0 ? el('div', { class: 'stat-sub', text: t('usageEstimated', { n: usageCreditsText(est) }) }) : null]),
+    statCard(t('usageTotalCalls'), String(callsTotal), [kinds.length ? el('div', { class: 'stat-sub', text: kinds.slice(0, 3).map((k) => usageKindLabel(k.kind) + ' ' + (Number(k.calls) || 0)).join(' · ') }) : null]),
+    statCard(t('usageMediaCredits'), usageCreditsText(Number(u.mediaCredits) || 0), [el('div', { class: 'stat-sub', text: t('usageMediaCalls') + ' ' + (Number(u.mediaCalls) || 0) })]),
+    statCard(t('usageTotalTokens'), String(Number(u.tokensTotal) || 0), []),
+  ))
+  // Sources: HTTP vs MCP (credits + calls).
+  const sources = u.sources && typeof u.sources === 'object' ? u.sources : {}
+  const httpSrc = sources.http || { credits: 0, calls: 0 }
+  const mcpSrc = sources.mcp || { credits: 0, calls: 0 }
+  const srcTotal = (Number(httpSrc.calls) || 0) + (Number(mcpSrc.calls) || 0)
+  if (srcTotal > 0) {
+    const bar = el('span', { class: 'stat-bar', 'aria-hidden': 'true' })
+    if (Number(httpSrc.calls) > 0) { const seg = el('span', { class: 'stat-bar-seg accent' }); seg.style.width = Math.round((Number(httpSrc.calls) / srcTotal) * 100) + '%'; bar.append(seg) }
+    if (Number(mcpSrc.calls) > 0) { const seg = el('span', { class: 'stat-bar-seg ok' }); seg.style.width = Math.round((Number(mcpSrc.calls) / srcTotal) * 100) + '%'; bar.append(seg) }
+    kids.push(el('div', { class: 'card usage-source' },
+      el('div', { class: 'usage-source-head', text: t('usageSourceTitle') }),
+      bar,
+      el('div', { class: 'usage-source-legend' },
+        el('span', { class: 'usage-source-key' }, el('i', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:var(--wb-accent)' }), el('span', { text: t('usageSourceHttp') + ' · ' + t('usageCallsUnit', { n: Number(httpSrc.calls) || 0 }) + ' · ' + t('usageCreditsUnit', { n: usageCreditsText(httpSrc.credits) }) })),
+        el('span', { class: 'usage-source-key' }, el('i', { class: 'live-swatch', 'aria-hidden': 'true', style: 'background:var(--wb-ok)' }), el('span', { text: t('usageSourceMcp') + ' · ' + t('usageCallsUnit', { n: Number(mcpSrc.calls) || 0 }) + ' · ' + t('usageCreditsUnit', { n: usageCreditsText(mcpSrc.credits) }) })),
+      ),
+    ))
+  }
+  // Two bar charts side by side (stack on narrow widths).
+  const grid = el('div', { class: 'usage-grid' })
+  grid.append(el('section', { class: 'card usage-card' },
+    el('h3', { class: 'section-title', text: t('usageAccountsTitle') }),
+    accounts.length ? usageBarList(accounts, { name: (r) => r.name || '—' }) : el('p', { class: 'hint', text: t('usageNoData') }),
+  ))
+  grid.append(el('section', { class: 'card usage-card' },
+    el('h3', { class: 'section-title', text: t('usageModelsTitle') }),
+    models.length ? usageBarList(models, {
+      name: (r) => r.model || '—',
+      tokens: true,
+      tag: (r) => ({ text: r.media ? t('usageModelMedia') + ' · ' + usageKindLabel(r.kind) : usageKindLabel(r.kind), media: !!r.media }),
+    }) : el('p', { class: 'hint', text: t('usageNoData') }),
+  ))
+  kids.push(grid)
+  // Kinds table (chat / image / video / tts / asr / embedding / messages / responses).
+  if (kinds.length) {
+    const table = el('table', { class: 'usage-kinds' },
+      el('thead', null, el('tr', null, el('th', { text: t('usageKindsTitle') }), el('th', { text: t('usageTotalCredits') }), el('th', { text: t('usageTotalCalls') }), el('th', { text: t('usageTotalTokens') }))),
+      el('tbody', null, ...kinds.map((k) => el('tr', null,
+        el('td', null, el('span', { class: 'usage-kind-name', text: usageKindLabel(k.kind) })),
+        el('td', { class: 'mono', text: usageCreditsText(k.credits) }),
+        el('td', { class: 'mono', text: String(Number(k.calls) || 0) }),
+        el('td', { class: 'mono', text: String(Number(k.tokens) || 0) }),
+      ))),
+    )
+    kids.push(el('section', { class: 'card usage-card' }, table))
+  }
+  // 14-day history strip.
+  const hist = Array.isArray(u.history) ? u.history : []
+  if (hist.length > 1) {
+    const max = hist.reduce((m, d) => Math.max(m, Number(d.total) || 0), 0)
+    const strip = el('div', { class: 'usage-history', role: 'img', 'aria-label': t('usageHistoryTitle', { n: hist.length }) })
+    for (const d of hist) {
+      const v = Number(d.total) || 0
+      const bar = el('span', { class: 'usage-history-bar' + (d.day === u.day ? ' now' : '') })
+      bar.style.height = v > 0 && max > 0 ? Math.max(8, Math.round((v / max) * 100)) + '%' : '2px'
+      strip.append(el('span', { class: 'usage-history-col', title: d.day + ' · ' + usageCreditsText(v) + ' · ' + t('usageCallsUnit', { n: Number(d.count) || 0 }) }, bar))
+    }
+    kids.push(el('section', { class: 'card usage-card' }, el('h3', { class: 'section-title', text: t('usageHistoryTitle', { n: hist.length }) }), strip))
+  }
+  panel.replaceChildren.apply(panel, kids)
+}
+
 function renderLive(panel) {
   const rows = state.snap.live || []
   const selected = liveSelectedRow(rows)
   const elapsed = (r) => el('span', { class: 'live-duration', 'data-live-id': r.id, text: liveDuration(r) })
   const route = (r) => [r.model || r.requestedModel || '—', r.site ? t(r.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') : t('livePending'), r.accountName || '—'].join(' → ')
   const kids = []
+  kids.push(liveLimitSetting())
   // Dashboard KPIs and charts first; the selected request's route / timing / context follow.
   kids.push(liveKpiSection(rows))
   kids.push(liveOverviewSection(rows))
@@ -3082,6 +3395,7 @@ function render() {
   renderTabs()
   renderJobBanner()
   renderAccounts(document.getElementById('panel-accounts'))
+  renderUsage(document.getElementById('panel-usage'))
   renderTasks(document.getElementById('panel-tasks'))
   renderProvider(document.getElementById('panel-provider'))
   renderSettings(document.getElementById('panel-settings'))
@@ -3107,13 +3421,14 @@ function markPanelDirty(kinds) {
 function applyPanelDirty() {
   if (!state.snap || panelGate.isHidden()) return
   const dirty = state.dirty
-  state.dirty = { full: false, live: false, accounts: false, durations: false }
+  state.dirty = { full: false, live: false, accounts: false, durations: false, usage: false }
   if (dirty.full) {
     render()
     return
   }
   if (dirty.durations) updateLiveDurations()
   if (dirty.accounts && state.tab === 'accounts') renderAccounts(document.getElementById('panel-accounts'))
+  if (dirty.usage && state.tab === 'usage') renderUsage(document.getElementById('panel-usage'))
   if (dirty.live) renderLive(document.getElementById('panel-live'))
 }
 
@@ -3154,8 +3469,14 @@ kettu.onMessage((msg) => {
         const nextCredits = msg.creditUsage && typeof msg.creditUsage === 'object' ? msg.creditUsage : null
         const creditsChanged = nextCredits && JSON.stringify(state.snap.creditUsage) !== JSON.stringify(nextCredits)
         if (nextCredits) state.snap.creditUsage = nextCredits
-        const sameRows = JSON.stringify(state.snap.live) === JSON.stringify(msg.rows || [])
-        if (!sameRows) state.snap.live = msg.rows || []
+        const nextUsage = msg.usage && typeof msg.usage === 'object' ? msg.usage : null
+        const usageChanged = !!(nextUsage && JSON.stringify(state.snap.usage || null) !== JSON.stringify(nextUsage))
+        if (nextUsage) state.snap.usage = nextUsage
+        if (typeof msg.liveLimit === 'number') state.snap.liveLimit = msg.liveLimit
+        const rawRows = Array.isArray(msg.rows) ? msg.rows : []
+        const liveRows = state.snap.liveLimit && rawRows.length > state.snap.liveLimit ? rawRows.slice(0, state.snap.liveLimit) : rawRows
+        const sameRows = JSON.stringify(state.snap.live) === JSON.stringify(liveRows)
+        if (!sameRows) state.snap.live = liveRows
         // A live push (broadcast or poll reply) settles any in-flight live poll without locking it.
         panelGate.liveReceived()
         if (hidden) {
@@ -3163,6 +3484,7 @@ kettu.onMessage((msg) => {
           markPanelDirty([sameRows ? (creditsChanged && state.tab === 'accounts' ? 'accounts' : 'durations') : (state.tab === 'accounts' && creditsChanged ? 'full' : 'live')])
           break
         }
+        if (usageChanged && state.tab === 'usage') markPanelDirty(['usage'])
         if (sameRows) {
           if (creditsChanged && state.tab === 'accounts') markPanelDirty(['accounts'])
           else markPanelDirty(['durations'])
@@ -3173,6 +3495,12 @@ kettu.onMessage((msg) => {
     }
     case 'snapshot': {
       state.snap = msg.data
+      state.importBusy = false
+      state.refreshingSite = ''
+      if (state.showImportForm) { state.showImportForm = false; state.importText = ''; state.importName = '' }
+      state.liveLimitDirty = false
+      const lim = msg.data && msg.data.settings ? msg.data.settings.liveLimit : undefined
+      state.liveLimitDraft = lim !== undefined ? String(lim) : state.liveLimitDraft
       state.startingLogin = false
       state.refreshing.clear()
       state.togglingRouting.clear()
@@ -3239,6 +3567,8 @@ kettu.onMessage((msg) => {
       break
     }
     case 'error': {
+      state.importBusy = false
+      state.refreshingSite = ''
       state.startingLogin = false
       state.refreshing.clear()
       state.togglingRouting.clear()
@@ -3285,7 +3615,7 @@ function switchTab(tab) {
   else if (button.offsetLeft < nav.scrollLeft) nav.scrollLeft = button.offsetLeft
 }
 
-for (const name of ['accounts', 'tasks', 'provider', 'settings', 'log', 'live']) {
+for (const name of PANEL_TABS) {
   document.getElementById('tab-' + name).addEventListener('click', () => switchTab(name))
 }
 

@@ -70,6 +70,11 @@ export function createFakeDocument() {
     get disabled() { return this._disabled }
     set disabled(value) { this._disabled = !!value; metrics.mutations++ }
     get childElementCount() { return this.children.length }
+    get value() { return this._value === undefined ? (this.attrs.get('value') || '') : this._value }
+    set value(v) { this._value = String(v === undefined || v === null ? '' : v); this.attrs.set('value', this._value); metrics.mutations++ }
+    get files() { return this._files || [] }
+    set files(v) { this._files = v }
+    click() { this.dispatch('click', { type: 'click' }) }
     setAttribute(key, value) {
       if (key === 'class') { this.className = value; return }
       this.attrs.set(key, String(value))

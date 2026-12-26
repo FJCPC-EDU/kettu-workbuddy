@@ -497,7 +497,7 @@ wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + 
 // The listener must be open before anything else: providers.register validates baseUrl
 // against the server the user typed in `relay_origin`, so start it first and then inject.
 wbForwardStart()
-  .then(() => wbEnsureProviders(true))
+  .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
   .catch((e) => {
     console.error('boot forwarder: ' + (e && e.message))
     return wbEnsureProviders(false)
