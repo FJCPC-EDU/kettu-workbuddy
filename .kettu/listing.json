@@ -1,9 +1,19 @@
 {
   "language": "zh-CN",
   "name": "WorkBuddy",
-  "description": "WorkBuddy 多账号、签到、任务与模型供应商",
+  "description": "WorkBuddy 多账号、任务、全模型中转",
   "category": "automation",
-  "tags": ["workbuddy", "workbuddy-ai", "model-provider", "checkin", "tasks", "kettu"],
+  "tags": [
+    "workbuddy",
+    "workbuddy-ai",
+    "model-provider",
+    "checkin",
+    "tasks",
+    "media",
+    "speech",
+    "relay",
+    "kettu"
+  ],
   "icon": "assets/icon.png",
   "screenshots": [
     ".kettu/screenshots/live.png",
@@ -31,11 +41,11 @@
   "locales": {
     "en": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy accounts, check-in, tasks and model relay"
+      "description": "WorkBuddy accounts, tasks, models and relay"
     },
     "zh-CN": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy 多账号、签到、任务与模型供应商"
+      "description": "WorkBuddy 多账号、任务、全模型中转"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

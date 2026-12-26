@@ -4,6 +4,17 @@
 
 （下个版本）
 
+## 0.4.14 — 2026-12-26（未发布）
+
+- **实时任务列表**：新增 `src/31-tasks-live.js` 与面板「任务」页内嵌的实时任务列表卡片——打开任务页时每 15 秒只读拉取成长任务、小程序任务与运营活动任务（`/portal/activity/tasks`，星巴克协作 / 记者节福利），显示进度条、可领奖 / 可执行 / 需手动 / 已领奖状态、奖励与按账号汇总（能量 / 连登 / 猫猫）；失败按 `restricted` / `auth` / `rate` / `network` / `upstream` 分类，临时失败保留上次结果并标 `stale`；支持单任务「执行 / 领取」与活动任务「领取活动奖励」；新增只读智能体工具 `task_list`。
+- **多协议中转端点**：新增 `src/36-media.js`（纯协议逻辑）与 `src/37-relay.js`，在同一本机监听上补齐 `/v1/messages`（国内版 Claude 模型 Anthropic 原生直通，去无签名 thinking、11159 去 thinking 重试一次）、`/v1/responses`（基础文本桥接，流式合成 `response.created / output_text.delta / completed`）、`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`（提交 202 + `GET /v1/videos/{id}` + `POST /v1/videos/{id}/cancel` + `GET /v1/media/tasks`，任务表存 `media-tasks`，后台每分钟节流轮询未完成任务）、`/v1/audio/speech`（`/agenttool/v1/tts` SSE PCM → WAV / 24k PCM 重采样）、`/v1/audio/transcriptions`（`/agenttool/v1/asr` multipart `audio`，JSON base64 或原始音频输入）、`/v1/embeddings`（`/v2/embeddings`，`bge-m3`，11351 → 404）与 `GET /v1/media/models`。非聊天端点与聊天共用多账号路由、限流 / 余额 / 模型额度避让、401 续期一次、统一错误形状；账号级风控不换号，媒体 / 视频不自动重试重提；慢端点超过 20 秒先 `more:true` 应答再补写正文，避免超过 `network.request` 30 秒期限。
+- **模型目录补齐**：`/v3/config` 解析新增媒体模型（按 `tags`：`text-to-image` / `image-to-image` / `text-to-video` / `image-to-video`，带 `videoGeneration`）、聊天模型推理档位 `efforts` / 默认档位、图片输入 `images`、企业 `custom:` 模型（含 `/console/enterprises/<id>/config/models`）；模型页新增「图片 / 视频 / 语音 / 嵌入模型」卡片（含固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`）与聊天胶囊上的「图片 / 推理 N 档 / 企业」标记；Kettu `providers.register` 模型结构没有模态字段，非聊天模型不写入聊天供应商（`/v1/models` 仅列聊天模型，`/v1/media/models` 列全部）；新增设置 `media.models`（模型页开关，默认开；关闭只影响 `/v1/models` 的媒体/服务模型列出，当前 `/v1/models` 仍只列聊天模型，清单统一见 `/v1/media/models`）。聊天默认 effort 在小预算（`max_tokens ≤ 1024`）时不注入；路由识别 `11166` 离线模型码并按模型避让 7 天。
+- **API Key 账号与企业模型**：面板「账号」页新增「添加 API Key」（`key.add`），按官方 CLI 口径发送 `Authorization: Bearer` + `X-API-Key` 与 `X-User-Id: anonymous_<末 8 位>`，不续期、不查积分、不参与签到与个人成长任务，只存账号存储；只有 `ck_` / `pt_` 开头的密钥读取 `/v3/config`；面板仅显示末 4 位。
+- **鉴权与签到细节**：`12153` 仅在消息含 `revoked` / `invalid_grant` 时判为登录失效（与 Magpie 0.2.89 一致，`wbRouteRefusal` 同步）；长寿命令牌（≥ 20 天）提前续期（剩余 ≤ 10 天或签发满 1 天，失败按 1 / 2 / 4…30 分钟退避）；签到被安全检查拦截记为 `blocked`，当日自动签到跳过（结果仍显示为失败）。
+- **实时记录与用量**：live 行新增 `kind`（chat / messages / responses / image / video / tts / asr / embedding）与数值字段 `outputChars` / `images` / `audioBytes` / `videoSeconds` / `embeddingCount`；`credit-daily` 新增 `byKind` 分类型累计；侧栏 `usage.poll` 新增 `byKind`。实时页行首显示请求类型标签。
+- 文档：新增 `docs/upgrade-plan.md`（两参考仓库逐项差距分析、取舍、沙盒适配与分批计划）；更新 README、`plugin.json`（描述 / about / 标签 / 新工具 `task_list`）、`.kettu/listing.json`（一行简介与标签）、`scripts/preview.mjs` 演示数据。
+- 版本 0.4.13 → 0.4.14；同步 `plugin.json`、`package.json`、`src/00-core.js`、`scripts/preview.mjs`、`README.md` 与重新生成的 `sh.kettu/main.js`。新增 `test/relay.test.mjs`（22 项）。
+
 ## 0.4.13 — 2026-12-26（未发布）
 
 - 界面文案统一：WorkBuddy 面板里面向用户的「筛选」改为「查找」——模型页提示改为「可搜索和查找」、重置按钮改为「清除查找」、签到工具无可用账号提示改为「或在查找条件下不存在」；中英文 `plugin.json` 的 `about` 与 README 同步改为「查找」。仅改文案，不改功能。

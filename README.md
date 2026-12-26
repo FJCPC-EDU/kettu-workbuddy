@@ -173,6 +173,8 @@ flowchart LR
 | 夜猫子任务 | 仅在 23:00–08:00（北京时间）上报 `black_cat`。 |
 | 执行单任务 | 输入任务码（如 `chat_5`、`black_cat`、`skill_share`）只执行该任务。 |
 
+**实时任务列表（0.4.14）**：任务页顶部内嵌「实时任务列表」卡片，打开任务页时每 15 秒向上游只读拉取一次（`tasks.list` 消息，`force:true` 立即刷新，页面隐藏时停止），不发送任何模拟事件。每账号卡片显示更新时间、汇总（可领奖 / 可执行 / 需手动数量、成长能量、连登天数、猫猫状态）与任务行：来源分 **成长 / 小程序 / 活动**（运营活动 `/portal/activity/tasks`，如星巴克协作、记者节福利），进度条 + `当前/目标`、状态徽标（进行中 / 可领奖 / 已领奖 / 未接取 / 未解锁）、**需手动**原因（需本人完成、需在官方客户端、需微信关注公众号、活动需在手机端 App 完成）、奖励积分与每个任务的 **执行 / 领取** 按钮（成长任务走 `tasks.run action=task`，活动已达成任务走 `tasks.run action=campaign_claim`，均只作用于该账号）。读取失败按 `restricted`（账号被上游限制）/ `auth`（登录失效）/ `rate`（限流）/ `network`（网络错误）/ `upstream` 分类显示；临时失败时保留上次任务行并标为过期（`stale`），不显示空列表。卡片内有搜索框（统一叫「查找」）与全部 / 可领奖 / 可执行 / 需手动查找页签、账号下拉。智能体工具 `task_list`（参数 `account`、`fresh`）返回同一份列表的文本版本。API Key 账号没有个人成长任务。
+
 默认保守，以下操作只有在面板「任务」里打开后才在「执行全部 / 成长任务」中自动进行（单独执行该任务或单任务码仍可手动触发）：
 
 - 「自动分享技能给好友」（`skillShare`）：默认关。会创建真实分享渠道，自动执行时跳过。
@@ -214,11 +216,32 @@ flowchart LR
 - `model: "workbuddy:glm-5.2"` → 强制国内版；`model: "workbuddy-ai:glm-5.3"` → 强制国际版（`GET /v1/models` 列出的就是带前缀的形式）；
 - 路径 `/v1/cn/chat/completions` 或 `/v1/intl/chat/completions` 也可以指定版本。
 
-**其它端点**：
-- `GET /v1/models` — 列出已登录版本从 `/v3/config` 读取到的模型目录（带 `workbuddy:` / `workbuddy-ai:` 前缀）；读取失败的版本不回退内置列表，只是暂时不列出该版本的模型；
-- `GET /health` — 健康检查。
+**其它端点（0.4.14 扩展，全部走同一个本机监听）**：
+
+| 端点 | 上游 | 说明 |
+| --- | --- | --- |
+| `GET /v1/models` | `/v3/config` | 只列聊天模型（`workbuddy:` / `workbuddy-ai:` 前缀、`display_name`）；读取失败不回退内置列表。图片 / 视频 / 语音 / 嵌入模型不混入（避免聊天客户端误选），见 `/v1/media/models`。 |
+| `GET /v1/media/models` | `/v3/config` | 列图片 / 改图 / 视频模型（按 `tags`：`text-to-image` / `image-to-image` / `text-to-video` / `image-to-video`，带 `videoGeneration` 约束）与固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`。 |
+| `POST /v1/messages`（`/v1/cn/messages`） | `<endpoint>/v1/messages` | Anthropic Messages 原生直通：仅国内版 `claude-*` 模型（按 Magpie 实测结论）；请求体原样转发（仅去掉历史里无签名的 `thinking` 块；11159 签名拒绝时去掉全部 thinking 重试一次），流式 SSE 透传，`stream:false` 聚合成 Anthropic JSON；非 Claude 或国际版返回 400 并提示改走 `/v1/chat/completions`；`/v1/messages/count_tokens` 返回 404。 |
+| `POST /v1/responses` | 聊天管线 | **基础桥接**：`instructions` + `input`（字符串或消息数组，支持 `input_text` / `input_image`）转为 chat messages 走完整聊天管线（路由、包装、账号续期）；非流式返回 `response` JSON（`output[].content[].output_text`、`output_text`、`usage`），`stream:true` 在完成后输出 `response.created` / `response.output_text.delta` / `response.completed` 三个 SSE 事件；不实现工具调用与 `/v1/responses/compact`。 |
+| `POST /v1/images/generations` | `<endpoint>/v2/images/generations` | 文生图：`model` 必须是目录里 `text-to-image` 的模型（缺省取第一个）；`size` 默认 `1024x1024`，总像素 ≤ 4 MP（`2048x2048` 限内，`2560x2560` 本地拒绝）；`n` 只能为 1；按模型前缀拼请求体（`hunyuan-*` 带 `n:1`、`gemini-*` 不加、其它带 `response_format: b64_json`）。响应 `{created, model, data:[{url|b64_json}], credit?}`；`response_format: b64_json` 时若上游只给 URL，会用 `network.open` 下载并转 base64（≤1 MiB）。 |
+| `POST /v1/images/edits` | `<endpoint>/v2/images/edits` | 改图：`model` 必须是 `image-to-image` 模型；`image` 为 data URL（`data:image/*;base64,…`）或公网 http(s) URL（数组或单个字符串），拒绝本地路径与 `file://`。**不支持 multipart 表单上传**（沙盒无法解析二进制表单），请用 JSON。 |
+| `POST /v1/videos`（或 `/v1/videos/generations`） | `<endpoint>/v2/videos/generations` | 异步生视频：`prompt` 必填；`model` 按有无 `image`/`input_reference`/`reference_images` 选择 `text-to-video` 或 `image-to-video` 组；按模型 `videoGeneration` 校验时长区间、分辨率、比例、prompt 长度与参考素材数量（模型没声明的不猜）；`watermark` 固定 false；提交成功返回 **202** `{id, object:"video", status:"queued", …}`；提交阶段上游 4xx 视为未扣费（400、`invalid_request`），不自动重试；并发上限 3、未完成上限 20，超出返回 429（不花钱）。 |
+| `GET /v1/videos/{id}` | `<endpoint>/v2/videos/tasks` | 查询任务：状态映射 `queued` / `in_progress` / `completed` / `failed`；完成后带 `videos[]` 与 `credit`；轮询固定在提交该任务的账号（不换号、不重提）；两次轮询至少间隔 10 秒；后台每分钟对未完成任务各轮询一次（最多 5 条）。 |
+| `POST /v1/videos/{id}/cancel` | 无（本地） | 取消未完成任务：标为 `failed` + `error.code:"cancelled"`；上游无取消接口，已受理的任务仍可能跑完并计费。已结束返回 409。 |
+| `GET /v1/media/tasks` | 本地任务表 | 最近 50 条视频任务（插件存储 `media-tasks`，最多 60 条，过期清理未完成之外的任务；只存 prompt 长度不存正文）。 |
+| `POST /v1/audio/speech` | `<endpoint>/agenttool/v1/tts` | 文生语音（模型 `workbuddy-tts`）：`input` 按 ≤1000 UTF-8 字节在句末切分逐段发送 `{text}`；解析 SSE `audio` 事件 base64 16 kHz 单声道 PCM16，拼成 WAV（`audio/wav`）；`response_format: "pcm"` 时线性插值重采样到 24 kHz（`audio/pcm`）；`mp3/opus/aac/flac` 也按 WAV 返回并由 Content-Type 标明；`voice`/`speed` 忽略。 |
+| `POST /v1/audio/transcriptions` | `<endpoint>/agenttool/v1/asr` | 语音转文字（模型 `workbuddy-transcribe`）：接受 `application/json` `{audio 或 file: base64, filename?, mime?, response_format?: "json"|"text"}`，或 `Content-Type: audio/*` 原始音频（base64 传入）；转发为上游 multipart 字段 `audio`；响应 `{text}` 或纯文本；`verbose_json/srt/vtt` 拒绝，`/v1/audio/translations` 返回 400。**不支持 multipart 表单上传**（沙盒限制），音频 ≤ ~1 MB。 |
+| `POST /v1/embeddings` | `<endpoint>/v2/embeddings` | 文本嵌入：模型 `bge-m3`（可带 `workbuddy:` 前缀）；`input` 字符串或字符串数组，最多 256 条、每条 8192 字符，空串拒绝；规范化上游 `{code,msg,model,data,usage}` 为 OpenAI 形状；`code 11351` → 404 `model_not_found`，条数不符 502。 |
+| `GET /health` | — | 健康检查。 |
+
+所有非聊天端点与聊天共用：多账号路由（`ignoreCatalog`，媒体/语音/嵌入不查聊天目录）、限流/余额/模型额度避让（账号级 403/风控绝不换号）、`invalid_token` 401 续期一次、统一 OpenAI 错误形状、实时脱敏记录（`kind` = `messages` / `responses` / `image` / `video` / `tts` / `asr` / `embedding`）与当日积分累计。上游较慢的端点（图片 / 视频 / TTS / 嵌入）超过 20 秒仍未完成时先以 HTTP 200 + `more:true` 应答再补写正文，避免超过 `network.request` 30 秒期限。**Kettu 的 `providers.register` 模型结构只有 `id / name / contextWindow / maxOutputTokens / reasoning`，没有模态字段**，因此图片 / 视频 / 语音 / 嵌入模型不写入 Kettu 聊天供应商，只在模型页「图片 / 视频 / 语音 / 嵌入模型」卡片展示（可由「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开关控制仅影响 `/v1/models` 展示），并通过上述端点使用。
 
 **无需 API Key**：供应商不带密钥，插件用已登录账号的 OAuth 令牌鉴权。
+
+### API Key 账号（0.4.14）
+
+面板 → 账号 → **添加 API Key**：选择国内版 / 国际版并粘贴在对应密钥页（`www.workbuddy.cn/profile/keys` / `www.workbuddy.ai/profile/keys`）创建的 API Key（如 `ck_…` / `pt_…`）。密钥按官方 CLI 口径同时作为 `Authorization: Bearer` 与 `X-API-Key` 发送，`X-User-Id: anonymous_<末 8 位>`，不带 `X-Domain`；不续期、被拒只记错误不标过期；积分未知（不请求积分接口）、不参与签到与个人成长任务；参与聊天与媒体 / 语音 / 嵌入转发（受路由模式约束，`manual` 模式同样可选）。只有 `ck_` / `pt_` 开头的密钥读取 `/v3/config` 目录，其它密钥不会被请求目录。面板只显示 `key …` + 末 4 位，完整密钥只存在账号存储 `account:<id>`（`source:"key"`）里，快照 / 日志 / 实时行全部脱敏。
 
 ### 同模型多账号路由（0.4.7）
 
@@ -330,6 +353,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | 设置 | 系统通知 `notify` | 开 | 签到 / 任务完成、需要重新登录时通知 |
 | 模型 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
 | 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
+| 模型 | 在 `/v1/models` 中列出媒体 / 语音 / 嵌入模型 `media.models` | 开 | 关闭后 `/v1/models` 只列聊天模型；`/v1/media/models` 与各端点不受影响 |
 
 插件页只剩一个设置：**本机模型转发地址** `relay_origin`（url，默认已预填 `http://127.0.0.1:57675`）。它供 Kettu 的 `network.custom` 放行本机回环供应商地址，由 Kettu 的安全设计要求用户点一次保存（脚本与助手无权修改 url 设置）；端口固定所以地址不变，保存一次即可。
 
@@ -353,7 +377,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | `providers.register` | 注册 / 更新 / 注销 WorkBuddy 模型供应商 |
 | `system.open` | 只在面板点击后打开浏览器登录页 |
 | `system.notify` | 任务 / 签到完成与需要重新登录的通知 |
-| `tools` | 4 个智能体工具：`accounts`、`checkin`、`run_tasks`、`status` |
+| `tools` | 5 个智能体工具：`accounts`、`checkin`、`run_tasks`、`task_list`、`status` |
 
 - **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。
 - **不发送给第三方**：所有请求只发往上表列出的 WorkBuddy 域名；不使用任何中转或统计服务。
@@ -366,7 +390,8 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 
 - 0.4.7 路由、额度分类、缓存 usage 和设置迁移仅做离线 / 演示预览验证，未安装、重载或使用真号请求。上游 reset 字段、免费促销和模型限额形状仍待授权真号核验。业务接口路径和任务流程未改；聊天 config 取消内部 429 重试。fit 使用文本估算，不能保证多模态或服务端 tokenizer 精确 token 数；余额快照可能滞后，不能预留并发真实消耗。已有 400 正文兼容纠错保留，403 与风控不触发切换或正文纠错。
 
-- **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、运营活动任务（`/v2/as/conversations/` App 对话）、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）。
+- **0.4.14 新增端点与任务列表均只做离线测试，未用真号核验**：`/v1/messages` 仅按 Magpie README 的实测结论对国内版 `claude-*` 直通；`/v1/responses` 为最小文本桥接；图片 / 改图 / 视频（`/v2/images/*`、`/v2/videos/generations` 与 `/v2/videos/tasks`、`videoGeneration` 字段）、TTS/ASR（`/agenttool/v1/tts` 的 16 kHz PCM SSE、`/agenttool/v1/asr` 的 multipart `audio`）、嵌入（`/v2/embeddings` 的 `bge-m3`）协议取自 workbuddy2api-hub 与 Magpie 插件的记录，未在本插件内真号验证；运营活动任务（`/portal/activity/tasks`）的读取与领奖同样未真号验证，活动埋点类任务只标记「需手动」，不伪造事件。沙盒版不支持 multipart 表单上传（图片 edits、ASR），已用 JSON base64 / 原始音频替代并返回明确 400 说明。
+- **未包含**：国际版网页会话（每日活跃奖励，需要 `CODEBUDDY_API_KEY` 与真实对话并可能扣积分）、App 对话活动埋点、多设备账号同步、企业云托管域名（`<企业>.sso.copilot.tencent.com` 等）的路由（沙箱没有 `URL`，且未声明对应主机权限，这类账号会继续请求站点主域名）、reasoning `extra_fields` 签名回传、免费模型令牌窗口估算（deepseek 24h / kimi 5h）与「仅免费模型」请求拦截（路由已有 `free` / `free-cheap` 模式）。
 - 请求包装与真号实测：2026-12-24 父会话正式重载后，使用已登录国内版账号完成了修复实例的 `glm-5.3-flash` 流式、非流式及官方 Claude → OpenAI 协议桥接工具历史请求，均成功；源码生成内容、构建与安装脚本 SHA-256 一致。历史 502 EOF 尚未原样复现，具体触发原因仍未确认；较大请求、慢回答、断开路径及国际版仍未进行修复后真实验证，不能据最小探测宣称全部场景已恢复。Kettu 沙箱没有 gzip 编码调用，因此未附带官方客户端的 `Content-Encoding: gzip`（JSON 明文发送）。
 - 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
@@ -398,21 +423,25 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  00-core.js            站点/版本常量、时间 / 脱敏 / 错误等工具
  10-store.js           账号、待登录、状态、任务记录、日志的存储封装
  20-auth.js            浏览器登录、令牌续期、带重试与 401 续期的请求层、账单 meter
- 30-events.js          任务事件形状、客户端通道（desktop / web / mp）、技能分享
+ 30-events.js          任务事件形状、客户端通道（desktop / web / mp）、技能分享、运营活动任务规格
+ 31-tasks-live.js      实时任务列表（成长 / 小程序 / 活动任务只读拉取、15 秒缓存、失败分类）
  33-identity.js        每账号转发身份（desktop / vscode / cli）的站点、版本、请求头与会话 ID
- 34-live.js            「实时」页转发记录存储（forward-live，最近 200 条脱敏元数据）
+ 34-live.js            「实时」页转发记录存储（forward-live，最近 200 条脱敏元数据，按 kind 与用量）
  34-routing.js         同模型账号路由、串行调度、额度阻塞与近期速度元数据
  35-forward.js         模型转发：请求包装、流式转发、400 重试、/v2/report 上报
- 40-api.js             签到、积分、连登、模型目录
+ 36-media.js           图片 / 视频 / 语音 / 嵌入协议纯函数（媒体目录、请求体、响应解析、WAV/PCM、bge-m3）
+ 37-relay.js           非聊天端点：/v1/messages、/v1/responses、图片、异步视频任务表、TTS/ASR、embeddings
+ 40-api.js             签到、积分、连登、模型目录（含媒体模型、推理档位、企业 custom: 模型）
  50-tasks.js           任务引擎（成长任务、补领、旅行、福利等）
  60-provider.js        偏好 prefs 与模型供应商注入（安装占位 → 登录后目录 → 点选过滤）
- 65-jobs.js            后台任务与每分钟调度
- 70-panel.js           面板快照与 ui.message 协议
- 80-main.js            视图 / 动作 / 事件接线与 4 个智能体工具
+ 65-jobs.js            后台任务与每分钟调度（含视频任务轮询、提前续期）
+ 70-panel.js           面板快照与 ui.message 协议（含 tasks.list、key.add、media.tasks）
+ 80-main.js            视图 / 动作 / 事件接线与 5 个智能体工具
 sh.kettu/ui/            自定义面板页面（panel.html / panel.css / panel.js 与右侧边栏 live-usage.html / live-usage.css / live-usage.js）
 sh.kettu/icon.svg       侧边栏按钮用的单色 WorkBuddy logo
 scripts/                build / validate / make-icon / screenshots / preview / theme-tokens
 test/                   node:test 测试与模拟 Kettu 测试夹具
+docs/upgrade-plan.md    0.4.14 功能差距分析与升级计划
 ```
 
 维护规则、模块边界与安全红线见 [AGENTS.md](AGENTS.md)。

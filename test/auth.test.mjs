@@ -28,7 +28,7 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   const sidebar = ext.slots.find((s) => s.slot === 'sidebar.page')
   assert.equal(sidebar.view, 'panel')
   assert.ok(ext.views.some((v) => v.page === true && v.kind === 'custom' && v.id === 'page'))
-  assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'run_tasks', 'status'])
+  assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'run_tasks', 'status', 'task_list'])
   for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.workbuddy.cn', 'www.codebuddy.cn', 'open.workbuddy.cn']) {
     assert.ok(ext.permissions.includes('network:' + host), 'missing network permission for ' + host)
   }

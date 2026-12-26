@@ -901,8 +901,15 @@ function wbNamesEffort(chat) {
   return !!(chat && typeof chat === 'object' && (chat.reasoning_effort !== undefined || (chat.reasoning && typeof chat.reasoning === 'object' && chat.reasoning.effort)))
 }
 
+// A chat whose output budget is 1024 tokens or less gets no default effort: short asks
+// (titles, classifications) would otherwise spend the whole budget on reasoning (magpie SMALL_BUDGET).
+const WB_SMALL_BUDGET = 1024
+
 function wbWithDefaultEffort(chat, catalog) {
   if (!catalog || !Array.isArray(catalog) || !chat || typeof chat.model !== 'string') return false
+  if (wbNamesEffort(chat)) return false
+  const limit = chat.max_tokens !== undefined ? chat.max_tokens : chat.max_completion_tokens
+  if (typeof limit === 'number' && limit > 0 && limit <= WB_SMALL_BUDGET) return false
   const item = catalog.find((m) => m && m.id === chat.model)
   if (!item || !item.reasoning || !item.defaultEffort) return false
   chat.reasoning_effort = item.defaultEffort
