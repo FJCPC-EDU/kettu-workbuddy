@@ -3201,3 +3201,203 @@ main {
     transition: none !important;
   }
 }
+
+/* ---- live task list (0.4.14) ---- */
+
+.tasklist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.tk-account {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--r-2);
+  background: var(--wb-surface);
+}
+
+.tk-acc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tk-updated {
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.tk-summary {
+  color: var(--wb-fg-2);
+  font-size: var(--fs-sm);
+}
+
+.tk-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--wb-bg-subtle, transparent);
+}
+
+.tk-row.done {
+  opacity: 0.72;
+}
+
+.tk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tk-title {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}
+
+.tk-cat,
+.tk-reward {
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+}
+
+.tk-reward {
+  margin-left: auto;
+  color: var(--wb-fg-2);
+}
+
+.tk-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tk-progress {
+  flex: 1 1 90px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wb-border);
+  overflow: hidden;
+}
+
+.tk-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--focus, var(--wb-accent, #2f6fed));
+}
+
+.tk-progress-fill.full {
+  background: var(--success, #2f9e6e);
+}
+
+.tk-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+}
+
+.tk-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tk-account-select {
+  max-width: 260px;
+}
+
+.key-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.key-form .input {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.key-label {
+  color: var(--wb-fg-3);
+  font-size: var(--fs-sm);
+}
+
+/* ---- non-chat models (image / video / speech / embedding) ---- */
+
+.nonchat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nc-group-title {
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+
+.nc-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-surface);
+  font-size: var(--fs-sm);
+}
+
+.nc-id {
+  color: var(--wb-fg-3);
+  font-family: var(--wb-mono);
+  font-size: var(--fs-micro);
+}
+
+.nc-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--wb-bg-subtle, var(--wb-hover));
+  color: var(--wb-fg-2);
+  font-size: var(--fs-micro);
+}

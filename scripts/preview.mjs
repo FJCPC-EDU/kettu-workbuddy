@@ -15,8 +15,43 @@ const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 
 const now = Date.now()
 const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
+const demoMedia = [
+  { id: 'hunyuan-image-alpha', name: 'Hunyuan Image', title: 'Hunyuan Image', dev: 'other', tags: ['text-to-image'], kinds: ['文生图'] },
+  { id: 'hunyuan-image-alpha-edit', name: 'Hunyuan Image Edit', title: 'Hunyuan Image Edit', dev: 'other', tags: ['image-to-image'], kinds: ['改图'] },
+  { id: 'kling-video-v3', name: 'Kling Video V3', title: 'Kling Video V3', dev: 'other', tags: ['text-to-video', 'image-to-video'], kinds: ['文生视频', '图生视频'], videoGeneration: { resolutions: ['720P', '1080P'], defaultResolution: '720P', defaultSeconds: 5, minSeconds: 4, maxSeconds: 15, defaultAspectRatio: '16:9', aspectRatios: ['16:9', '9:16'] } },
+]
+const demoServices = [
+  { id: 'workbuddy-tts', name: 'WorkBuddy TTS', title: 'WorkBuddy TTS', dev: 'workbuddy', kind: 'tts', api: '/v1/audio/speech', tags: ['tts'], desc: '文生语音：/v1/audio/speech（WAV / 24k PCM）' },
+  { id: 'workbuddy-transcribe', name: 'WorkBuddy speech recognition', title: 'WorkBuddy Transcribe', dev: 'workbuddy', kind: 'asr', api: '/v1/audio/transcriptions', tags: ['asr'], desc: '语音转文字：/v1/audio/transcriptions（json / text）' },
+  { id: 'bge-m3', name: 'bge-m3', title: 'BGE-M3 Embeddings', dev: 'workbuddy', kind: 'embedding', api: '/v1/embeddings', tags: ['embedding'], desc: '文本嵌入：/v1/embeddings（1024 维）' },
+]
+const demoTaskList = {
+  at: now,
+  ttlMs: 15000,
+  accounts: [
+    {
+      accountId: 'wb_demo1', accountName: '示例账号 · 演示团队', site: 'workbuddy', siteShort: '国内版', intl: false, at: now, ok: true, error: '', errorKind: '', stale: false, skipped: '',
+      summary: { energy: 86, streakDays: 12, travel: { state: 'idle', dailyLimitReached: false }, claimable: 1, total: 5, open: 2, manual: 1 },
+      campaigns: [{ code: 'campaign_starbucks_2026', label: '星巴克协作', available: true, count: 1 }],
+      tasks: [
+        { code: 'chat_5', title: '发起 5 次对话', category: 'growth', status: 'open', current: 2, target: 5, claimable: false, manual: false, runnable: true, rewardCredit: 100, hint: '' },
+        { code: 'create_canvas', title: '创建设计任务', category: 'growth', status: 'claimable', current: 1, target: 1, claimable: true, manual: false, runnable: false, rewardCredit: 300, hint: '' },
+        { code: 'expert_5', title: '使用专家助手', category: 'growth', status: 'claimed', current: 5, target: 5, claimable: false, manual: false, runnable: false, rewardCredit: 200, hint: '' },
+        { code: 'Sequential_Tasks_1', title: '小程序对话', category: 'miniprogram', status: 'not_accepted', current: 0, target: 1, claimable: false, manual: false, runnable: true, mp: true, rewardCredit: 100, hint: '' },
+        { code: 'wb_wechat_oa_subscribe_task', title: '关注官方公众号', category: 'growth', status: 'open', current: 0, target: 1, claimable: false, manual: true, manualReason: 'follow', runnable: false, rewardCredit: 100, hint: '需在微信关注公众号后自动计分' },
+        { code: 'ai_chat', title: '与 AI 对话3次', category: 'campaign', campaign: 'campaign_starbucks_2026', campaignLabel: '星巴克协作', status: 'claimable', current: 3, target: 3, claimable: true, manual: false, runnable: false, mp: true, rewardCredit: 100, hint: '已达成，可领取' },
+      ],
+    },
+    {
+      accountId: 'wb_demo2', accountName: 'Demo AI Account', site: 'workbuddy-ai', siteShort: '国际版', intl: true, at: now, ok: false, error: 'offline', errorKind: 'network', stale: true, skipped: '',
+      summary: { energy: 12, streakDays: 3, claimable: 0, total: 1, open: 1, manual: 0 },
+      campaigns: [],
+      tasks: [{ code: 'activity', title: 'Daily activity', category: 'growth', status: 'open', current: 0, target: 1, claimable: false, manual: false, runnable: true, rewardCredit: 0, hint: '按 WorkBuddy AI 客户端里的实际使用计入' }],
+    },
+  ],
+}
 const snapshot = {
-  version: '0.4.13',
+  version: '0.4.14',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
@@ -71,10 +106,12 @@ const snapshot = {
   relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
   forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, reports: 12, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
   providers: {
-    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false },
-    'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], selected: null, source: '', updatedAt: now - 7200000, availableAt: 0, catalogAt: 0, catalogAttemptAt: 0, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false },
+    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, media: demoMedia, services: demoServices, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
+    'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], media: [], services: demoServices, selected: null, source: '', updatedAt: now - 7200000, availableAt: 0, catalogAt: 0, catalogAttemptAt: 0, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
   },
-  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true },
+  taskList: demoTaskList,
+  mediaTasks: [],
+  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, mediaCatalog: true },
   schedule: { nextCheckin: { at: now + 18 * 3600000, clock: '09:05' }, nextTasks: null },
   actions: [],
   sites: [],
@@ -198,6 +235,14 @@ const stub = `
       }
       else if (message.type === 'live.poll') {
         emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage });
+      }
+      else if (message.type === 'tasks.list') {
+        emit({ type: 'tasklist', data: snapshot.taskList });
+      }
+      else if (message.type === 'key.add') {
+        snapshot.accounts.push({ id: 'wb_keydemo', site: message.site || 'workbuddy', siteName: message.site === 'workbuddy-ai' ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版', siteShort: message.site === 'workbuddy-ai' ? '国际版' : '国内版', intl: message.site === 'workbuddy-ai', identity: 'desktop', identityRisk: false, routingEnabled: true, isKey: true, keyTail: String(message.key || '').slice(-4), name: '演示 API Key 账号', uidTail: 'key', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: 0, hasRefresh: false, credits: null, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0 });
+        emit({ type: 'toast', tone: 'ok', message: '已添加 API Key 账号（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
       }
       else if (message.type === 'usage.poll') {
         if (params.get('empty') === '1') { snapshot.live = []; snapshot.creditUsage = { day: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, byAccount: {} }; }

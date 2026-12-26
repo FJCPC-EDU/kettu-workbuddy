@@ -16,6 +16,57 @@ const STR = {
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     tabTasks: '任务',
+    taskListTitle: '实时任务列表',
+    taskListHint: '打开任务页时每 15 秒向上游读取最新任务与进度（成长任务、小程序任务、运营活动），不发送任何模拟事件；「执行」或「领取」才由插件按所选任务行动。',
+    taskListRefresh: '刷新任务',
+    taskListUpdated: '更新于 {time}（北京时间）',
+    taskListStale: '刷新失败，显示上次结果：{reason}',
+    taskListEmpty: '还没有读取任务列表。点「刷新任务」重试。',
+    taskListLoading: '正在读取任务列表…',
+    taskSummary: '{total} 项 · 可领奖 {claimable} · 可执行 {open} · 需手动 {manual}',
+    taskSummaryExtra: '能量 {energy} · 连登 {streak} 天',
+    taskCatGrowth: '成长',
+    taskCatMp: '小程序',
+    taskCatCampaign: '活动',
+    taskStatusClaimable: '可领奖',
+    taskStatusOpen: '进行中',
+    taskStatusClaimed: '已领奖',
+    taskStatusNotAccepted: '未接取',
+    taskStatusLocked: '未解锁',
+    taskNeedManual: '需手动',
+    taskManualPerson: '需本人完成，插件不代做',
+    taskManualClient: '需在官方客户端内完成',
+    taskManualFollow: '需在微信关注公众号后自动计分',
+    taskManualApp: '需在手机端 App 完成一次 AI 对话',
+    taskNeedView: '需在客户端/小程序内完成后可领取',
+    taskRunOne: '执行',
+    taskClaimOne: '领取',
+    taskCampaignClaim: '领取活动奖励',
+    taskReward: '+{n} 积分',
+    taskErrRestricted: '账号被上游限制（今日自动任务已暂停）',
+    taskErrAuth: '登录失效，请重新登录',
+    taskErrRate: '上游限流，稍后会自动重试',
+    taskErrNetwork: '网络错误，稍后重试',
+    taskErrUpstream: '上游错误',
+    taskKeySkip: 'API Key 账号没有个人成长任务',
+    taskSearchPh: '查找任务名称或任务码…',
+    taskSearchClear: '清除查找',
+    taskFilterAll: '全部',
+    taskFilterClaimable: '可领奖',
+    taskFilterRunnable: '可执行',
+    taskFilterManual: '需手动',
+    taskAllAccounts: '全部账号',
+    taskAccountPick: '账号',
+    keyAdd: '添加 API Key',
+    keyAddTitle: '添加 API Key 账号',
+    keyAddHint: '在 WorkBuddy 的密钥页（国内版 workbuddy.cn/profile/keys，国际版 workbuddy.ai/profile/keys）创建 API Key，粘贴到这里即可作为备用账号参与模型与媒体转发。密钥只保存在本机账号存储中，不参与积分查询与自动续期。',
+    keySiteLabel: '版本',
+    keyPlaceholder: '粘贴 API Key（如 ck_… / pt_…）',
+    keySave: '保存 API Key',
+    keyCancel: '取消',
+    keyBadge: 'API Key',
+    keyNoCredits: '积分未知（API Key 账号）',
+    keyTail: '密钥 …{tail}',
     tabProvider: '模型',
     tabLog: '记录',
     headlineNone: '未添加账号',
@@ -116,6 +167,24 @@ const STR = {
     syncCatalog: '同步模型目录',
     providerLimit: '转发方式：插件在本机开一个 OpenAI 兼容接口，Kettu 的模型供应商指向它。你向这个模型发消息时，插件用已登录账号的令牌把请求包装成官方客户端的请求再发到 WorkBuddy，并原样转发回答。',
     providerModelsNote: '模型列表只来自已登录账号读取的 /v3/config 模型目录，每 60 分钟自动重新读取一次；没有内置模型列表。读取失败时不会写入假模型，会显示错误并可在下方重试。',
+    providerNonChatTitle: '图片 / 视频 / 语音 / 嵌入模型',
+    providerNonChatHint: '这些模型来自同一份 /v3/config 目录（按 tags 识别图片、改图、视频）以及插件固定的服务模型；Kettu 的模型供应商只接受聊天模型，所以它们不会写进聊天模型列表（智能体也不会拿它们当聊天模型），而是通过本机监听的独立端点提供：图片 /v1/images/generations 与 /v1/images/edits，视频 /v1/videos（异步任务，GET /v1/videos/{id} 查询，/cancel 取消），语音 /v1/audio/speech 与 /v1/audio/transcriptions，嵌入 /v1/embeddings；完整清单见 GET /v1/media/models。',
+    providerMediaImage: '图片 / 改图',
+    providerMediaVideo: '视频',
+    providerServices: '语音 / 嵌入服务',
+    providerMediaNone: '该版本的 /v3/config 目录里还没有图片或视频模型（登录并同步模型目录后显示）。',
+    providerMediaOff: '媒体模型清单开关已关闭；端点仍可使用，但 /v1/models 不列出它们。',
+    providerMediaToggle: '在 /v1/models 中列出媒体 / 语音 / 嵌入模型',
+    providerMediaToggleDesc: '关闭后 /v1/models 只列出聊天模型；/v1/media/models 与各端点不受影响。',
+    providerEfforts: '推理档位',
+    providerImages: '支持图片输入',
+    providerEffortsNone: '未声明推理档位',
+    providerCustom: '企业自有',
+    providerKeyOnly: '只有 API Key 账号：仅 ck_ / pt_ 开头的密钥可以读取 /v3/config 模型目录，其他密钥不会列出模型。',
+    providerMediaModels: '媒体模型',
+    providerSearchPh: '查找非聊天模型…',
+    providerSearchClear: '清除查找',
+    providerTaskWaitTitle: '视频任务',
     modelCatalogEmpty: '尚未读取到模型目录。请检查账号状态后点「同步模型目录」重试。',
     modelCatalogErrorHint: '无法读取 /v3/config 模型目录，因此没有写入真实模型列表。',
     modelCatalogStaleHint: '最近一次刷新失败，当前列表是上次成功读取的目录：{reason}',
@@ -139,6 +208,9 @@ const STR = {
     modelTagNew: '新',
     modelTagPromo: '限时',
     modelFree: '免费',
+    modelTakesImages: '图片',
+    modelEfforts: '推理 {n} 档',
+    modelCustom: '企业',
     context: '上下文',
     modelSaved: '模型选择已保存',
     modelSelectNone: '未选择任何模型（Kettu 将只看到占位模型）',
@@ -208,6 +280,57 @@ const STR = {
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     tabTasks: 'Tasks',
+    taskListTitle: 'Live task list',
+    taskListHint: 'While the Tasks tab is open, the latest tasks and progress (growth, mini program, campaign) are read from upstream every 15 seconds — no simulated events are sent. Only "Run" or "Claim" acts on the selected task.',
+    taskListRefresh: 'Refresh tasks',
+    taskListUpdated: 'Updated {time} (Beijing)',
+    taskListStale: 'Refresh failed, showing the last result: {reason}',
+    taskListEmpty: 'No task list read yet. Click "Refresh tasks" to retry.',
+    taskListLoading: 'Reading the task list…',
+    taskSummary: '{total} tasks · {claimable} claimable · {open} runnable · {manual} manual',
+    taskSummaryExtra: 'energy {energy} · streak {streak} days',
+    taskCatGrowth: 'Growth',
+    taskCatMp: 'Mini program',
+    taskCatCampaign: 'Campaign',
+    taskStatusClaimable: 'Claimable',
+    taskStatusOpen: 'In progress',
+    taskStatusClaimed: 'Claimed',
+    taskStatusNotAccepted: 'Not accepted',
+    taskStatusLocked: 'Locked',
+    taskNeedManual: 'Manual',
+    taskManualPerson: 'Requires you in person; the plugin does not do it for you',
+    taskManualClient: 'Complete it in the official client',
+    taskManualFollow: 'Followed after following the WeChat official account',
+    taskManualApp: 'Complete one AI chat in the phone app',
+    taskNeedView: 'Complete it in the client / mini program, then claim here',
+    taskRunOne: 'Run',
+    taskClaimOne: 'Claim',
+    taskCampaignClaim: 'Claim campaign reward',
+    taskReward: '+{n} credits',
+    taskErrRestricted: 'Restricted by upstream (today\'s automatic tasks are paused)',
+    taskErrAuth: 'Sign-in expired, sign in again',
+    taskErrRate: 'Rate limited by upstream, retrying later',
+    taskErrNetwork: 'Network error, retrying later',
+    taskErrUpstream: 'Upstream error',
+    taskKeySkip: 'API key accounts have no personal growth tasks',
+    taskSearchPh: 'Find a task by name or code…',
+    taskSearchClear: 'Clear search',
+    taskFilterAll: 'All',
+    taskFilterClaimable: 'Claimable',
+    taskFilterRunnable: 'Runnable',
+    taskFilterManual: 'Manual',
+    taskAllAccounts: 'All accounts',
+    taskAccountPick: 'Account',
+    keyAdd: 'Add API key',
+    keyAddTitle: 'Add an API key account',
+    keyAddHint: 'Create an API key on the build\'s keys page (workbuddy.cn/profile/keys or workbuddy.ai/profile/keys) and paste it here to use it as a backup account for model and media relay. The key stays in this computer\'s account storage only; it is not renewed and has no credit balance.',
+    keySiteLabel: 'Build',
+    keyPlaceholder: 'Paste the API key (ck_… / pt_…)',
+    keySave: 'Save API key',
+    keyCancel: 'Cancel',
+    keyBadge: 'API key',
+    keyNoCredits: 'Credits unknown (API key account)',
+    keyTail: 'key …{tail}',
     tabProvider: 'Models',
     tabLog: 'Log',
     headlineNone: 'No account yet',
@@ -308,6 +431,24 @@ const STR = {
     syncCatalog: 'Sync catalogue',
     providerLimit: 'How it works: the plugin runs an OpenAI-compatible loopback relay and Kettu\'s WorkBuddy provider points at it. Chats to that model are wrapped as the official desktop client\'s request and relayed to WorkBuddy.',
     providerModelsNote: 'The model list comes only from the /v3/config catalogue read with a signed-in account; it is re-read every 60 minutes. There is no built-in model list. A failed read never writes made-up models; the error is shown and can be retried below.',
+    providerNonChatTitle: 'Image / video / speech / embedding models',
+    providerNonChatHint: 'These come from the same /v3/config catalogue (image, edit and video models by their tags) plus the plugin\'s fixed service models. Kettu model providers only take chat models, so they are never written into the chat list — they are served on the loopback relay\'s own endpoints: images /v1/images/generations and /v1/images/edits, videos /v1/videos (async task; GET /v1/videos/{id}, POST /v1/videos/{id}/cancel), speech /v1/audio/speech and /v1/audio/transcriptions, embeddings /v1/embeddings; GET /v1/media/models lists them all.',
+    providerMediaImage: 'Image / edit',
+    providerMediaVideo: 'Video',
+    providerServices: 'Speech / embedding services',
+    providerMediaNone: 'No image or video model in this build\'s /v3/config catalogue yet (shown after sign-in and a catalogue sync).',
+    providerMediaOff: 'The media model listing switch is off; endpoints still work, but /v1/models does not list them.',
+    providerMediaToggle: 'List media / speech / embedding models in /v1/models',
+    providerMediaToggleDesc: 'When off, /v1/models lists chat models only; /v1/media/models and the endpoints keep working.',
+    providerEfforts: 'Reasoning levels',
+    providerImages: 'Takes images',
+    providerEffortsNone: 'No reasoning levels declared',
+    providerCustom: 'Enterprise',
+    providerKeyOnly: 'API key accounts only: only ck_ / pt_ keys read the /v3/config catalogue; other keys list no models.',
+    providerMediaModels: 'Media models',
+    providerSearchPh: 'Find a non-chat model…',
+    providerSearchClear: 'Clear search',
+    providerTaskWaitTitle: 'Video tasks',
     modelCatalogEmpty: 'No model catalogue has been read yet. Check the account and click "Sync catalogue" to retry.',
     modelCatalogErrorHint: 'The /v3/config model catalogue could not be read, so no real model list was written.',
     modelCatalogStaleHint: 'The last refresh failed; this list is the last catalogue read successfully: {reason}',
@@ -331,6 +472,9 @@ const STR = {
     modelTagNew: 'New',
     modelTagPromo: 'Limited',
     modelFree: 'Free',
+    modelTakesImages: 'Images',
+    modelEfforts: 'Reasoning {n} levels',
+    modelCustom: 'Enterprise',
     context: 'Context',
     modelSaved: 'Model selection saved',
     modelSelectNone: 'No model selected (Kettu only sees a placeholder model)',
@@ -427,12 +571,18 @@ function createPanelGate(env) {
   const BURST_MS = 80
   const MIN_POLL_GAP_MS = 400
   const LIVE_TIMEOUT_MS = 5000
+  const MIN_TASKS_GAP_MS = 2500
+  const TASKS_TIMEOUT_MS = 12000
   let burstTimer = null
   let pendingApply = null
   let liveInFlight = false
   let liveTimer = null
   let pendingRefresh = false
   let lastPollAt = 0
+  let tasksInFlight = false
+  let tasksTimer = null
+  let pendingTasksRefresh = false
+  let lastTasksAt = 0
   function isHidden() { return env.isHidden() === true }
   function cancelBurst() {
     if (burstTimer !== null) { env.cancel(burstTimer); burstTimer = null }
@@ -470,6 +620,27 @@ function createPanelGate(env) {
       env.post({ type: 'live.poll' })
       return true
     },
+    // Live task list on the Tasks tab (same gates as live.poll; 15 s server-side cache).
+    requestTasksPoll: function () {
+      if (isHidden()) { pendingTasksRefresh = true; return false }
+      if (tasksInFlight || (lastTasksAt > 0 && env.now() - lastTasksAt < MIN_TASKS_GAP_MS)) {
+        pendingTasksRefresh = true
+        return false
+      }
+      pendingTasksRefresh = false
+      tasksInFlight = true
+      lastTasksAt = env.now()
+      if (tasksTimer !== null) env.cancel(tasksTimer)
+      tasksTimer = env.schedule(function () { tasksTimer = null; tasksInFlight = false }, TASKS_TIMEOUT_MS)
+      env.post({ type: 'tasks.list', force: false })
+      return true
+    },
+    tasksReceived: function () {
+      if (tasksTimer !== null) { env.cancel(tasksTimer); tasksTimer = null }
+      tasksInFlight = false
+      pendingTasksRefresh = false
+    },
+    markTasksRefresh: function () { pendingTasksRefresh = true },
     liveReceived: function () {
       clearLive()
       pendingRefresh = false
@@ -478,6 +649,8 @@ function createPanelGate(env) {
     onHidden: function () {
       cancelBurst()
       clearLive()
+      if (tasksTimer !== null) { env.cancel(tasksTimer); tasksTimer = null }
+      tasksInFlight = false
     },
     onVisible: function () {
       cancelBurst()
@@ -489,6 +662,12 @@ function createPanelGate(env) {
       clearLive()
       lastPollAt = 0
       if (need) gate.requestLivePoll()
+      const needTasks = pendingTasksRefresh || (typeof env.tab === 'function' && env.tab() === 'tasks')
+      pendingTasksRefresh = false
+      if (tasksTimer !== null) { env.cancel(tasksTimer); tasksTimer = null }
+      tasksInFlight = false
+      lastTasksAt = 0
+      if (needTasks) gate.requestTasksPoll()
     },
     stats: function () { return { queued: burstTimer !== null, liveInFlight: liveInFlight, pendingRefresh: pendingRefresh } },
   }
@@ -503,6 +682,14 @@ const state = {
   liveFollowing: true,
   tab: 'accounts',
   taskCode: '',
+  taskList: null,
+  taskQuery: '',
+  taskFilter: { account: '', status: 'all' },
+  taskBusy: {},
+  showKeyForm: false,
+  keySite: 'workbuddy',
+  keyDraft: '',
+  keySaving: false,
   startingLogin: false,
   polling: new Map(),
   refreshing: new Set(),
@@ -853,6 +1040,7 @@ function renderAccountCard(a) {
         : el('span', { class: 'badge warning', text: t('routingOffBadge') }),
   ]
   if (a.enterprise) badges.push(el('span', { class: 'badge warning', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
+  if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') + (a.keyTail ? ' …' + a.keyTail : '') }))
 
   const routingToggle = el('button', {
     class: 'routing-toggle ' + (routingOn ? 'is-on' : 'is-off'),
@@ -873,9 +1061,11 @@ function renderAccountCard(a) {
 
   const meta = []
   if (a.credits) meta.push(el('span', null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
+  else if (a.isKey) meta.push(el('span', { text: t('keyNoCredits') }))
   if (a.streak) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
-  meta.push(el('span', { class: accountCheckedToday(a) ? 'ok' : '', text: checkinText(a) }))
+  if (!a.isKey) meta.push(el('span', { class: accountCheckedToday(a) ? 'ok' : '', text: checkinText(a) }))
   if (a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
+  else if (a.isKey && a.keyTail) meta.push(el('span', { text: t('keyTail', { tail: a.keyTail }) }))
 
   const actions = []
   const busy = state.refreshing.has(a.id)
@@ -893,7 +1083,7 @@ function renderAccountCard(a) {
       },
     }, icon('refresh', 14), el('span', { text: busy ? '…' : t('refreshAccount') })),
   )
-  if (!expired) {
+  if (!expired && !a.isKey) {
     actions.push(
       el('button', {
         class: 'btn small',
@@ -907,20 +1097,22 @@ function renderAccountCard(a) {
       }, icon('check', 14), el('span', { text: t('checkinOne') })),
     )
   }
-  actions.push(
-    el('button', {
-      class: 'btn small',
-      type: 'button',
-      disabled: state.startingLogin || (state.snap && state.snap.busy),
-      on: {
-        click: () => {
-          state.startingLogin = true
-          post({ type: 'login.start', site: a.site })
-          render()
+  if (!a.isKey) {
+    actions.push(
+      el('button', {
+        class: 'btn small',
+        type: 'button',
+        disabled: state.startingLogin || (state.snap && state.snap.busy),
+        on: {
+          click: () => {
+            state.startingLogin = true
+            post({ type: 'login.start', site: a.site })
+            render()
+          },
         },
-      },
-    }, icon('login', 14), el('span', { text: t('relogin') })),
-  )
+      }, icon('login', 14), el('span', { text: t('relogin') })),
+    )
+  }
   const confirming = state.confirmRemove === a.id
   actions.push(
     el('button', {
@@ -947,7 +1139,7 @@ function renderAccountCard(a) {
     el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), badges, routingToggle),
     el('div', { class: 'account-meta' }, meta),
     el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
-    el('p', { class: 'identity-hint', text: t('identityHint') }),
+    a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
     a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
     el('div', { class: 'account-actions' }, actions),
@@ -1106,8 +1298,54 @@ function renderAccounts(panel) {
           click: () => post({ type: 'refresh.run' }),
         },
       }, icon('refresh', 14), el('span', { text: t('refreshAll') })),
+      el('button', {
+        class: 'btn ghost',
+        type: 'button',
+        disabled: busy || state.startingLogin,
+        on: {
+          click: () => {
+            state.showKeyForm = !state.showKeyForm
+            render()
+          },
+        },
+      }, icon('key', 14), el('span', { text: t('keyAdd') })),
     ),
   )
+
+  if (state.showKeyForm) {
+    const keySiteSel = el('select', { class: 'input', 'aria-label': t('keySiteLabel') })
+    keySiteSel.append(el('option', { value: 'workbuddy', text: t('liveChina'), selected: state.keySite === 'workbuddy' }))
+    keySiteSel.append(el('option', { value: 'workbuddy-ai', text: t('liveIntl'), selected: state.keySite === 'workbuddy-ai' }))
+    keySiteSel.addEventListener('change', () => { state.keySite = keySiteSel.value })
+    const keyInput = el('input', {
+      class: 'input', type: 'password', placeholder: t('keyPlaceholder'), 'aria-label': t('keyPlaceholder'),
+      autocomplete: 'off', spellcheck: 'false', maxlength: '512', value: state.keyDraft,
+    })
+    keyInput.addEventListener('input', () => { state.keyDraft = keyInput.value })
+    kids.push(el('div', { class: 'card key-card' },
+      el('h2', { class: 'section-title', text: t('keyAddTitle') }),
+      el('p', { class: 'hint', text: t('keyAddHint') }),
+      el('div', { class: 'key-form' }, el('span', { class: 'key-label', text: t('keySiteLabel') }), keySiteSel, keyInput),
+      el('div', { class: 'btn-row' },
+        el('button', {
+          class: 'btn primary', type: 'button', disabled: state.keySaving || !String(state.keyDraft || '').trim(),
+          on: {
+            click: () => {
+              const key = String(state.keyDraft || '').trim()
+              if (!key) return
+              state.keySaving = true
+              post({ type: 'key.add', site: state.keySite, key: key })
+              state.keyDraft = ''
+              state.showKeyForm = false
+              state.keySaving = false
+              render()
+            },
+          },
+        }, icon('key', 14), el('span', { text: t('keySave') })),
+        el('button', { class: 'btn ghost', type: 'button', on: { click: () => { state.showKeyForm = false; state.keyDraft = ''; render() } } }, el('span', { text: t('keyCancel') })),
+      ),
+    ))
+  }
 
   if (snap.logins && snap.logins.length) {
     kids.push(el('h2', { class: 'section-title', text: t('pendingSection') }))
@@ -1180,6 +1418,175 @@ function renderJobCard(job) {
   return card
 }
 
+function taskClock(ms) {
+  if (!ms) return '—'
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(11, 16)
+}
+
+function taskStatusKey(status) {
+  return { claimable: 'taskStatusClaimable', open: 'taskStatusOpen', claimed: 'taskStatusClaimed', not_accepted: 'taskStatusNotAccepted', locked: 'taskStatusLocked' }[status] || 'taskStatusOpen'
+}
+
+function taskStatusTone(status, manual) {
+  if (status === 'claimable') return 'success'
+  if (status === 'claimed') return ''
+  if (status === 'locked') return 'warning'
+  if (manual) return 'warning'
+  return 'info'
+}
+
+function taskErrorKey(kind) {
+  return { restricted: 'taskErrRestricted', auth: 'taskErrAuth', rate: 'taskErrRate', network: 'taskErrNetwork' }[kind] || 'taskErrUpstream'
+}
+
+function taskCategoryKey(cat) {
+  return cat === 'campaign' ? 'taskCatCampaign' : cat === 'miniprogram' ? 'taskCatMp' : 'taskCatGrowth'
+}
+
+function taskMatch(t, query) {
+  if (!query) return true
+  const hay = ((t.title || '') + ' ' + (t.code || '') + ' ' + (t.campaignLabel || '') + ' ' + (t.hint || '')).toLowerCase()
+  return hay.indexOf(query) >= 0
+}
+
+function taskPassFilter(t, filter) {
+  if (filter === 'claimable') return !!t.claimable
+  if (filter === 'runnable') return !!t.runnable
+  if (filter === 'manual') return !!t.manual && t.status !== 'claimed'
+  return true
+}
+
+function renderTaskRow(rec, task, disabled) {
+  const row = el('div', { class: 'tk-row' + (task.status === 'claimed' ? ' done' : '') })
+  const head = el('div', { class: 'tk-head' },
+    el('span', { class: 'tk-title', text: task.title || task.code }),
+    el('span', { class: 'badge ' + taskStatusTone(task.status, task.manual), text: t(taskStatusKey(task.status)) }),
+    task.manual && task.status !== 'claimed' ? el('span', { class: 'badge warning', text: t('taskNeedManual') }) : null,
+    task.nightWait ? el('span', { class: 'badge', text: t('taskManualPerson') }) : null,
+    el('span', { class: 'tk-cat', text: t(taskCategoryKey(task.category)) + (task.campaignLabel ? ' · ' + task.campaignLabel : '') }),
+    task.rewardCredit ? el('span', { class: 'tk-reward', text: t('taskReward', { n: task.rewardCredit }) }) : null,
+  )
+  row.append(head)
+  const target = Number(task.target) || 0
+  const current = Math.max(0, Number(task.current) || 0)
+  const progress = el('div', { class: 'tk-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(target || 1), 'aria-valuenow': String(current), 'aria-label': task.title || task.code })
+  const fill = el('span', { class: 'tk-progress-fill' + (task.claimable || task.status === 'claimed' ? ' full' : '') })
+  fill.style.width = Math.min(100, target > 0 ? Math.round((current / target) * 100) : 0) + '%'
+  progress.append(fill)
+  const meta = el('div', { class: 'tk-meta' },
+    el('span', { class: 'tk-count', text: current + ' / ' + (target || '?') }),
+    task.hint ? el('span', { class: 'tk-hint', text: task.hint }) : null,
+  )
+  row.append(el('div', { class: 'tk-progress-row' }, progress, meta))
+  if (task.code && task.status !== 'claimed' && (task.claimable || task.runnable)) {
+    const btn = el('button', {
+      class: 'btn small' + (task.claimable ? ' primary' : ''),
+      type: 'button',
+      disabled: disabled,
+      on: {
+        click: () => {
+          if (disabled) return
+          if (task.category === 'campaign') post({ type: 'tasks.run', action: 'campaign_claim', campaign: task.campaign, task: task.code, id: rec.accountId })
+          else post({ type: 'tasks.run', action: 'task', task: task.code, id: rec.accountId })
+          showToast(t(task.claimable ? 'taskClaimOne' : 'taskRunOne') + '：' + (task.title || task.code), 'ok')
+        },
+      },
+    }, icon(task.claimable ? 'gift' : 'play', 13), el('span', { text: t(task.category === 'campaign' ? (task.claimable ? 'taskCampaignClaim' : 'taskRunOne') : task.claimable ? 'taskClaimOne' : 'taskRunOne') }))
+    row.append(el('div', { class: 'tk-actions' }, btn))
+  }
+  return row
+}
+
+function renderTaskListBody(snap, data) {
+  const accounts = (data && data.accounts) || []
+  const filter = state.taskFilter || { account: '', status: 'all' }
+  const query = String(state.taskQuery || '').trim().toLowerCase()
+  const host = el('div', { class: 'tk-list' })
+  const shownAccounts = accounts.filter((r) => !filter.account || r.accountId === filter.account)
+  if (!shownAccounts.length) {
+    host.append(el('div', { class: 'note' }, el('p', { text: t(accounts.length ? 'taskListEmpty' : 'taskListEmpty') })))
+    return host
+  }
+  let rowsShown = 0
+  for (const rec of shownAccounts) {
+    const sum = rec.summary || {}
+    const card = el('div', { class: 'tk-account' })
+    const summaryBits = [t('taskSummary', { total: sum.total || 0, claimable: sum.claimable || 0, open: sum.open || 0, manual: sum.manual || 0 })]
+    const extraBits = []
+    if (typeof sum.energy === 'number') extraBits.push(t('taskSummaryExtra', { energy: sum.energy, streak: sum.streakDays === undefined ? '—' : sum.streakDays }))
+    card.append(el('div', { class: 'tk-acc-head' },
+      el('strong', { text: rec.accountName }),
+      el('span', { class: 'badge ' + (rec.intl ? 'info' : 'accent'), text: rec.siteShort }),
+      el('span', { class: 'tk-updated', text: t('taskListUpdated', { time: taskClock(rec.at) }) }),
+      rec.stale ? el('span', { class: 'badge warning', text: t('taskListStale', { reason: rec.error || '' }) }) : rec.error ? el('span', { class: 'badge danger', text: t(taskErrorKey(rec.errorKind)) + '：' + rec.error }) : null,
+    ))
+    card.append(el('div', { class: 'tk-summary', text: summaryBits.concat(extraBits).join(' · ') }))
+    if (rec.skipped === 'key') { card.append(el('p', { class: 'hint', text: t('taskKeySkip') })); host.append(card); continue }
+    if (rec.skipped === 'enterprise' && !(rec.tasks || []).length) { card.append(el('p', { class: 'hint', text: t('taskManualClient') })); host.append(card); continue }
+    const tasks = (rec.tasks || []).filter((tk) => taskPassFilter(tk, filter.status) && taskMatch(tk, query))
+    for (const tk of tasks) { card.append(renderTaskRow(rec, tk, !!snap.busy)); rowsShown++ }
+    if ((rec.tasks || []).length && !tasks.length) card.append(el('p', { class: 'hint', text: t('modelEmpty') }))
+    host.append(card)
+  }
+  if (!rowsShown && (snap.busy === false)) host.append(el('div', { class: 'note' }, el('p', { text: t('modelEmpty') })))
+  return host
+}
+
+function renderTaskListCard(snap) {
+  const data = state.taskList || snap.taskList || { accounts: [] }
+  const accounts = data.accounts || []
+  const usable = snap.accounts.filter((a) => !a.expired)
+  const wrap = el('div', { class: 'card tasklist-card' })
+  wrap.append(
+    el('div', { class: 'section-head' },
+      el('h2', { class: 'section-title', text: t('taskListTitle') }),
+      el('button', {
+        class: 'btn small', type: 'button', disabled: !!snap.busy,
+        on: { click: () => { post({ type: 'tasks.list', force: true }); showToast(t('taskListLoading'), '') } },
+      }, icon('refresh', 13), el('span', { text: t('taskListRefresh') })),
+    ),
+  )
+  wrap.append(el('p', { class: 'hint', text: t('taskListHint') }))
+  if (!usable.length) {
+    wrap.append(el('div', { class: 'note' }, el('p', { text: t('needAccount') })))
+    return wrap
+  }
+  // Find box (called 查找 everywhere) + status/account quick filters.
+  const input = el('input', {
+    class: 'mp-search-input', type: 'text', placeholder: t('taskSearchPh'), 'aria-label': t('taskSearchPh'),
+    autocomplete: 'off', spellcheck: 'false', value: state.taskQuery || '',
+  })
+  const clearBtn = el('button', { class: 'mp-search-clear', type: 'button', 'aria-label': t('taskSearchClear'), title: t('taskSearchClear'), hidden: !input.value }, icon('x', 13))
+  const listHost = el('div', { class: 'tk-list-host' })
+  const paint = () => listHost.replaceChildren(renderTaskListBody(snap, data))
+  input.addEventListener('input', () => { state.taskQuery = input.value; clearBtn.hidden = !input.value; paint() })
+  clearBtn.addEventListener('click', () => { state.taskQuery = ''; input.value = ''; clearBtn.hidden = true; paint(); input.focus() })
+  wrap.append(el('div', { class: 'mp-search' }, icon('search', 15), input, clearBtn))
+  const filters = el('div', { class: 'mp-filters', role: 'tablist' })
+  for (const [id, key] of [['all', 'taskFilterAll'], ['claimable', 'taskFilterClaimable'], ['runnable', 'taskFilterRunnable'], ['manual', 'taskFilterManual']]) {
+    filters.append(el('button', {
+      class: 'mp-tab' + (state.taskFilter.status === id ? ' active' : ''), type: 'button', role: 'tab',
+      'aria-selected': state.taskFilter.status === id ? 'true' : 'false',
+      on: { click: () => { state.taskFilter.status = id; render() } },
+    }, el('span', { text: t(key) })))
+  }
+  wrap.append(filters)
+  if (accounts.length > 1) {
+    const sel = el('select', { class: 'input tk-account-select', 'aria-label': t('taskAccountPick') })
+    sel.append(el('option', { value: '', text: t('taskAllAccounts') }))
+    for (const r of accounts) sel.append(el('option', { value: r.accountId, text: r.accountName + '（' + r.siteShort + '）', selected: state.taskFilter.account === r.accountId }))
+    sel.addEventListener('change', () => { state.taskFilter.account = sel.value; paint() })
+    wrap.append(sel)
+  }
+  wrap.append(listHost)
+  paint()
+  return wrap
+}
+
+function renderTaskListCardPlaceholder() {
+  return el('div', { class: 'card tasklist-card' }, el('h2', { class: 'section-title', text: t('taskListTitle') }), el('div', { class: 'note' }, el('p', { text: t('taskListLoading') })))
+}
+
 function renderTasks(panel) {
   const snap = state.snap
   const kids = []
@@ -1206,6 +1613,9 @@ function renderTasks(panel) {
     )
   }
   kids.push(grid)
+
+  // Live task list (growth / mini program / campaign) with progress and one-click run / claim.
+  kids.push(usable.length ? renderTaskListCard(snap) : renderTaskListCardPlaceholder())
 
   const input = el('input', {
     class: 'input',
@@ -1390,6 +1800,9 @@ function modelPill(siteId, p, m, sel) {
   else if (typeof m.rate === 'number') kids.push(el('span', { class: 'mp-rate', text: fmtRate(m.rate) }))
   if (tags.indexOf('promo') >= 0) kids.push(el('span', { class: 'mp-tag promo', text: t('modelTagPromo') }))
   if (m.contextWindow > 0) kids.push(el('span', { class: 'mp-ctx', text: fmtCtx(m.contextWindow) }))
+  if (m.images) kids.push(el('span', { class: 'mp-tag', text: t('modelTakesImages') }))
+  if (Array.isArray(m.efforts) && m.efforts.length) kids.push(el('span', { class: 'mp-tag', text: t('modelEfforts', { n: m.efforts.length }) }))
+  if (m.custom) kids.push(el('span', { class: 'mp-tag', text: t('modelCustom') }))
   const btn = el(
     'button',
     {
@@ -1411,6 +1824,7 @@ function modelPill(siteId, p, m, sel) {
   if (meta.length) tip.push(meta.join(' · '))
   tip.push((m.title || m.name || m.id) + ' · ' + m.id)
   if (m.promoNote) tip.push(m.promoNote)
+  if (Array.isArray(m.efforts) && m.efforts.length) tip.push(t('providerEfforts') + ': ' + m.efforts.join(', ') + (m.defaultEffort ? ' · default ' + m.defaultEffort : ''))
   if (m.desc) tip.push(m.desc)
   btn.title = tip.join('\n')
   return btn
@@ -1687,6 +2101,38 @@ function renderRouting() {
   return card
 }
 
+function renderNonChatModels(p) {
+  const zh = lang() === 'zh'
+  const media = Array.isArray(p.media) ? p.media : []
+  const services = Array.isArray(p.services) ? p.services : []
+  const images = media.filter((m) => (m.tags || []).indexOf('text-to-image') >= 0 || (m.tags || []).indexOf('image-to-image') >= 0)
+  const videos = media.filter((m) => (m.tags || []).indexOf('text-to-video') >= 0 || (m.tags || []).indexOf('image-to-video') >= 0)
+  const card = el('div', { class: 'card nonchat-card' })
+  card.append(el('h3', { class: 'section-title', text: t('providerNonChatTitle') }))
+  const list = el('div', { class: 'nc-list' })
+  const group = (title, rows) => {
+    if (!rows.length) return
+    const g = el('div', { class: 'nc-group' }, el('div', { class: 'nc-group-title', text: title }))
+    const pills = el('div', { class: 'nc-pills' })
+    for (const row of rows) {
+      const labels = (row.kinds || row.tags || []).map(String)
+      pills.append(el('span', { class: 'nc-pill', title: (row.desc || '') + (row.videoGeneration ? '\n' + JSON.stringify(row.videoGeneration) : '') },
+        el('span', { class: 'nc-name', text: row.title || row.name || row.id }),
+        el('span', { class: 'nc-id', text: row.id }),
+        ...labels.map((label) => el('span', { class: 'nc-tag', text: label })),
+      ))
+    }
+    g.append(pills)
+    list.append(g)
+  }
+  group(t('providerMediaImage'), images)
+  group(t('providerMediaVideo'), videos)
+  group(t('providerServices'), services)
+  if (!media.length) list.append(el('p', { class: 'hint', text: t('providerMediaNone') }))
+  card.append(list, el('p', { class: 'hint', text: t('providerNonChatHint') }))
+  return card
+}
+
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
@@ -1778,7 +2224,7 @@ function renderProvider(panel) {
         el(
           'div',
           { class: 'provider-empty' },
-          el('p', { class: 'hint', text: p.placeholder === 'error' ? t('modelCatalogErrorHint') : t('modelCatalogEmpty') }),
+          el('p', { class: 'hint', text: p.keyOnly ? t('providerKeyOnly') : p.placeholder === 'error' ? t('modelCatalogErrorHint') : t('modelCatalogEmpty') }),
           el('button', {
             class: 'btn small',
             type: 'button',
@@ -1791,6 +2237,11 @@ function renderProvider(panel) {
       )
     }
     kids.push(card)
+  }
+  // Non-chat models (image / video / speech / embedding): shown per build, never in Kettu's chat providers.
+  for (const siteId of ['workbuddy', 'workbuddy-ai']) {
+    const p = snap.providers[siteId]
+    if (p && (p.media || p.services)) kids.push(renderNonChatModels(p))
   }
   kids.unshift(
     el(
@@ -1818,6 +2269,7 @@ const PREF_DEFAULTS = {
   buddyAuto: false,
   notify: true,
   registerProviders: true,
+  mediaCatalog: true,
 }
 
 function prefsFromSnapshot(snap) {
@@ -1831,6 +2283,7 @@ function prefsFromSnapshot(snap) {
     buddyAuto: s.buddyAuto === true,
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
+    mediaCatalog: s.mediaCatalog !== false,
   }
 }
 
@@ -1905,10 +2358,13 @@ function renderSettings(panel, section = 'general') {
   if (section !== 'tasks') kids.push(el('h2', { class: 'section-title', text: section === 'models' ? t('setRegisterProviders') : t('setNotify') }))
   const genCard = el('div', { class: 'card pref-card' })
   if (section === 'general') genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
-  if (section === 'models') genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
+  if (section === 'models') {
+    genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
+    genCard.append(switchRow('mediaCatalog', 'providerMediaToggle', 'providerMediaToggleDesc'))
+  }
   if (section !== 'tasks') kids.push(genCard)
 
-  const fields = section === 'tasks' ? ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'] : section === 'models' ? ['registerProviders'] : ['notify']
+  const fields = section === 'tasks' ? ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
   const save = () => {
     const res1 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.checkinTime || '').trim())
     const res2 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.taskTimes || '').trim())
@@ -2473,7 +2929,7 @@ function renderLive(panel) {
     const details = el('details', { class: 'live-entry ' + row.state + (row.status === 429 ? ' limited' : '') + (row.status === 401 ? ' expired' : '') + (active ? ' selected' : ''), open: state.liveExpanded.has(row.id) })
     const summary = el('summary', { class: 'live-row', title: t('liveDetails'), 'aria-current': active ? 'true' : undefined },
       el('span', { class: 'live-dot', 'aria-hidden': 'true' }),
-      cell('live-model', row.model || row.requestedModel || '—'),
+      cell('live-model', (row.kind && row.kind !== 'chat' ? '[' + row.kind + '] ' : '') + (row.model || row.requestedModel || '—')),
       cell('live-status', t(statusKey)),
       el('time', { class: 'live-time', text: new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false }), dateTime: new Date(row.startedAt).toISOString() }),
       elapsed(row), cell('live-route', route(row)), cell('live-result', result),
@@ -2636,6 +3092,13 @@ kettu.onMessage((msg) => {
         }
       }
       syncPolling()
+      if (msg.data && msg.data.taskList) state.taskList = msg.data.taskList
+      markPanelDirty(['full'])
+      break
+    }
+    case 'tasklist': {
+      state.taskList = msg.data
+      panelGate.tasksReceived()
       markPanelDirty(['full'])
       break
     }
@@ -2714,6 +3177,7 @@ function switchTab(tab) {
   state.tab = tab
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
+  if (tab === 'tasks') panelGate.requestTasksPoll()
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
@@ -2740,7 +3204,11 @@ post({ type: 'hello' })
 let livePollTimer = null
 function startLivePollTimer() {
   if (livePollTimer !== null) return
-  livePollTimer = setInterval(() => { if (state.tab === 'live') panelGate.requestLivePoll() }, 2000)
+  livePollTimer = setInterval(() => {
+    if (state.tab === 'live') panelGate.requestLivePoll()
+    // Live task list refresh while the Tasks tab stays open (hidden pages stop on visibilitychange).
+    else if (state.tab === 'tasks') panelGate.requestTasksPoll()
+  }, 2000)
 }
 function stopLivePollTimer() {
   if (livePollTimer === null) return
