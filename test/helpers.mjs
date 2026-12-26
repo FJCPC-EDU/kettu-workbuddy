@@ -225,12 +225,16 @@ export function loadPlugin(options = {}) {
       logs.push(args.join(' '))
     },
   }
-  // Compress timers so polling sleeps finish quickly in tests.
-  const fastTimeout = (fn, ms, ...rest) => setTimeout(fn, Math.min(Number(ms) || 0, 8), ...rest)
+  // Compress timers so polling sleeps finish quickly in tests; keep the requested delays.
+  const timeouts = []
+  const fastTimeout = (fn, ms, ...rest) => {
+    timeouts.push(Number(ms) || 0)
+    return setTimeout(fn, Math.min(Number(ms) || 0, 8), ...rest)
+  }
 
   const module = { exports: {} }
-  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', code)
-  run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate)
+  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', '__wbTestHooks', code)
+  run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate, options.hooks || null)
 
   const emit = async (name, event) => {
     const out = []
@@ -290,6 +294,7 @@ export function loadPlugin(options = {}) {
     store,
     settings,
     secrets,
+    timeouts,
     waitFor,
     settle,
     sendFromPanel,

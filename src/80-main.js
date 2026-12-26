@@ -322,7 +322,8 @@ exports.checkin = async (args) => {
   const usable = accounts.filter((a) => !a.expired)
   if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在查找条件下不存在）。'
   const lines = []
-  for (const account of usable) {
+  for (let i = 0; i < usable.length; i++) {
+    const account = usable[i]
     try {
       const rec = await wbCheckin(account)
       // Refresh the balance, streak and check-in card right away, persisted with the account.
@@ -332,6 +333,7 @@ exports.checkin = async (args) => {
       await wbNoteAccountError(account, e)
       lines.push('- ' + (account.name || account.id) + '：签到失败：' + wbScrubText(e.said || e.message, account))
     }
+    if (i < usable.length - 1) await wbWaitAccountGap('checkin')
   }
   await wbUpdateStatus()
   return lines.join('\n')

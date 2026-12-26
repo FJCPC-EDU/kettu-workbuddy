@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.18-1f6feb" alt="版本 0.4.18">
+  <img src="https://img.shields.io/badge/version-0.4.19-1f6feb" alt="版本 0.4.19">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.18 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.19 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -163,6 +163,8 @@ flowchart LR
 - 面板 → 账号 → 「签到」（单账号）或「一键签到」（全部可用账号）。
 - 自动签到：在面板「任务」里打开「每日自动签到」（默认开）并设定时间（默认 `09:05`，**北京时间**）。到点后由后台唤醒启动签到任务，每个账号只签一次；失败最多自动重试 3 次。 当天被上游风控 / 受限（`restricted`）的账号不参与定时自动签到与定时任务（0.4.15 起定时签到同样暂停），只能由用户在面板或工具里手动单账号签到 / 手动任务。
 - 签到结果按北京时间换日，记录在账号卡片与运行记录里（签到成功 +N 积分 / 今日已签到 / 当前没有签到活动 / 不可签到 / 签到失败）。
+- **多账号间隔随机**：批量签到（「一键签到」、定时自动签到与 `checkin` 工具）在账号与账号之间随机等待 1–5 分钟（每次均匀随机取整毫秒 60000–300000），避免连续快速请求；单账号或最后一个账号不等待。等待前先保存任务检查点并广播进度（进度消息提示「等待 N 分钟后继续下一个账号」），等待期间任务保持运行中、不接受并发新任务。
+- 其它批量任务（成长任务、刷新等）在账号之间随机等待 1–60 秒（每次均匀随机取整毫秒 1000–60000），同样只在后面还有账号时等待。
 
 ### 任务
 

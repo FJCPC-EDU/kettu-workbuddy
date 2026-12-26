@@ -4,6 +4,12 @@
 
 （下个版本）
 
+## 0.4.19 — 2026-12-26（未发布）
+
+- **批量任务账号间隔随机化**：`wbStartJob` 账号与账号之间不再固定等待 300ms。签到任务（`kind: 'checkin'`，面板「一键签到」、`checkin.run` 与定时自动签到）每次等待均匀随机的整数毫秒 60000–300000（1–5 分钟）；其它任务（`tasks`、`refresh` 等）每次等待均匀随机的整数毫秒 1000–60000（1–60 秒）。只在后面还有账号时等待（单账号不等待，等待次数为账号数 − 1）；先保存任务检查点并广播进度（进度消息提示「等待 N 分钟/秒后继续下一个账号」），等待期间任务保持 `running`、拒绝并发新任务，结束后照常广播、通知、刷新快照。`checkin` 智能体工具的多账号循环使用同一签到间隔。等待仍由 `wbSleep` 完成（Kettu 插件宿主用 Node 定时器实现 `setTimeout`，上限 2^31−1 ms，1–5 分钟可靠）。
+- 测试：`test/helpers.mjs` 新增仅测试使用的 `hooks.accountGap(ms, kind)` 延迟接缝并记录请求的定时器毫秒数；新增 `test/job-gap.test.mjs` 覆盖签到间隔落在 [60000, 300000]、tasks / refresh 间隔落在 [1000, 60000]、等待次数为账号数 − 1、单账号不等待、等待中任务仍为 `running` 且检查点已落盘、`checkin` 工具多账号间隔与未注入接缝时的 `setTimeout` 延迟。
+- 版本 0.4.18 → 0.4.19（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## 0.4.18 — 2026-12-26（未发布）
 
 - **状态页卡片内去掉插件按钮**：`wbBuildStatusView` 返回的原生 `detail` 视图移除 `actions`（不再有「打开 WorkBuddy 面板」「刷新状态」），保留 `refreshSeconds: 30`（Kettu 自带的卡片刷新与定时重读）；`plugin.json` 顶层 `actions` 的 `open`（打开 WorkBuddy 面板）保持不变，由 Kettu 画在卡片下方。不再有调用方的 `view.action`（`refresh`）监听及对应测试一并移除；`test/status-view.test.mjs` 改为断言状态详情无 `actions`、`refreshSeconds: 30` 且顶层 `open` 动作仍可用。

@@ -365,6 +365,39 @@ async function wbRunJobAccount(job, account, settings, state) {
   return { ok: true, text: wbActionSummary(action, res) }
 }
 
+// Between accounts of one job: a batch check-in waits 1–5 random minutes and every other kind
+// waits 1–60 random seconds, so requests from many accounts never arrive back to back.
+const WB_CHECKIN_GAP_MIN_MS = 60 * 1000
+const WB_CHECKIN_GAP_MAX_MS = 5 * 60 * 1000
+const WB_JOB_GAP_MIN_MS = 1000
+const WB_JOB_GAP_MAX_MS = 60 * 1000
+
+// Test seam: test/helpers.mjs can pass hooks here; the Kettu sandbox never defines this name.
+const wbTestHooks = typeof __wbTestHooks === 'object' && __wbTestHooks ? __wbTestHooks : null
+
+/** Uniform integer in [min, max], both ends included. */
+function wbRandomInt(min, max) {
+  return min + Math.floor(Math.random() * (max - min + 1))
+}
+
+/** Random pause before the next account: 1–5 min for check-in, 1–60 s for every other kind. */
+function wbAccountGapMs(kind) {
+  if (kind === 'checkin') return wbRandomInt(WB_CHECKIN_GAP_MIN_MS, WB_CHECKIN_GAP_MAX_MS)
+  return wbRandomInt(WB_JOB_GAP_MIN_MS, WB_JOB_GAP_MAX_MS)
+}
+
+function wbAccountGapText(kind, ms) {
+  if (kind === 'checkin') return '等待 ' + Math.max(1, Math.round(ms / 60000)) + ' 分钟后继续下一个账号'
+  return '等待 ' + Math.max(1, Math.round(ms / 1000)) + ' 秒后继续下一个账号'
+}
+
+/** Waits the random gap; the test hook can record or replace the wait without changing the draw. */
+function wbWaitAccountGap(kind, ms) {
+  const delay = ms === undefined ? wbAccountGapMs(kind) : ms
+  if (wbTestHooks && typeof wbTestHooks.accountGap === 'function') return wbTestHooks.accountGap(delay, kind)
+  return wbSleep(delay)
+}
+
 /**
  * Starts a background job. Returns at once with { job } or { error }.
  * opts: { kind: 'checkin'|'tasks'|'refresh', action, task, accountIds, trigger, slot }
@@ -421,8 +454,17 @@ async function wbStartJob(opts) {
         job.progress.done++
         // One atomic write for the updated state (e.g. restricted) and the job result.
         await wbSaveTaskCheckpoint(state, job)
+        const more = job.progress.done < job.progress.total
+        const gapMs = more ? wbAccountGapMs(job.kind) : 0
+        job.message = more ? wbAccountGapText(job.kind, gapMs) : ''
         await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
-        if (job.progress.done < job.progress.total) await wbSleep(300)
+        if (more) {
+          try {
+            await wbWaitAccountGap(job.kind, gapMs)
+          } finally {
+            job.message = ''
+          }
+        }
       }
       // Mirror the final state to runstate before wbNoteSlot merges the slot into it.
       await wbSaveState(state)
