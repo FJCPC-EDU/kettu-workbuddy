@@ -7,9 +7,10 @@
 const WB_FINDER_FOLLOW = 'wb_finder_follow'
 
 function wbTaskCompleted(task) {
+  if (!task) return false
   if (task.accept_status === 'completed') return true
-  const p = task.progress
-  return !!(p && p.target > 0 && p.current >= p.target)
+  const parts = typeof wbTaskProgressParts === 'function' ? wbTaskProgressParts(task, 0) : (() => { const p = task.progress; return { current: Number(p && p.current) || 0, target: Number(p && p.target) || 0 } })()
+  return !!(parts.target > 0 && parts.current >= parts.target)
 }
 
 function wbDaysBetween(a, b) {
@@ -74,12 +75,45 @@ async function wbPerformAction(action, account, ctx) {
     try {
       got = await wbPost(account, path, {}, as(task.mp))
     } catch (e) {
-      // Some mini-program tasks are claimed the ordinary way instead.
-      if (!task.mp || e.status !== 400) throw e
+      // Some mini-program tasks are claimed the ordinary way instead; a task not finished yet
+      // upstream keeps its reward for the next run (never reported as claimed).
+      if (!task.mp || e.status !== 400) {
+        if (e.status === 400 && /task not completed|not completed|未完成/i.test(String(e.said || e.message || ''))) {
+          await note((task.title || task.task_code) + '：上游尚未落账完成，领奖顺延到下次运行')
+          return null
+        }
+        throw e
+      }
       got = await wbPost(account, path, {})
     }
     await note((task.title || task.task_code) + '：已领奖，' + ((got && got.credit) || 0) + ' 积分 / ' + ((got && got.energy) || 0) + ' 能量', 'ok')
     return got || {}
+  }
+
+  // Batch accept (workbuddy2api-hub wb_tasks.py accept_tasks): reports on not_accepted tasks
+  // never count, so accept in one batch and read the tasks back to see what really took.
+  const acceptBatch = async (codes, mp) => {
+    const out = { accepted: [], failed: [] }
+    const list = (Array.isArray(codes) ? codes : []).filter(Boolean).slice(0, 40)
+    if (!list.length) return out
+    let res
+    try {
+      res = await wbPost(account, '/v2/activity/growth/tasks/accept', { task_codes: list }, as(mp))
+    } catch (e) {
+      if (e.restricted || wbDropped(e)) throw e
+      out.failed = list.slice()
+      out.said = String(e.said || e.message || '')
+      return out
+    }
+    const results = (res && res.results) || []
+    const statusByCode = {}
+    for (const r of results) if (r && r.task_code) statusByCode[r.task_code] = String(r.status || '')
+    for (const code of list) {
+      const st = statusByCode[code]
+      if (st === 'accepted' || st === 'already_accepted') out.accepted.push(code)
+      else out.failed.push(code)
+    }
+    return out
   }
 
   // Sharing a skill counts only after a real share channel exists; reuse it the same day.
@@ -104,22 +138,67 @@ async function wbPerformAction(action, account, ctx) {
         return 'done'
       }
       if (wbTaskCompleted(updated)) {
-        await claim(updated)
-        delete state.shares[key]
-        await checkpoint()
-        return 'claimed'
+        const got = await claim(updated)
+        if (got) {
+          delete state.shares[key]
+          await checkpoint()
+          return 'claimed'
+        }
       }
     }
     await note('分享一个技能给好友：上游进度尚未落账，未领奖')
     return 'open'
   }
 
+  // Read one task back from upstream, falling back to the given copy.
+  const readBack = async (code, mp) => {
+    const again = (await tasks(mp)).find((t) => t.task_code === code)
+    return again || null
+  }
+
+  // Accept pending tasks in one batch, read them back and retry once; a task that still stays
+  // not_accepted is skipped (upstream ignores reports for it and claim fails with "task not completed").
+  const acceptPending = async (pending) => {
+    const byMp = { true: [], false: [] }
+    for (const t of pending) byMp[t.mp ? 'true' : 'false'].push(t)
+    for (const key of Object.keys(byMp)) {
+      const mp = key === 'true'
+      const list = byMp[key]
+      const codes = list.map((t) => t.task_code).filter(Boolean)
+      if (!codes.length) continue
+      await acceptBatch(codes, mp)
+      await wbSleep(ctx.pollDelay !== undefined ? ctx.pollDelay : 300)
+      const fresh = await tasks(mp)
+      const still = []
+      for (const t of list) {
+        const now = fresh.find((x) => x.task_code === t.task_code)
+        if (!now) continue
+        if (now.accept_status === 'claimed') { t.accept_status = 'claimed'; continue }
+        if (wbTaskCompleted(now)) { t.accept_status = now.accept_status || t.accept_status; continue }
+        if (now.accept_status === 'not_accepted') still.push(now)
+      }
+      if (still.length) {
+        await acceptBatch(still.map((t) => t.task_code), mp)
+        await wbSleep(ctx.pollDelay !== undefined ? ctx.pollDelay : 300)
+        const again = await tasks(mp)
+        for (const t of still) {
+          const now = again.find((x) => x.task_code === t.task_code)
+          if (now && now.accept_status !== 'not_accepted') { t.accept_status = now.accept_status; continue }
+          t.accept_status = 'not_accepted'
+          t.mp = mp
+        }
+      }
+    }
+  }
+
   const progress = async (task) => {
     const code = task.task_code
     if (task.accept_status === 'claimed') return 'done'
+    // A completed task (or one whose progress reached its target) is claimed first — even a
+    // desktop / night task that cannot be reported still settles when upstream already counts it.
     if (wbTaskCompleted(task)) {
-      await claim(task)
-      return 'claimed'
+      const got = await claim(task)
+      return got ? 'claimed' : 'open'
     }
     // What only a person can do, locked tasks and WorkBuddy AI's client-only tasks are left alone.
     if (task.intl || task.locked === true || WB_UNREACHABLE.indexOf(code) >= 0) return 'skip'
@@ -159,21 +238,21 @@ async function wbPerformAction(action, account, ctx) {
       }
       const results = (accepted && accepted.results) || []
       const result = results.find((r) => r && r.task_code === code)
-      if (current.mp) {
-        // An accept can answer OK without taking: read the task back.
-        const again = (await tasks(true)).find((t) => t.task_code === code)
-        current = again || current
-        if (current.accept_status === 'not_accepted') {
-          await note((current.title || code) + '：还不能接取' + (result && result.message ? '（' + result.message + '）' : ''))
-          return 'open'
-        }
+      // Read the task back after accepting: an accept can answer OK without really taking.
+      const back = await readBack(code, current.mp).catch(() => null)
+      if (back) {
+        current = Object.assign({}, current, back)
         if (current.accept_status === 'claimed') return 'done'
         if (wbTaskCompleted(current)) {
-          await claim(current)
-          return 'claimed'
+          const got = await claim(current)
+          return got ? 'claimed' : 'open'
         }
-      } else if (!result || (result.status !== 'accepted' && result.status !== 'already_accepted')) {
-        throw wbErr(code + ' 接取失败：' + ((result && (result.message || result.status)) || '响应缺少任务回执'))
+      }
+      if (current.accept_status === 'not_accepted' || current.accept_status === undefined) {
+        const ok = result && (result.status === 'accepted' || result.status === 'already_accepted')
+        if (!ok && !current.mp) throw wbErr(code + ' 接取失败：' + ((result && (result.message || result.status)) || '响应缺少任务回执'))
+        await note((current.title || code) + '：还不能接取' + (result && result.message ? '（' + result.message + '）' : '') + '，未接取时上报不计进度，已跳过')
+        return 'skip'
       }
     }
     if (code === 'skill_share') return await shareSkill()
@@ -203,9 +282,14 @@ async function wbPerformAction(action, account, ctx) {
       const updated = (await tasks(current.mp)).find((t) => t.task_code === code)
       if (!updated) throw wbErr(code + ' 在进度查询中消失')
       if (updated.accept_status === 'claimed') return 'done'
+      if (updated.accept_status === 'not_accepted') {
+        await note((updated.title || code) + '：仍未接取，上报不计进度，已跳过')
+        return 'skip'
+      }
       if (wbTaskCompleted(updated)) {
-        await claim(updated)
-        return 'claimed'
+        const got = await claim(updated)
+        if (got) return 'claimed'
+        return 'open'
       }
       if (attempt < 2) await wbSleep(ctx.pollDelay !== undefined ? ctx.pollDelay : 1500)
       else await note((current.title || code) + '：上游进度 ' + ((updated.progress && updated.progress.current) || 0) + '/' + ((updated.progress && updated.progress.target) || had.target) + '，尚未达成，未领奖')
@@ -235,6 +319,18 @@ async function wbPerformAction(action, account, ctx) {
     }
     // first_buddy unlocks acceptance of the other tasks and supplies the pet.
     list.sort((a, b) => Number(b.task_code === 'first_buddy') - Number(a.task_code === 'first_buddy'))
+    // Batch-accept all pending runnable tasks once and read them back (reporting to a
+    // not_accepted task never counts; workbuddy2api-hub wb_tasks.py accept_tasks).
+    if (!onlyNight) {
+      const pending = list.filter((t) => t.accept_status === 'not_accepted' && t.task_type !== 'auto' && !t.intl && t.locked !== true && t.task_code !== 'skill_share' && WB_UNREACHABLE.indexOf(t.task_code) < 0 && (WB_TASK_SPECS[t.task_code] || wbDynamicExpert(t)))
+      if (pending.length) {
+        try {
+          await acceptPending(pending)
+        } catch (e) {
+          if (e.restricted || wbDropped(e)) throw e
+        }
+      }
+    }
     const outcome = { checked: list.length, claimed: 0, open: 0, manual: [], stopped: 0 }
     state.taskStops = state.taskStops || {}
     const stops = state.taskStops
@@ -302,7 +398,7 @@ async function wbPerformAction(action, account, ctx) {
     }
     if (!task) throw wbErr('任务 ' + code + ' 不在当前任务列表')
     const got = await progress(task)
-    const label = got === 'claimed' ? '已领奖' : got === 'done' ? '已经领过' : got === 'manual' ? '需要手动完成' : got === 'skip' ? '当前不处理' : '未达成，未领奖'
+    const label = got === 'claimed' ? '已领奖' : got === 'done' ? '已经领过' : got === 'manual' ? '需要手动完成' : got === 'skip' ? '当前不处理（未接取或无可执行步骤）' : '未达成，未领奖'
     await note((task.title || code) + '：' + label, got === 'claimed' ? 'ok' : 'info')
     return { task: code, outcome: got }
   }
@@ -336,9 +432,11 @@ async function wbPerformAction(action, account, ctx) {
         }
         if (wbTaskCompleted(task)) {
           const got = await claim(task)
-          claimed++
-          credit += Number(got.credit) || 0
-          energy += Number(got.energy) || 0
+          if (got) {
+            claimed++
+            credit += Number(got.credit) || 0
+            energy += Number(got.energy) || 0
+          }
         }
       } catch (e) {
         if (e.restricted || wbDropped(e)) throw e

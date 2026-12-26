@@ -13,7 +13,18 @@ const WB_MODEL_QUOTA_WINDOWS = [
   { site: 'workbuddy-ai', model: 'kimi-k3.2-flash', aliases: [], cap: 25e6, spanMs: 5 * 3600 * 1000 },
 ]
 const WB_MODEL_QUOTA_RESERVE = 0.95
+// Every normal account keeps this many credits untouched: below it it is not routed to.
+const WB_BALANCE_RESERVE = 20
 const WB_QUOTA_REASONS = ['model-quota', 'model-quota-reserve']
+// Persistent model-quota usage (0.4.26): per account + window bucket, independent of the
+// trimmed live rows. Cleared only when its window resets, never by a manual balance refresh.
+const WB_QUOTA_USAGE_KEY = 'quota-usage'
+const WB_QUOTA_USAGE_MAX_BUCKETS = 48
+const WB_QUOTA_USAGE_SAVE_DELAY = 1500
+let wbQuotaUsageData = null
+let wbQuotaUsageTimer = null
+let wbQuotaUsagePending = false
+let wbQuotaUsageLoading = null
 let wbRouteQueue = Promise.resolve()
 let wbRouteData = null
 const wbRouteTurns = new Map()
@@ -332,10 +343,148 @@ function wbQuotaReason(reason) {
   return WB_QUOTA_REASONS.indexOf(String(reason || '')) >= 0
 }
 
+/** A quota window bucket key: account + canonical window model + window start + reset. */
+function wbQuotaBucketKey(accountId, win, bounds) {
+  return String(accountId || '').slice(0, 60) + '|' + win.model + '|' + Math.floor(Number(bounds.start) || 0) + '|' + Math.floor(Number(bounds.end) || 0)
+}
+
+function wbQuotaUsageClean(raw) {
+  const out = { buckets: {} }
+  const src = raw && typeof raw === 'object' && raw.buckets && typeof raw.buckets === 'object' ? raw.buckets : {}
+  const keys = Object.keys(src).slice(0, WB_QUOTA_USAGE_MAX_BUCKETS)
+  for (const k of keys) {
+    const b = src[k]
+    if (!b || typeof b !== 'object') continue
+    const tokens = Number(b.tokens), calls = Number(b.calls)
+    if (!Number.isFinite(tokens) || tokens < 0 || !Number.isFinite(calls) || calls < 0) continue
+    out.buckets[String(k).slice(0, 200)] = { tokens: Math.floor(tokens), calls: Math.floor(calls), at: Number(b.at) || 0 }
+  }
+  return out
+}
+
+/** Loads the persistent quota-usage store once; old installs are seeded from live rows one time. */
+async function wbQuotaUsageLoad() {
+  if (wbQuotaUsageData) return wbQuotaUsageData
+  if (wbQuotaUsageLoading) return wbQuotaUsageLoading
+  wbQuotaUsageLoading = (async () => {
+    const saved = await wbStoreGet(WB_QUOTA_USAGE_KEY, null)
+    if (saved && typeof saved === 'object' && saved.buckets && typeof saved.buckets === 'object') {
+      wbQuotaUsageData = wbQuotaUsageClean(saved)
+      return wbQuotaUsageData
+    }
+    const seeded = await wbQuotaUsageSeedFromLive()
+    wbQuotaUsageData = seeded
+    await wbStoreSet(WB_QUOTA_USAGE_KEY, wbQuotaUsageData)
+    return wbQuotaUsageData
+  })().finally(() => { wbQuotaUsageLoading = null })
+  return wbQuotaUsageLoading
+}
+
+/** One-time seed from the existing live rows (0.4.25 and older had no persistent store). */
+async function wbQuotaUsageSeedFromLive() {
+  const out = { buckets: {} }
+  const rows = Array.isArray(wbLiveRows) ? wbLiveRows : await wbStoreGet('forward-live', [])
+  const list = Array.isArray(rows) ? rows : []
+  const d = wbRouteData || { blocks: {}, capAliases: {}, quotaResets: {} }
+  const now = Date.now()
+  for (const row of list) {
+    if (!row || row.state === 'failed' || row.state === 'running') continue
+    if (!row.accountId) continue
+    if (row.site && !/^(workbuddy|workbuddy-ai)$/.test(String(row.site))) continue
+    const site = row.site || 'workbuddy'
+    const model = wbQuotaModelBase(String(row.model || ''))
+    if (!model) continue
+    // Rows carry the account id; the routing window only needs id + site (API-key accounts are
+    // the only ones with a stored balance rule, and live rows of API-key calls are counted too
+    // only when they belong to a quota window model).
+    const acc = { id: String(row.accountId), site: site, name: row.accountName || '', source: row.source === 'key' ? 'key' : '' }
+    wbQuotaUsageAddSync(out, acc, site, model, wbQuotaRowTokens(row), Number(row.startedAt) || Number(row.endedAt) || 0, d, now)
+  }
+  return out
+}
+
+function wbQuotaUsageAddSync(data, account, site, model, tokens, at, d, now) {
+  if (!data || !account || !account.id) return false
+  const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
+  const win = wbQuotaWindowFor(site, model, aliases)
+  if (!win || win.site !== account.site) return false
+  // API-key accounts have no personal quota window; their calls are not counted here.
+  if (typeof wbIsKeyAccount === 'function' && wbIsKeyAccount(account)) return false
+  const when = Number(at) || now
+  let bounds = wbQuotaNaturalWindow(when, win.spanMs)
+  const anchor = d && d.quotaResets ? Number(d.quotaResets[account.id + '|' + win.model]) || 0 : 0
+  if (anchor > bounds.start && anchor <= when && anchor < bounds.end) bounds = { start: anchor, end: bounds.end, spanMs: bounds.spanMs }
+  const key = wbQuotaBucketKey(account.id, win, bounds)
+  const prev = data.buckets[key] || { tokens: 0, calls: 0, at: 0 }
+  prev.tokens += Math.max(0, Math.floor(Number(tokens) || 0))
+  prev.calls += 1
+  prev.at = when
+  data.buckets[key] = prev
+  // Drop buckets whose window has already reset (never by a manual refresh).
+  const keys = Object.keys(data.buckets)
+  for (const k of keys) {
+    const parts = k.split('|')
+    const end = Number(parts[parts.length - 1]) || 0
+    if (end && now >= end) delete data.buckets[k]
+  }
+  const left = Object.keys(data.buckets)
+  if (left.length > WB_QUOTA_USAGE_MAX_BUCKETS) {
+    left.sort((a, b) => (Number(data.buckets[a].at) || 0) - (Number(data.buckets[b].at) || 0))
+    while (left.length > WB_QUOTA_USAGE_MAX_BUCKETS) delete data.buckets[left.shift()]
+  }
+  return true
+}
+
+/** Records token usage for the quota window before/at the live row ends (batched, never per token). */
+async function wbQuotaUsageRecord(account, site, model, tokens, at) {
+  try {
+    if (!account || !account.id) return
+    const tok = Number(tokens)
+    if (!Number.isFinite(tok) || tok <= 0) return
+    const data = await wbQuotaUsageLoad()
+    const d = wbRouteData || { blocks: {}, capAliases: {}, quotaResets: {} }
+    if (wbQuotaUsageAddSync(data, account, String(site || account.site || 'workbuddy'), String(model || ''), tok, Number(at) || Date.now(), d, Date.now())) {
+      wbQuotaUsagePending = true
+      if (!wbQuotaUsageTimer) {
+        wbQuotaUsageTimer = setTimeout(() => {
+          wbQuotaUsageTimer = null
+          wbQuotaUsageFlush().catch(() => {})
+        }, WB_QUOTA_USAGE_SAVE_DELAY)
+      }
+    }
+  } catch (e) {}
+}
+
+async function wbQuotaUsageFlush() {
+  if (!wbQuotaUsagePending || !wbQuotaUsageData) return
+  wbQuotaUsagePending = false
+  await wbStoreSet(WB_QUOTA_USAGE_KEY, wbQuotaUsageData)
+}
+
+/** Sums the persistent buckets of one account window, dropping the ones already reset. */
+function wbQuotaPersistedUsed(data, account, win, bounds, now) {
+  if (!data || !data.buckets || !account || !account.id) return { tokens: 0, calls: 0 }
+  const prefix = String(account.id).slice(0, 60) + '|' + win.model + '|'
+  let tokens = 0, calls = 0
+  for (const k of Object.keys(data.buckets)) {
+    if (k.indexOf(prefix) !== 0) continue
+    const parts = k.split('|')
+    const start = Number(parts[parts.length - 2]) || 0, end = Number(parts[parts.length - 1]) || 0
+    if (end && now >= end) continue
+    const b = data.buckets[k]
+    const at = Number(b.at) || 0
+    const inside = start >= bounds.start && end <= bounds.end
+    const lastInside = at >= bounds.start && at < bounds.end
+    if (!inside && !lastInside) continue
+    tokens += Number(b.tokens) || 0
+    calls += Number(b.calls) || 0
+  }
+  return { tokens: tokens, calls: calls }
+}
+
+/** Live rows are only a compatibility supplement: rows already counted in persistent buckets are skipped. */
 async function wbQuotaUsageRows() {
-  if (Array.isArray(wbLiveRows)) return wbLiveRows
-  const saved = await wbStoreGet('forward-live', [])
-  return Array.isArray(saved) ? saved : []
+  return []
 }
 
 function wbQuotaActiveBlockFor(d, account, ids, now) {
@@ -361,7 +510,7 @@ function wbQuotaNaturalWindow(now, spanMs) {
   return { start: start, end: Math.min(start + span, dayEnd), spanMs: span }
 }
 
-function wbQuotaAccountState(account, win, rows, d, now) {
+function wbQuotaAccountState(account, win, usage, d, now) {
   if (!account || !win) return null
   const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
   const ids = wbQuotaWindowIds(win, account.site, aliases)
@@ -375,35 +524,44 @@ function wbQuotaAccountState(account, win, rows, d, now) {
   } else {
     bounds = wbQuotaNaturalWindow(now, win.spanMs)
     // An upstream 6004 reset already elapsed starts the current window at that reset instant
-    // (never re-count rows from before it); the next Beijing boundary still resets as usual.
+    // (never re-count usage from before it); the next Beijing boundary still resets as usual.
     const anchor = d && d.quotaResets ? Number(d.quotaResets[account.id + '|' + win.model]) || 0 : 0
     if (anchor > bounds.start && anchor <= now && anchor < bounds.end) bounds = { start: anchor, end: bounds.end, spanMs: bounds.spanMs }
   }
-  const lookup = {}
-  for (const id of ids) lookup[id] = true
-  for (const a of win.aliases || []) lookup[a] = true
-  lookup[win.model] = true
-  let used = 0, calls = 0
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (!row || row.state === 'failed' || row.state === 'running') continue
-    if (row.site && account.site && row.site !== account.site) continue
-    if (!wbQuotaRowMatchesAccount(row, account)) continue
-    const model = String(row.model || '')
-    const base = wbQuotaModelBase(model)
-    if (!lookup[model] && !lookup[base]) continue
-    const at = Number(row.startedAt) || Number(row.endedAt) || 0
-    if (!at || at < bounds.start || at >= bounds.end) continue
-    const tokens = wbQuotaRowTokens(row)
-    if (tokens > 0) { used += tokens; calls++ }
+  const persisted = wbQuotaPersistedUsed(usage, account, win, bounds, now)
+  // Live rows that were never persisted (e.g. a row finalised just before the store existed) are
+  // only a supplement; when persistent buckets exist they are authoritative.
+  let used = persisted.tokens, calls = persisted.calls
+  if (!persisted.tokens && !persisted.calls && Array.isArray(usage && usage.rows)) {
+    const lookup = {}
+    for (const id of ids) lookup[id] = true
+    for (const a of win.aliases || []) lookup[a] = true
+    lookup[win.model] = true
+    for (const row of usage.rows) {
+      if (!row || row.state === 'failed' || row.state === 'running') continue
+      if (row.site && account.site && row.site !== account.site) continue
+      if (!wbQuotaRowMatchesAccount(row, account)) continue
+      const model = String(row.model || '')
+      const base = wbQuotaModelBase(model)
+      if (!lookup[model] && !lookup[base]) continue
+      const at = Number(row.startedAt) || Number(row.endedAt) || 0
+      if (!at || at < bounds.start || at >= bounds.end) continue
+      const tokens = wbQuotaRowTokens(row)
+      if (tokens > 0) { used += tokens; calls++ }
+    }
   }
   const quota = win.cap
   const reserveAt = Math.ceil(quota * WB_MODEL_QUOTA_RESERVE)
-  const percent = quota > 0 ? Math.min(100, Math.round((used / quota) * 1000) / 10) : 0
+  // Upstream said the quota is reached while local usage is lower: show the bar as full.
+  const upstreamLimited = !!(block && block.reason === 'model-quota')
+  const shownUsed = upstreamLimited && used < quota ? quota : used
+  const percent = quota > 0 ? Math.min(100, Math.round((shownUsed / quota) * 1000) / 10) : 0
   return {
     win: win,
     ids: ids,
     quota: quota,
-    used: used,
+    used: shownUsed,
+    rawUsed: used,
     calls: calls,
     percent: percent,
     windowStart: bounds.start,
@@ -413,19 +571,19 @@ function wbQuotaAccountState(account, win, rows, d, now) {
     reserveAt: reserveAt,
     reserveReached: used >= reserveAt,
     blocked: !!block,
-    upstreamLimited: !!(block && block.reason === 'model-quota'),
+    upstreamLimited: upstreamLimited,
     reserveBlocked: !!(block && block.reason === 'model-quota-reserve'),
     blockReason: block ? String(block.reason || '') : '',
     estimated: true,
   }
 }
 
-/** Creates a model-quota-reserve block when today's local usage reached 95% of the window. */
+/** Creates a model-quota-reserve block when local usage reached 95% of the window. */
 async function wbRouteApplyQuotaReserves(d, accounts, site, model, now) {
   const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
   const win = wbQuotaWindowFor(site, model, aliases)
   if (!win) return false
-  const rows = await wbQuotaUsageRows()
+  const usage = await wbQuotaUsageLoad()
   let changed = false
   for (const a of accounts || []) {
     if (!a || a.site !== win.site || a.expired) continue
@@ -439,7 +597,7 @@ async function wbRouteApplyQuotaReserves(d, accounts, site, model, now) {
       if (existing && typeof existing === 'object' && (!existing.until || Number(existing.until) > now) && (a.loginAt || 0) <= (Number(existing.loginAt) || 0)) { occupied = true; break }
     }
     if (occupied) continue
-    const state = wbQuotaAccountState(a, win, rows, d, now)
+    const state = wbQuotaAccountState(a, win, usage, d, now)
     if (!state || !state.reserveReached || !(state.resetAt > now)) continue
     d.blocks[a.id + '|' + win.model] = {
       reason: 'model-quota-reserve',
@@ -457,7 +615,7 @@ async function wbRouteApplyQuotaReserves(d, accounts, site, model, now) {
 }
 
 /** Per-account limited-model rows for the account card: numbers only, estimated/local marked. */
-function wbQuotaModelLimits(account, rows, routingState, now, names) {
+function wbQuotaModelLimits(account, usage, routingState, now, names) {
   if (!account || !account.site) return []
   const d = routingState && typeof routingState === 'object' ? routingState : {}
   const out = []
@@ -465,7 +623,7 @@ function wbQuotaModelLimits(account, rows, routingState, now, names) {
   for (const win of WB_MODEL_QUOTA_WINDOWS) {
     if (win.site !== account.site || seen[win.model]) continue
     seen[win.model] = true
-    const state = wbQuotaAccountState(account, win, rows, d, now)
+    const state = wbQuotaAccountState(account, win, usage, d, now)
     if (!state) continue
     if (!(state.used > 0 || state.blocked)) continue
     let name = ''
@@ -496,6 +654,28 @@ function wbQuotaModelLimits(account, rows, routingState, now, names) {
     })
   }
   return out
+}
+
+/** Reads the persistent quota usage for the snapshot (never throws, never writes). */
+async function wbQuotaUsageSnapshot() {
+  try {
+    await wbQuotaUsageLoad()
+    // Drop buckets whose window has already reset, keeping storage bounded.
+    const now = Date.now()
+    const data = wbQuotaUsageData
+    if (data && data.buckets) {
+      let dropped = false
+      for (const k of Object.keys(data.buckets)) {
+        const parts = k.split('|')
+        const end = Number(parts[parts.length - 1]) || 0
+        if (end && now >= end) { delete data.buckets[k]; dropped = true }
+      }
+      if (dropped) await wbStoreSet(WB_QUOTA_USAGE_KEY, data)
+    }
+    return data
+  } catch (e) {
+    return { buckets: {} }
+  }
 }
 
 async function wbRouteBlock(account, model, refusal, kind) {
@@ -568,6 +748,7 @@ const WB_ROUTE_REASON_LABELS = {
   'rate-limit': '上游限流',
   'balance-exhausted': '积分耗尽',
   'balance-empty': '积分不足',
+  'balance-reserve': '预留 20 积分（余额低于 20）',
   'model-quota': '模型额度用满',
   'model-quota-reserve': '模型额度预留（剩 5%）',
   'model-offline': '模型已下线',
@@ -763,7 +944,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       // API-key accounts have no known balance and no chat catalogue.
       const keyAccount = wbIsKeyAccount(a)
       // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
-      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : balance !== null && balance < WB_BALANCE_RESERVE ? 'balance-reserve' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
       if (reason) {
         skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until

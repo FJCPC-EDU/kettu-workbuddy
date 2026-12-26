@@ -606,6 +606,7 @@ function wbLiveUpdate(row, patch, account) {
   const copy = Object.assign({}, row)
   if (account) {
     if (account.id) { row.accountId = account.id; copy.accountId = account.id }
+    if (account.site && !copy.site) { row.site = account.site; copy.site = account.site }
     for (const key of ['accountName', 'error', 'model', 'requestedModel']) copy[key] = wbLiveRedact(copy[key], [account])
   }
   wbLiveEnqueue(async () => {
@@ -650,6 +651,13 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
     // object; the row itself carries the account id and name set during routing.
     const who = account || (row.accountId || row.accountName ? { id: row.accountId || '', name: row.accountName || '' } : null)
     wbCreditAdd(who, credits, patch.creditSource === 'balance-delta', kind, model, source, tokens, false)
+    // 0.4.26: per-model quota usage is persisted separately from the trimmed live rows.
+    if (typeof wbQuotaUsageRecord === 'function' && tokens > 0) {
+      const site = patch.site || row.site || (who && who.site) || ''
+      const quotaModel = patch.model || row.model || row.requestedModel || ''
+      const quotaAccount = who && who.id ? who : null
+      if (quotaAccount && site) wbQuotaUsageRecord(quotaAccount, site, quotaModel, tokens, endedAt).catch(() => {})
+    }
   }
   wbLiveUpdate(row, patch, account)
 }

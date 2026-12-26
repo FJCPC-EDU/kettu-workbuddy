@@ -32,12 +32,34 @@ function wbTaskErrorKind(e) {
   return 'upstream'
 }
 
+/**
+ * Task classification (workbuddy2api-hub wb_tasks.py):
+ * - claimed: reward already received.
+ * - completed: upstream says accept_status 'completed' (progress met, reward not claimed yet).
+ * - claimable: progress reached its target while accept_status is still accepted (can claim).
+ * - locked / not_accepted (never accepted: reports do not count until accepted) / open.
+ */
 function wbTaskStatusOf(task) {
+  if (!task) return 'open'
   if (task.accept_status === 'claimed') return 'claimed'
+  if (task.accept_status === 'completed') return 'completed'
   if (wbTaskCompleted(task)) return 'claimable'
   if (task.locked === true) return 'locked'
   if (task.accept_status === 'not_accepted') return 'not_accepted'
   return 'open'
+}
+
+/** Progress parts from either shape upstream uses: `progress: {current, target}` or flat `progress: number` / `current` / `target`. */
+function wbTaskProgressParts(task, fallbackTarget) {
+  const p = task && task.progress && typeof task.progress === 'object' ? task.progress : {}
+  const flat = typeof task.progress === 'number' ? task.progress : 0
+  const rawCurrent = p.current !== undefined ? p.current : task && task.current !== undefined ? task.current : flat
+  const rawTarget = p.target !== undefined ? p.target : task && task.target !== undefined ? task.target : fallbackTarget || 0
+  const current = Number(rawCurrent), target = Number(rawTarget)
+  return {
+    current: Number.isFinite(current) ? current : 0,
+    target: Number.isFinite(target) ? target : fallbackTarget || 0,
+  }
 }
 
 function wbTaskNeedsManual(task, intl) {
@@ -55,30 +77,37 @@ function wbTaskNeedsManual(task, intl) {
 function wbTaskListRow(task, category) {
   const code = String(task.task_code || '')
   const spec = wbSpecFor(task)
-  const p = task.progress && typeof task.progress === 'object' ? task.progress : {}
+  const parts = wbTaskProgressParts(task, spec && spec.target ? spec.target : 0)
   const status = wbTaskStatusOf(task)
+  const done = status === 'claimed' || status === 'completed' || status === 'claimable'
   const manual = status === 'claimed' || status === 'locked' ? '' : wbTaskNeedsManual(task)
   const night = !!(spec && spec.night)
   const hour = wbHour()
-  const nightWait = night && hour >= 8 && hour < 23
+  const nightWait = night && hour >= 8 && hour < 23 && !done
   const row = {
     code: code,
     title: String(task.title || (spec && spec.name) || code),
     category: category,
     status: status,
-    current: Number.isFinite(Number(p.current)) ? Number(p.current) : 0,
-    target: Number.isFinite(Number(p.target)) ? Number(p.target) : spec && spec.target ? spec.target : 0,
+    current: parts.current,
+    target: parts.target,
     taskType: String(task.task_type || ''),
     rewardCredit: Number(task.reward_credit) || 0,
     rewardEnergy: Number(task.reward_energy) || 0,
-    claimable: status === 'claimable',
+    claimable: status === 'claimable' || status === 'completed',
+    completed: status === 'completed',
+    notAccepted: status === 'not_accepted' && task.task_type !== 'auto',
+    progressMet: done,
     manual: !!manual,
     manualReason: manual,
     night: night,
     nightWait: nightWait,
     runnable: status !== 'claimed' && status !== 'locked' && !manual && !nightWait,
     mp: category === 'miniprogram' || !!task.mp,
-    hint: nightWait ? '等待 23:00–08:00（北京时间）时段' : manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成，插件不代做' : manual === 'follow' ? '需在微信关注公众号后自动计分' : '',
+    hint: status === 'completed' ? (manual ? '已完成（待领奖）；' + (manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成' : manual === 'follow' ? '需在微信关注公众号' : '') : '已完成，待领取奖励')
+      : status === 'claimable' ? '进度已达成，可领取奖励'
+      : status === 'not_accepted' && task.task_type !== 'auto' ? '尚未接取：执行时会先接取，未接取时上报不计进度'
+      : nightWait ? '等待 23:00–08:00（北京时间）时段' : manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成，插件不代做' : manual === 'follow' ? '需在微信关注公众号后自动计分' : '',
   }
   if (task.jump_url && typeof task.jump_url === 'string') row.jumpUrl = wbHead(task.jump_url, 200)
   return row
@@ -142,11 +171,15 @@ function wbCampaignRows(account, spec, data) {
   for (const t of Array.isArray(data && data.tasks) ? data.tasks : []) {
     if (!t || !t.task_code) continue
     const prog = progress[t.task_code] || {}
-    const target = Number(t.target_count) || 0
-    const current = Number(prog.progress) || 0
-    const claimed = !!prog.claimed_at
-    const completed = !!prog.completed_at || (target > 0 && current >= target)
-    const status = claimed ? 'claimed' : completed ? 'claimable' : 'open'
+    const target = Number(t.target_count !== undefined ? t.target_count : t.target) || 0
+    // The portal stores the value as `progress`; some responses use `current` / flat counters.
+    // A reached task whose count lags (completed_at set) is shown at its target.
+    const rawCurrent = prog.progress !== undefined ? prog.progress : prog.current !== undefined ? prog.current : prog.value !== undefined ? prog.value : 0
+    const current = Number(rawCurrent) || 0
+    const claimed = !!prog.claimed_at || t.accept_status === 'claimed'
+    const completedAt = !!prog.completed_at
+    const completed = completedAt || (target > 0 && current >= target)
+    const status = claimed ? 'claimed' : completed ? 'completed' : 'open'
     const meta = (spec.tasks || []).find((x) => x.task === t.task_code) || {}
     rows.push({
       code: t.task_code,
@@ -155,19 +188,22 @@ function wbCampaignRows(account, spec, data) {
       campaign: spec.code,
       campaignLabel: spec.label,
       status: status,
-      current: current,
+      current: completed && target > 0 && current < target ? target : current,
       target: target || 1,
       taskType: String(meta.kind || ''),
       rewardCredit: Number(t.reward_credit) || Number(meta.credit) || 0,
       rewardEnergy: 0,
-      claimable: status === 'claimable',
-      manual: status !== 'claimable' && status !== 'claimed',
-      manualReason: status === 'claimed' ? '' : meta.kind === 'app' ? 'app' : 'person',
+      claimable: status === 'completed',
+      completed: status === 'completed',
+      notAccepted: false,
+      progressMet: status === 'completed' || status === 'claimed',
+      manual: status !== 'completed' && status !== 'claimed',
+      manualReason: status === 'claimed' || status === 'completed' ? '' : meta.kind === 'app' ? 'app' : 'person',
       night: false,
       nightWait: false,
       runnable: false,
       mp: true,
-      hint: status === 'claimable' ? '已达成，可领取' : status === 'claimed' ? '已领奖' : meta.kind === 'app' ? '需在手机端 App 完成一次 AI 对话' : '活动判据需在客户端/小程序内完成，达成后可在此领取',
+      hint: status === 'completed' ? '已完成，可领取奖励' : status === 'claimed' ? '已领奖' : meta.kind === 'app' ? '需在手机端 App 完成一次 AI 对话' : '活动判据需在客户端/小程序内完成，达成后可在此领取',
     })
   }
   return rows
@@ -264,10 +300,12 @@ async function wbTaskListAccount(account) {
   await soft('/v2/activity/growth/energy', (d) => { if (d && Number.isFinite(Number(d.balance))) sum.energy = Number(d.balance) })
   await soft('/activity/growth/streak', (d) => { if (d && d.streak && Number.isFinite(Number(d.streak.days))) sum.streakDays = Number(d.streak.days) })
   if (!site.ai) await soft('/activity/growth/buddy/travel/status', (d) => { if (d && typeof d.state === 'string') sum.travel = { state: d.state, dailyLimitReached: !!d.daily_limit_reached } })
-  sum.claimable = rec.tasks.filter((t) => t.claimable).length
+  sum.claimable = rec.tasks.filter((t) => t.claimable && t.status !== 'completed').length
+  sum.completed = rec.tasks.filter((t) => t.status === 'completed').length
+  sum.notAccepted = rec.tasks.filter((t) => t.status === 'not_accepted').length
   sum.total = rec.tasks.length
   sum.open = rec.tasks.filter((t) => t.runnable && !t.claimable).length
-  sum.manual = rec.tasks.filter((t) => t.manual && t.status !== 'claimed').length
+  sum.manual = rec.tasks.filter((t) => t.manual && t.status !== 'claimed' && t.status !== 'completed').length
   return rec
 }
 

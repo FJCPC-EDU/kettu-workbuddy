@@ -172,10 +172,10 @@ test('live collects usage across split events and marks truncated response faile
 })
 
 test('live uses a newer stored balance only as an attributed estimate', async () => {
-  const a = makeAccount({ credits: { total: 10, at: Date.now() - 10000 } })
+  const a = makeAccount({ credits: { total: 30, at: Date.now() - 10000 } })
   let p
   p = await boot({ storage: storageWithAccounts([a]), open: async () => ({ status: 200, handle: 'balance' }), read: async () => {
-    p.store.set('account:' + a.id, { ...a, credits: { total: 8.5, at: Date.now() } })
+    p.store.set('account:' + a.id, { ...a, credits: { total: 28.5, at: Date.now() } })
     return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
   } })
   await p.emit('network.request', event())
@@ -301,8 +301,8 @@ test('today used credits accumulate, survive live.clear, ignore failures, and re
   assert.equal(snap.data.creditUsage.byAccount['测试账号'], 0.25)
   assert.ok(!JSON.stringify(snap).includes(account.access))
   // a balance-delta estimate is counted and marked estimated
-  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 10, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
-    est.store.set('account:' + account.id, { ...account, credits: { total: 8.5, at: started } })
+  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 30, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
+    est.store.set('account:' + account.id, { ...account, credits: { total: 28.5, at: started } })
     return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
   } })
   await est.emit('network.request', event())

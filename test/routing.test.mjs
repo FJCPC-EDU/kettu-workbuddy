@@ -41,7 +41,7 @@ const CATALOG_MODEL = {
   a2: [{ id: 'model', name: 'Model', maxInputTokens: 2000, credits: 'x1' }],      // cheapest
 }
 for (const [mode, expected] of [['smart', 'u1'], ['order', 'u2'], ['usage', 'u2'], ['pace', 'u1'], ['pace-drain', 'u1'], ['cheap', 'u2'], ['fit', 'u1'], ['free', 'u0'], ['free-cheap', 'u0'], ['expiring', 'u0'], ['manual', 'u1']]) test('policy ranking: ' + mode, async () => {
-  const list = accounts.map((a, i) => ({ ...a, credits: { total: [10, 20, 40][i], at: now, soonest: now + [10, 1, 20][i] * hour } }))
+  const list = accounts.map((a, i) => ({ ...a, credits: { total: [25, 30, 40][i], at: now, soonest: now + [10, 1, 20][i] * hour } }))
   const fetch = async (url, init) => {
     if (String(url).includes('/v3/config')) {
       const uid = init && init.headers ? init.headers['X-User-Id'] : ''

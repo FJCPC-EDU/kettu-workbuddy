@@ -28,17 +28,21 @@ const STR = {
     taskListStale: '刷新失败，显示上次结果：{reason}',
     taskListEmpty: '还没有读取任务列表。点「刷新任务」重试。',
     taskListLoading: '正在读取任务列表…',
-    taskSummary: '{total} 项 · 可领奖 {claimable} · 可执行 {open} · 需手动 {manual}',
+    taskSummary: '{total} 项 · 已完成待领 {completed} · 可领奖 {claimable} · 可执行 {open} · 需手动 {manual}',
     taskSummaryExtra: '能量 {energy} · 连登 {streak} 天',
     taskCatGrowth: '成长',
     taskCatMp: '小程序',
     taskCatCampaign: '活动',
+    taskStatusCompleted: '已完成',
     taskStatusClaimable: '可领奖',
     taskStatusOpen: '进行中',
     taskStatusClaimed: '已领奖',
     taskStatusNotAccepted: '未接取',
     taskStatusLocked: '未解锁',
     taskNeedManual: '需手动',
+    taskNotAcceptedHint: '尚未接取，执行时会先接取；未接取时上报不计进度',
+    taskCompletedHint: '已完成，待领取奖励',
+    taskOpenHint: '已接取，进行中',
     taskManualPerson: '需本人完成，插件不代做',
     taskManualClient: '需在官方客户端内完成',
     taskManualFollow: '需在微信关注公众号后自动计分',
@@ -46,6 +50,7 @@ const STR = {
     taskNeedView: '需在客户端/小程序内完成后可领取',
     taskRunOne: '执行',
     taskClaimOne: '领取',
+    taskAcceptOne: '接取并执行',
     taskCampaignClaim: '领取活动奖励',
     taskReward: '+{n} 积分',
     taskErrRestricted: '账号被上游限制（今日自动任务已暂停）',
@@ -125,9 +130,10 @@ const STR = {
     routingOnTitle: '当前已启用会话路由，点击改为未启用（仅签到、任务和自动续签）',
     routingOffTitle: '当前未启用会话路由（仅签到、任务和自动续签），点击启用会话路由',
     cooldownLabel: '路由冷却', cooldownLine: '路由冷却：{text}', cooldownUntil: '{who} 冷却至 {time}（{reason}）', cooldownPaused: '{who} 已暂停路由（{reason}）', cooldownAccount: '账号', cooldownModel: '模型 {model}',
+    modelLimitUpstreamTag: '上游限额', modelLimitUpstreamTagTitle: '上游已提示该模型额度用满；本地统计未到时按满值显示', modelLimitUpstreamFullNote: '上游提示已用满', modelLimitUpstreamNote: '上游额度用满', modelLimitCalls: '{n} 次调用',
     modelLimitsLabel: '有限额模型', modelLimitEstimated: '估算', modelLimitEstimatedTitle: '额度按本机使用记录与实测上限估算，不是上游给出的数值', modelLimitQuotaDaily: '日额度 {quota}', modelLimitQuotaWindow: '{hours} 小时额度 {quota}', modelLimitUsed: '已用 {used}', modelLimitResetAt: '{time} 重置', modelLimitUpstreamReset: '上游重置 {time}', modelLimitUpstreamFull: '上游额度用满', modelLimitReservePaused: '已暂停路由（保留 5%）',
     sessionRevokedBadge: '会话已吊销', sessionRevokedHint: '登录已被 WorkBuddy 吊销，会话路由已自动停用；重新登录后自动恢复。',
-    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonModelQuota: '模型额度用满', coolReasonModelReserve: '模型额度预留（剩 5%）', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonTrial: '试用未激活', coolReasonOther: '{reason}',
+    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonBalanceReserve: '预留 20 积分（余额低于 20）', coolReasonModelQuota: '模型额度用满', coolReasonModelReserve: '模型额度预留（剩 5%）', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonTrial: '试用未激活', coolReasonOther: '{reason}',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
     neverChecked: '今日未签到',
@@ -276,7 +282,21 @@ const STR = {
     secAccess: '局域网访问',
     accessEnable: '允许局域网设备访问（偏好开关）',
     accessEnableDesc: '默认关闭。打开后设置页会提示局域网地址；局域网设备要真正连上，还需要在 Kettu 插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」——这个宿主开关脚本读不到也改不了，请两处都打开。',
-    accessHostHint: '把地址里的 <LAN-IP> 换成这台电脑的局域网 IP（可在 Kettu 插件页「接收请求 / Receives requests」看到局域网地址；本插件不读取网卡 IP，也不新增高权限）。',
+    accessKeySavedToast: '已更新局域网访问设置',
+    balanceReserveBadge: '预留 20 积分 · 已暂停路由',
+    balanceReserveHint: '余额低于 20 积分，后续请求不再路由到这个账号；充值或余额回到 20 以上后自动恢复。',
+    accessHostSavedToast: '已保存本机局域网 IP',
+    accessHostHint: '填写这台电脑的局域网 IPv4（Windows 命令提示符运行 ipconfig，看「无线局域网适配器 / 以太网适配器」的 IPv4 地址；Kettu 插件页「接收请求 / Receives requests」也显示局域网地址）。Kettu 的插件 API 不把网卡 IP 提供给脚本，所以需要填一次；填好后下面所有局域网地址和复制内容直接显示真实 IP，不再是占位符。',
+    accessHostLabel: '本机局域网 IP',
+    accessHostPh: '例如 192.168.1.10（留空 = 清除）',
+    accessHostSave: '保存 IP',
+    accessHostInvalid: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）',
+    accessHostSaved: '已保存本机局域网 IP',
+    accessHostMissing: '还没有填写本机局域网 IP：在下面填写一次，局域网地址与复制内容会直接显示真实 IP。',
+    accessHostMissingShort: '未填写局域网 IP',
+    accessHostNoLan: '填写上方本机局域网 IP 后显示局域网地址与接口',
+    accessPathNote: '路径固定为 /workbuddy（例如 /workbuddy/v1/models）；前面的随机串是 Kettu 监听器强制校验的密钥路径，脚本无法去掉或修改，跨重启不变，只在设置页展示与复制，不写入日志或快照。',
+    accessAuthNote: '固定路径 /workbuddy/v1/... 每次都要带 Authorization: Bearer <密钥>（也支持 X-API-Key）；旧的 /u/v1/...、/u/<密钥>/v1/... 仍可用。',
     accessKeyLabel: '访问密钥（可修改）',
     accessKeyDesc: '外部客户端用 Authorization: Bearer <密钥> 调用；密钥保存在本插件设置中，修改或重新生成后旧密钥立即失效（401），地址保持不变。',
     accessKeyPh: '至少 8 位，字母 / 数字 / . _ -',
@@ -295,7 +315,7 @@ const STR = {
     accessCopy: '复制',
     accessCopied: '已复制到剪贴板',
     accessHostLoopback: '本机 127.0.0.1',
-    accessHostLan: '局域网 <LAN-IP>',
+    accessHostLan: '局域网 IP',
     accessEndpoint: '接口',
     accessEndpointPath: '路径 / 地址',
     accessEndpointMethod: '方法',
@@ -303,7 +323,6 @@ const STR = {
     accessMcpNote: 'MCP 端点给智能体用（插件已自动注册到 Kettu）；外部访问同样需要 Bearer 密钥。',
     accessNotRunning: '本机转发监听尚未启动，地址会在启动后显示。',
     accessKeyMissing: '还没有生成密钥，点击「重新生成」创建。',
-    accessListedNote: '地址中的随机路径是 Kettu 监听器的内部路径（跨重启不变），只在设置页这里展示与复制，不写入日志或快照。',
     setRegisterProviders: '向 Kettu 注入 WorkBuddy 模型供应商',
     setRegisterProvidersDesc: '关闭后会从 Kettu 移除 WorkBuddy 供应商，重新打开即恢复注入。',
     saveSettings: '保存设置',
@@ -345,17 +364,21 @@ const STR = {
     taskListStale: 'Refresh failed, showing the last result: {reason}',
     taskListEmpty: 'No task list read yet. Click "Refresh tasks" to retry.',
     taskListLoading: 'Reading the task list…',
-    taskSummary: '{total} tasks · {claimable} claimable · {open} runnable · {manual} manual',
+    taskSummary: '{total} tasks · {completed} completed · {claimable} claimable · {open} runnable · {manual} manual',
     taskSummaryExtra: 'energy {energy} · streak {streak} days',
     taskCatGrowth: 'Growth',
     taskCatMp: 'Mini program',
     taskCatCampaign: 'Campaign',
+    taskStatusCompleted: 'Completed',
     taskStatusClaimable: 'Claimable',
     taskStatusOpen: 'In progress',
     taskStatusClaimed: 'Claimed',
     taskStatusNotAccepted: 'Not accepted',
     taskStatusLocked: 'Locked',
     taskNeedManual: 'Manual',
+    taskNotAcceptedHint: 'Not accepted yet; Run accepts it first — reports do not count before acceptance',
+    taskCompletedHint: 'Completed — reward ready to claim',
+    taskOpenHint: 'Accepted, in progress',
     taskManualPerson: 'Requires you in person; the plugin does not do it for you',
     taskManualClient: 'Complete it in the official client',
     taskManualFollow: 'Followed after following the WeChat official account',
@@ -363,6 +386,7 @@ const STR = {
     taskNeedView: 'Complete it in the client / mini program, then claim here',
     taskRunOne: 'Run',
     taskClaimOne: 'Claim',
+    taskAcceptOne: 'Accept & run',
     taskCampaignClaim: 'Claim campaign reward',
     taskReward: '+{n} credits',
     taskErrRestricted: 'Restricted by upstream (today\'s automatic tasks are paused)',
@@ -442,9 +466,10 @@ const STR = {
     routingOnTitle: 'Chat routing enabled; click to disable (check-in, tasks and token renewal still run)',
     routingOffTitle: 'Chat routing disabled (check-in, tasks and token renewal still run); click to enable',
     cooldownLabel: 'Routing cooldown', cooldownLine: 'Routing cooldown: {text}', cooldownUntil: '{who} cooling until {time} ({reason})', cooldownPaused: '{who} routing paused ({reason})', cooldownAccount: 'Account', cooldownModel: 'Model {model}',
+    modelLimitUpstreamTag: 'upstream limit', modelLimitUpstreamTagTitle: 'Upstream reported this model\'s quota reached; shown full even before the local count gets there', modelLimitUpstreamFullNote: 'upstream reported full', modelLimitUpstreamNote: 'upstream full', modelLimitCalls: '{n} calls',
     modelLimitsLabel: 'Limited models', modelLimitEstimated: 'est.', modelLimitEstimatedTitle: 'Quota is estimated from local usage against a measured cap, not a value reported upstream', modelLimitQuotaDaily: 'Daily quota {quota}', modelLimitQuotaWindow: '{hours}h quota {quota}', modelLimitUsed: 'used {used}', modelLimitResetAt: 'resets {time}', modelLimitUpstreamReset: 'upstream reset {time}', modelLimitUpstreamFull: 'upstream quota reached', modelLimitReservePaused: 'routing paused (5% kept)',
     sessionRevokedBadge: 'Session revoked', sessionRevokedHint: 'WorkBuddy revoked this sign-in; chat routing was switched off automatically and comes back after signing in again.',
-    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonModelQuota: 'model quota reached', coolReasonModelReserve: 'model quota reserve (5% kept)', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonTrial: 'trial not activated', coolReasonOther: '{reason}',
+    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonBalanceReserve: '20-credit reserve kept (balance below 20)', coolReasonModelQuota: 'model quota reached', coolReasonModelReserve: 'model quota reserve (5% kept)', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonTrial: 'trial not activated', coolReasonOther: '{reason}',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
     neverChecked: 'Not checked in today',
@@ -593,7 +618,21 @@ const STR = {
     secAccess: 'LAN access',
     accessEnable: 'Allow devices on the local network (preference switch)',
     accessEnableDesc: 'Off by default. Turning it on shows the LAN addresses here. For LAN devices to connect, also turn on "Allow from your local network" on this plugin\'s page (What it may do on its own) — the plugin can neither read nor change that host switch, so turn on both.',
-    accessHostHint: 'Replace <LAN-IP> with this computer\'s LAN IP (the plugin page shows the LAN address under "Receives requests"; the plugin does not read NIC addresses and adds no high permissions).',
+    accessKeySavedToast: 'LAN access settings updated',
+    balanceReserveBadge: 'Reserved 20 credits · routing paused',
+    balanceReserveHint: 'Balance is below 20 credits, so later requests are no longer routed here; it resumes automatically once the balance is 20 or more.',
+    accessHostSavedToast: 'LAN IP saved',
+    accessHostHint: 'Enter this computer\'s LAN IPv4 (on Windows run ipconfig and read the IPv4 address of the wireless / Ethernet adapter; the plugin page under "Receives requests" shows the LAN address too). Kettu\'s plugin API does not give the script the NIC address, so it is entered once; every LAN address and copy text below then shows the real IP — no placeholder.',
+    accessHostLabel: 'This computer\'s LAN IP',
+    accessHostPh: 'e.g. 192.168.1.10 (empty clears)',
+    accessHostSave: 'Save IP',
+    accessHostInvalid: 'The LAN IP must be a private IPv4 address such as 192.168.1.10, 10.0.0.5 or 172.16.0.8 (no port or path)',
+    accessHostSaved: 'LAN IP saved',
+    accessHostMissing: 'No LAN IP entered yet: fill it in below once and the LAN addresses and copy text show the real IP.',
+    accessHostMissingShort: 'LAN IP not set',
+    accessHostNoLan: 'Enter the LAN IP above to show the LAN addresses and endpoints',
+    accessPathNote: 'The path is fixed to /workbuddy (e.g. /workbuddy/v1/models); the random segment before it is the secret path Kettu itself checks and the script cannot drop or change it. It stays the same across restarts and is shown and copied here only, never written to logs or snapshots.',
+    accessAuthNote: 'Fixed /workbuddy/v1/... always needs Authorization: Bearer <key> (X-API-Key works too); the older /u/v1/... and /u/<key>/v1/... still work.',
     accessKeyLabel: 'Access key (editable)',
     accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
     accessKeyPh: 'At least 8 chars: letters, digits, . _ -',
@@ -612,7 +651,7 @@ const STR = {
     accessCopy: 'Copy',
     accessCopied: 'Copied to the clipboard',
     accessHostLoopback: 'Loopback 127.0.0.1',
-    accessHostLan: 'LAN <LAN-IP>',
+    accessHostLan: 'LAN IP',
     accessEndpoint: 'Endpoint',
     accessEndpointPath: 'Path / URL',
     accessEndpointMethod: 'Method',
@@ -620,7 +659,6 @@ const STR = {
     accessMcpNote: 'The MCP endpoint is for agents (already registered in Kettu automatically); external access still needs the Bearer key.',
     accessNotRunning: 'The local relay listener is not running yet; addresses appear once it starts.',
     accessKeyMissing: 'No key yet — click "Regenerate" to create one.',
-    accessListedNote: 'The random path in the address is Kettu\'s listener path (stable across restarts). It is shown and copied here only, never written to logs or snapshots.',
     setRegisterProviders: 'Inject WorkBuddy model providers into Kettu',
     setRegisterProvidersDesc: 'Turning it off removes the WorkBuddy providers from Kettu; turning it on injects them again.',
     saveSettings: 'Save settings',
@@ -820,6 +858,10 @@ const state = {
   accessShowKey: false,
   accessRequested: false,
   accessBusy: false,
+  // 0.4.26: the computer's LAN IPv4 typed in the Settings block (saved to prefs.access.lanIp).
+  accessLanIpDraft: '',
+  accessLanIpDirty: false,
+  accessLanIpShow: false,
   routingDraft: null,
   routingDirty: false,
   savingPrefs: false,
@@ -1150,7 +1192,7 @@ function accountRoutingEnabled(a) {
 }
 
 const COOLDOWN_REASON_KEYS = {
-  'rate-limit': 'coolReasonRateLimit', 'balance-exhausted': 'coolReasonBalance', 'balance-empty': 'coolReasonBalanceEmpty',
+  'rate-limit': 'coolReasonRateLimit', 'balance-exhausted': 'coolReasonBalance', 'balance-empty': 'coolReasonBalanceEmpty', 'balance-reserve': 'coolReasonBalanceReserve',
   'model-quota': 'coolReasonModelQuota', 'model-quota-reserve': 'coolReasonModelReserve', 'model-offline': 'coolReasonModelOffline', authentication: 'coolReasonAuth',
   revoked: 'coolReasonRevoked', restricted: 'coolReasonRestricted', 'quota-state-capacity': 'coolReasonCapacity', 'trial-not-activated': 'coolReasonTrial',
 }
@@ -1178,13 +1220,16 @@ function renderModelLimits(a) {
     const quotaText = hours >= 24 ? t('modelLimitQuotaDaily', { quota: quota }) : t('modelLimitQuotaWindow', { hours: String(hours), quota: quota })
     const stateText = l.blocked ? (l.upstreamLimited ? t('modelLimitUpstreamFull') : t('modelLimitReservePaused')) : ''
     const resetText = l.resetAt ? (l.resetSource === 'upstream' ? t('modelLimitUpstreamReset', { time: fmtTime(l.resetAt) }) : t('modelLimitResetAt', { time: fmtTime(l.resetAt) })) : ''
-    rows.push(el('div', { class: 'account-model-limit' + (l.blocked ? ' is-limited' : '') },
+    // 0.4.26: a window upstream limited before local usage reached its quota is shown full and labelled.
+    const upstreamShownFull = !!(l.upstreamLimited && Number(l.used) >= Number(l.quota) && l.usedSource !== 'upstream' && Number(l.quota) > 0)
+    rows.push(el('div', { class: 'account-model-limit' + (l.blocked ? ' is-limited' : ''), 'data-used-by': l.upstreamLimited ? 'upstream' : 'local' },
       el('div', { class: 'account-model-limit-head' },
         el('span', { class: 'account-model-limit-name', text: String(l.name || l.model || '') }),
         l.estimated ? el('span', { class: 'account-model-limit-tag', text: t('modelLimitEstimated'), title: t('modelLimitEstimatedTitle') }) : null,
+        l.upstreamLimited ? el('span', { class: 'account-model-limit-tag modelLimitUpstreamTag', text: t('modelLimitUpstreamTag'), title: t('modelLimitUpstreamTagTitle') }) : null,
         stateText ? el('span', { class: 'account-model-limit-state', text: stateText }) : null,
       ),
-      el('div', { class: 'account-model-limit-values', text: quotaText + ' · ' + t('modelLimitUsed', { used: used }) }),
+      el('div', { class: 'account-model-limit-values', text: quotaText + ' · ' + t('modelLimitUsed', { used: used }) + (l.calls ? ' · ' + t('modelLimitCalls', { n: l.calls }) : '') + (l.upstreamLimited ? ' · ' + t(l.upstreamLimited && l.used >= l.quota && l.used === l.quota ? 'modelLimitUpstreamFullNote' : 'modelLimitUpstreamNote') : '') }),
       resetText ? el('div', { class: 'account-model-limit-reset', text: resetText }) : null,
     ))
   }
@@ -1193,6 +1238,13 @@ function renderModelLimits(a) {
     el('div', { class: 'account-model-limits-title', text: t('modelLimitsLabel') }),
     rows,
   )
+}
+
+/** True when a usable (not expired, not API-key) account's known balance is under the 20-credit reserve. */
+function accountBalanceReserved(a) {
+  if (!a || a.expired || a.isKey) return false
+  const total = a.credits && typeof a.credits.total === 'number' && Number.isFinite(a.credits.total) ? a.credits.total : null
+  return total !== null && total < 20
 }
 
 function renderAccountCard(a) {
@@ -1225,6 +1277,8 @@ function renderAccountCard(a) {
         : el('span', { class: 'badge warning', text: t('routingOffBadge') }),
   ]
   if (a.routingAutoDisabled) badges.push(el('span', { class: 'badge danger', text: t('sessionRevokedBadge'), title: t('sessionRevokedHint') }))
+  // Balance reserve (0.4.26): an available account under 20 credits is shown as paused for routing.
+  if (accountBalanceReserved(a)) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
   if (a.enterprise) badges.push(el('span', { class: 'badge warning', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
   if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') + (a.keyTail ? ' …' + a.keyTail : '') }))
 
@@ -1330,6 +1384,7 @@ function renderAccountCard(a) {
     a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
     a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
+    accountBalanceReserved(a) ? el('p', { class: 'identity-warning balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
     cooldownSummary(a, now) ? el('div', { class: 'account-cooldown', role: 'note', text: t('cooldownLine', { text: cooldownSummary(a, now) }) }) : null,
     renderModelLimits(a),
     el('div', { class: 'account-actions' }, actions),
@@ -1694,11 +1749,11 @@ function taskClock(ms) {
 }
 
 function taskStatusKey(status) {
-  return { claimable: 'taskStatusClaimable', open: 'taskStatusOpen', claimed: 'taskStatusClaimed', not_accepted: 'taskStatusNotAccepted', locked: 'taskStatusLocked' }[status] || 'taskStatusOpen'
+  return { claimable: 'taskStatusClaimable', completed: 'taskStatusCompleted', open: 'taskStatusOpen', claimed: 'taskStatusClaimed', not_accepted: 'taskStatusNotAccepted', locked: 'taskStatusLocked' }[status] || 'taskStatusOpen'
 }
 
 function taskStatusTone(status, manual) {
-  if (status === 'claimable') return 'success'
+  if (status === 'claimable' || status === 'completed') return 'success'
   if (status === 'claimed') return ''
   if (status === 'locked') return 'warning'
   if (manual) return 'warning'
@@ -1733,6 +1788,7 @@ function renderTaskRow(rec, task, disabled) {
     el('span', { class: 'badge ' + taskStatusTone(task.status, task.manual), text: t(taskStatusKey(task.status)) }),
     task.manual && task.status !== 'claimed' ? el('span', { class: 'badge warning', text: t('taskNeedManual') }) : null,
     task.nightWait ? el('span', { class: 'badge', text: t('taskManualPerson') }) : null,
+    task.notAccepted ? el('span', { class: 'badge', text: t('taskNotAcceptedHint') }) : null,
     el('span', { class: 'tk-cat', text: t(taskCategoryKey(task.category)) + (task.campaignLabel ? ' · ' + task.campaignLabel : '') }),
     task.rewardCredit ? el('span', { class: 'tk-reward', text: t('taskReward', { n: task.rewardCredit }) }) : null,
   )
@@ -1761,7 +1817,7 @@ function renderTaskRow(rec, task, disabled) {
           showToast(t(task.claimable ? 'taskClaimOne' : 'taskRunOne') + '：' + (task.title || task.code), 'ok')
         },
       },
-    }, icon(task.claimable ? 'gift' : 'play', 13), el('span', { text: t(task.category === 'campaign' ? (task.claimable ? 'taskCampaignClaim' : 'taskRunOne') : task.claimable ? 'taskClaimOne' : 'taskRunOne') }))
+    }, icon(task.claimable ? 'gift' : 'play', 13), el('span', { text: t(task.category === 'campaign' ? (task.claimable ? 'taskCampaignClaim' : 'taskRunOne') : task.claimable ? 'taskClaimOne' : task.notAccepted ? 'taskAcceptOne' : 'taskRunOne') }))
     row.append(el('div', { class: 'tk-actions' }, btn))
   }
   return row
@@ -1781,7 +1837,7 @@ function renderTaskListBody(snap, data) {
   for (const rec of shownAccounts) {
     const sum = rec.summary || {}
     const card = el('div', { class: 'tk-account' })
-    const summaryBits = [t('taskSummary', { total: sum.total || 0, claimable: sum.claimable || 0, open: sum.open || 0, manual: sum.manual || 0 })]
+    const summaryBits = [t('taskSummary', { total: sum.total || 0, completed: sum.completed || 0, claimable: sum.claimable || 0, open: sum.open || 0, manual: sum.manual || 0 })]
     const extraBits = []
     if (typeof sum.energy === 'number') extraBits.push(t('taskSummaryExtra', { energy: sum.energy, streak: sum.streakDays === undefined ? '—' : sum.streakDays }))
     card.append(el('div', { class: 'tk-acc-head' },
@@ -2313,6 +2369,7 @@ function renderRouting() {
         el('div', { class: 'route-account-main' },
           el('label', { class: 'route-account-title' }, enabled, el('strong', { text: a.name })),
           el('span', { class: 'hint route-account-bal', text: a.expired ? (zh ? '登录过期' : 'Expired') : a.credits && Number.isFinite(a.credits.total) ? (zh ? '余额 ' : 'Credit ') + a.credits.total : (zh ? '余额未知' : 'Credit unknown') }),
+          accountBalanceReserved(a) ? el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }) : null,
           ua ? el('span', { class: 'route-account-ua', title: ua }, el('span', { class: 'route-account-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'route-account-ua-val', text: uaText })) : null,
         ),
       )
@@ -2696,13 +2753,15 @@ function renderSettings(panel, section = 'general') {
   panel.replaceChildren.apply(panel, kids)
 }
 
-// ---- LAN access settings block (0.4.25) -------------------------------------
+// ---- LAN access settings block (0.4.25; 0.4.26 fixed /workbuddy path + real LAN IP) ----
 
 function renderAccessSection(snap) {
   const summary = (snap && snap.access) || {}
   const info = state.access
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
-  const host = state.accessHost === 'lan' ? 'lan' : 'loopback'
+  const lanIp = String((info && info.lanIp) || summary.lanIp || '')
+  const hasLan = !!(info && info.lanIp && info.base && info.base.lan)
+  const host = state.accessHost === 'lan' && hasLan ? 'lan' : 'loopback'
   const zh = lang() === 'zh'
   const kids = [el('h2', { class: 'section-title', text: t('secAccess') })]
   const card = el('div', { class: 'card pref-card access-card' })
@@ -2753,6 +2812,41 @@ function renderAccessSection(snap) {
         el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
       )),
   )
+  // This computer's LAN IPv4: shown and copied in every LAN address (no placeholder).
+  const shownIp = state.accessLanIpDirty ? state.accessLanIpDraft : lanIp
+  const ipInput = el('input', {
+    class: 'input access-lanip-input',
+    type: 'text',
+    value: shownIp,
+    placeholder: t('accessHostPh'),
+    'aria-label': t('accessHostLabel'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+  })
+  ipInput.addEventListener('input', () => { state.accessLanIpDraft = ipInput.value; state.accessLanIpDirty = true })
+  const saveIp = () => {
+    if (state.accessBusy) return
+    const value = String(state.accessLanIpDirty ? state.accessLanIpDraft : shownIp || '').trim()
+    if (value && !/^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})$/.test(value) || value.split('.').some((n) => Number(n) > 255)) {
+      showToast(t('accessHostInvalid'), 'error')
+      return
+    }
+    state.accessBusy = true
+    state.accessLanIpDirty = false
+    state.accessLanIpDraft = ''
+    post({ type: 'access.save', lanIp: value })
+    if (value) showToast(t('accessHostSaved'), 'ok')
+  }
+  card.append(
+    el('div', { class: 'access-block' },
+      el('div', { class: 'pref-title', text: t('accessHostLabel') }),
+      el('div', { class: 'access-key-row' },
+        ipInput,
+        el('button', { class: 'btn small primary', type: 'button', on: { click: saveIp } }, el('span', { text: t('accessHostSave') })),
+      ),
+      el('p', { class: 'hint access-hint', text: t('accessHostHint') }),
+    ),
+  )
   if (!info) {
     card.append(el('p', { class: 'hint access-hint', text: summary.running === false ? t('accessNotRunning') : t('bootLoading') }))
     kids.push(card)
@@ -2760,32 +2854,38 @@ function renderAccessSection(snap) {
   }
   if (!info.running) card.append(el('p', { class: 'hint access-hint', text: t('accessNotRunning') }))
   if (!info.key) card.append(el('p', { class: 'hint access-hint', text: t('accessKeyMissing') }))
-  const copyBtn = (kind, hostName, id, aria) => el('button', {
+  const copyBtn = (kind, hostName, id, aria, disabled) => el('button', {
     class: 'btn small ghost access-copy',
     type: 'button',
+    disabled: !!disabled,
     'data-copy': kind + (id ? ':' + id : '') + ':' + (hostName || host),
     'aria-label': aria || t('accessCopy'),
     title: t('accessCopy'),
-    on: { click: () => post({ type: 'access.copy', kind: kind, host: hostName || host, id: id || '' }) },
+    on: { click: () => { if (!disabled) post({ type: 'access.copy', kind: kind, host: hostName || host, id: id || '' }) } },
   }, el('span', { text: t('accessCopy') }))
   const kvRows = []
   kvRows.push(el('dt', { text: t('accessPortLabel') }), el('dd', {},
     el('span', { class: 'mono', text: String(info.port) }), el('span', { class: 'access-row-note', text: t('accessPortDesc') })))
   kvRows.push(el('dt', { text: t('accessLoopbackBase') }), el('dd', {},
-    el('span', { class: 'mono access-url', text: info.base.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'))))
+    el('span', { class: 'mono access-url', text: info.base.loopback || '—' }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'), !info.base.loopback)))
   kvRows.push(el('dt', { text: t('accessLanBase') }), el('dd', {},
-    el('span', { class: 'mono access-url', text: info.base.lan }), copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'))))
+    hasLan
+      ? el('span', { class: 'mono access-url', text: info.base.lan })
+      : el('span', { class: 'access-row-note access-lan-missing', text: t('accessHostNoLan') }),
+    copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
   card.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
   card.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
-  card.append(el('p', { class: 'hint access-hint', text: t('accessHostHint') }))
+  card.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
+  card.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
+  if (!hasLan) card.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
   // Host switch + every endpoint URL on one shared port.
   const hostRow = el('div', { class: 'access-host-row' },
     el('div', { class: 'pref-title', text: t('accessEndpointsTitle') }),
     el('div', { class: 'access-host-switch' },
       el('button', { class: 'btn small' + (host === 'loopback' ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; render() } } }, el('span', { text: t('accessHostLoopback') })),
-      el('button', { class: 'btn small' + (host === 'lan' ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'lan'; render() } } }, el('span', { text: t('accessHostLan') })),
+      el('button', { class: 'btn small' + (host === 'lan' ? ' primary' : ' ghost') + (hasLan ? '' : ' is-disabled'), type: 'button', disabled: !hasLan, title: hasLan ? lanIp : t('accessHostMissingShort'), on: { click: () => { if (!hasLan) return; state.accessHost = 'lan'; render() } } }, el('span', { text: t('accessHostLan') + (lanIp ? ' ' + lanIp : '') })),
     ))
   const rows = (info.endpoints && info.endpoints[host]) || []
   const table = el('div', { class: 'access-endpoints', role: 'table' })
@@ -2795,10 +2895,9 @@ function renderAccessSection(snap) {
       el('span', { class: 'access-ep-body' },
         el('span', { class: 'access-ep-label', text: zh ? row.zh : row.en }),
         el('span', { class: 'mono access-ep-url', text: row.url || row.path })),
-      copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en))))
+      copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en), !row.url)))
   }
   card.append(hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') }))
-  card.append(el('p', { class: 'hint access-hint', text: t('accessListedNote') }))
   kids.push(card)
   return kids
 }
@@ -3028,7 +3127,7 @@ function liveRouteSection(row) {
 }
 
 function routeReason(reason) {
-  const names = { 'quota-state-capacity': ['路由限制记录已满，保守暂停', 'Quota state capacity reached; paused conservatively'], 'pool-exhausted': ['可用候选已耗尽', 'Available candidates exhausted'], 'no-candidates': ['没有可用候选', 'No eligible candidates'], 'same-turn': ['同轮保持', 'Same turn'], 'continue-until-unavailable': ['继续用完再换', 'Continue until unavailable'], 'insufficient-data': ['当前账号数据不足', 'Insufficient account data'], 'same-model-no-difference': ['同模型无差异', 'No difference for the same model'], 'balance-exhausted': ['积分耗尽', 'Credit exhausted'], 'balance-empty': ['已知余额为零', 'Known empty balance'], 'model-quota': ['模型额度耗尽', 'Model quota exhausted'], 'model-quota-reserve': ['额度预留（剩 5%）', 'Quota reserve (5% left)'], 'trial-not-activated': ['试用未激活', 'Trial not activated'], 'rate-limit': ['频率冷却', 'Rate cooldown'], restricted: ['渠道或风控限制', 'Channel/risk restriction'], revoked: ['登录已撤销', 'Sign-in revoked'], authentication: ['鉴权暂不可用', 'Authentication unavailable'], 'model-unavailable': ['模型不可用', 'Model unavailable'], 'context-too-small': ['上下文容量不足', 'Context too small'], disabled: ['已禁用', 'Disabled'], expired: ['登录过期', 'Expired'], 'manual-other': ['未手动选中', 'Not selected manually'], 'already-attempted': ['本请求已尝试', 'Already attempted'], accepted: ['已接收', 'Accepted'], stopped: ['停止重试', 'Stopped'] }
+  const names = { 'quota-state-capacity': ['路由限制记录已满，保守暂停', 'Quota state capacity reached; paused conservatively'], 'pool-exhausted': ['可用候选已耗尽', 'Available candidates exhausted'], 'no-candidates': ['没有可用候选', 'No eligible candidates'], 'same-turn': ['同轮保持', 'Same turn'], 'continue-until-unavailable': ['继续用完再换', 'Continue until unavailable'], 'insufficient-data': ['当前账号数据不足', 'Insufficient account data'], 'same-model-no-difference': ['同模型无差异', 'No difference for the same model'], 'balance-exhausted': ['积分耗尽', 'Credit exhausted'], 'balance-empty': ['已知余额为零', 'Known empty balance'], 'balance-reserve': ['余额低于 20 积分预留', 'Balance below the 20-credit reserve'], 'model-quota': ['模型额度耗尽', 'Model quota exhausted'], 'model-quota-reserve': ['额度预留（剩 5%）', 'Quota reserve (5% left)'], 'trial-not-activated': ['试用未激活', 'Trial not activated'], 'rate-limit': ['频率冷却', 'Rate cooldown'], restricted: ['渠道或风控限制', 'Channel/risk restriction'], revoked: ['登录已撤销', 'Sign-in revoked'], authentication: ['鉴权暂不可用', 'Authentication unavailable'], 'model-unavailable': ['模型不可用', 'Model unavailable'], 'context-too-small': ['上下文容量不足', 'Context too small'], disabled: ['已禁用', 'Disabled'], expired: ['登录过期', 'Expired'], 'manual-other': ['未手动选中', 'Not selected manually'], 'already-attempted': ['本请求已尝试', 'Already attempted'], accepted: ['已接收', 'Accepted'], stopped: ['停止重试', 'Stopped'] }
   return (names[reason] || ROUTE_LABELS[reason] || [reason, reason])[lang() === 'zh' ? 0 : 1]
 }
 
@@ -3733,6 +3832,8 @@ kettu.onMessage((msg) => {
       state.accessKeyTail = String((msg.data && msg.data.keyTail) || '')
       state.accessKeyDirty = false
       state.accessKeyDraft = ''
+      state.accessLanIpDirty = false
+      state.accessLanIpDraft = ''
       state.accessBusy = false
       markPanelDirty(['full'])
       break

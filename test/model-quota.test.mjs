@@ -309,6 +309,7 @@ test('account snapshot exposes limited-model rows: numbers only, estimated/local
   const cn2 = account('wb_a2', '无记录', 'u-2')
   const ai0 = account('wb_i0', '国际主号', 'i-0', 'workbuddy-ai')
   const until = NOW + 2 * HOUR
+  // 0.4.26: legacy installs without `quota-usage` seed the persistent store once from live rows.
   const storage = {
     'forward-live': [
       usageRow(cn0, 'deepseek-v4.1-flash', { prompt_tokens: 40000000, completion_tokens: 10000000, total_tokens: 50000000, cached_tokens: 30000000 }),
@@ -331,11 +332,14 @@ test('account snapshot exposes limited-model rows: numbers only, estimated/local
   const lim = a0.modelLimits[0]
   assert.equal(lim.model, 'deepseek-v4.1-flash')
   assert.equal(lim.quota, 200000000)
-  assert.equal(lim.used, 50000000, 'cached_tokens is part of prompt_tokens and not added twice')
-  assert.equal(lim.percent, 25)
+  // 0.4.26: upstream reported quota reached (model-quota block) before local usage reached the
+  // quota -> shown as full (= quota, 100%) and marked upstreamLimited; calls stay the real count.
+  assert.equal(lim.used, 200000000, 'upstream-limited window is shown full')
+  assert.equal(lim.percent, 100)
   assert.equal(lim.estimated, true)
   assert.equal(lim.quotaSource, 'estimated')
   assert.equal(lim.usedSource, 'local')
+  assert.equal(lim.calls, 1)
   assert.equal(lim.spanMs, DAY)
   assert.equal(lim.resetAt, until)
   assert.equal(lim.resetSource, 'upstream')
@@ -347,12 +351,34 @@ test('account snapshot exposes limited-model rows: numbers only, estimated/local
   assert.equal(ai.modelLimits.length, 1)
   assert.equal(ai.modelLimits[0].model, 'kimi-k3.2-flash')
   assert.equal(ai.modelLimits[0].quota, 25000000)
-  assert.equal(ai.modelLimits[0].used, 5000000)
+  assert.equal(ai.modelLimits[0].used, 5000000, 'cached_tokens is part of prompt_tokens and not added twice')
   assert.equal(ai.modelLimits[0].spanMs, 5 * HOUR)
   assert.equal(ai.modelLimits[0].resetAt, Date.parse('2026-12-26T15:00:00+08:00'))
   assert.equal(ai.modelLimits[0].blocked, false)
   const text = JSON.stringify(snap)
   for (const secret of ['secret-access-', 'secret-refresh-']) assert.ok(!text.includes(secret))
+  // 0.4.26: when upstream reported quota reached (block active) but local usage is below the
+  // quota, the row shows a full bar (= quota, 100%) and is marked upstream-limited. The raw
+  // local total stays available internally for the 95% reserve calculation.
+  const up = account('wb_u0', '上游限额号', 'u-9')
+  const q = await boot({
+    accounts: [up],
+    storage: {
+      'routing-state': {
+        blocks: { 'wb_u0|deepseek-v4.1-flash': { reason: 'model-quota', until: until, at: NOW, balanceAt: 0, loginAt: 0, resetSource: 'upstream', windowStart: NOW - 22 * HOUR } },
+        catalogs: {}, speed: {}, quotaResets: { 'wb_u0|deepseek-v4.1-flash': until },
+      },
+      'quota-usage': { buckets: { ['wb_u0|deepseek-v4.1-flash|' + (Date.parse('2026-12-25T00:00:00+08:00') + 0) + '|' + until]: { tokens: 1000000, calls: 3, at: NOW - HOUR } } },
+    },
+  })
+  const snap2 = (await q.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')).data
+  const l2 = snap2.accounts[0].modelLimits[0]
+  assert.equal(l2.used, 200000000, 'shown as full when upstream limited')
+  assert.equal(l2.percent, 100)
+  assert.equal(l2.upstreamLimited, true)
+  assert.equal(l2.blockReason, 'model-quota')
+  assert.equal(l2.blocked, true)
+  assert.equal(l2.calls, 3)
 })
 
 test('product config ModelRateLimitCap lines pair a paid alias into the same quota window', async () => {

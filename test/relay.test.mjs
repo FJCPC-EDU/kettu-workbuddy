@@ -146,7 +146,6 @@ test('live task list: growth + mini program + campaign rows, summary and status 
   const byCode = Object.fromEntries(rec.tasks.map((t) => [t.code, t]))
   assert.equal(byCode.chat_5.status, 'open')
   assert.equal(byCode.chat_5.runnable, true)
-  assert.equal(byCode.create_canvas.status, 'claimable')
   assert.equal(byCode.create_canvas.claimable, true)
   assert.equal(byCode.create_canvas.manual, false)
   assert.equal(byCode.expert_5.status, 'claimed')
@@ -154,10 +153,18 @@ test('live task list: growth + mini program + campaign rows, summary and status 
   assert.equal(byCode.wb_wechat_oa_subscribe_task.manual, true)
   assert.equal(byCode.Sequential_Tasks_1.category, 'miniprogram')
   assert.equal(byCode.ai_chat.category, 'campaign')
-  assert.equal(byCode.ai_chat.status, 'claimable')
+  // 0.4.26: a reached task not claimed yet is 'completed' (已完成, claimable); progress-met with
+  // accept_status still `accepted` is 'claimable' (可领奖).
+  assert.equal(byCode.ai_chat.status, 'completed')
+  assert.equal(byCode.ai_chat.claimable, true)
+  assert.equal(byCode.create_canvas.status, 'claimable')
   assert.equal(byCode.ai_chat.campaign, 'campaign_starbucks_2026')
-  assert.equal(rec.summary.claimable, 2)
+  assert.equal(rec.summary.completed, 1)
+  assert.equal(rec.summary.claimable, 1)
   assert.equal(rec.summary.manual, 2) // the WeChat follow task + the unfinished campaign expert task
+  assert.equal(byCode.Sequential_Tasks_1.status, 'not_accepted')
+  assert.equal(byCode.Sequential_Tasks_1.notAccepted, true)
+  assert.ok(byCode.Sequential_Tasks_1.hint.includes('尚未接取'))
   // The cached list answers again without hitting upstream.
   const before = p.requests.filter((r) => r.url.includes('/v2/activity/growth/tasks')).length
   await p.sendFromPanel({ type: 'tasks.list' }, (m) => m.type === 'tasklist')

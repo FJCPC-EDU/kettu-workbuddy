@@ -1443,7 +1443,7 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
           failure = 'caller: ' + wbScrubText(result.finishError.message || String(result.finishError), account)
         }
       }
-      const facts = { usage: state.usage || {}, cacheObserved: true }
+      const facts = { usage: state.usage || {}, cacheObserved: true, site: site && site.id ? site.id : (site && site.site ? site.site : undefined) }
       if (state.refusal) {
         // Remember explicit stream quota failures for future calls, never replay this answer.
         wbRouteBlock(account, model, state.refusal).catch(() => {})
@@ -1554,7 +1554,7 @@ async function wbForwardChat(event, body, control) {
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
+      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
       return answer

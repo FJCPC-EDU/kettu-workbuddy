@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.25-1f6feb" alt="版本 0.4.25">
+  <img src="https://img.shields.io/badge/version-0.4.26-1f6feb" alt="版本 0.4.26">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.25 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.26 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -87,6 +87,14 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.4.26 局域网固定路径、真实局域网 IP、20 积分预留、模型额度持久化与任务状态
+
+- **局域网访问固定路径 `/workbuddy`**：Kettu 的 `network.listen` 随机密钥路径仍是 URL 第一段（宿主在脚本前强制校验，脚本无法去掉或修改），其后路径固定为 `/workbuddy`：`<监听地址>/workbuddy/v1/...`（chat / models / responses / messages / images / videos / audio / embeddings / media/models 全部端点）与 `/workbuddy/mcp`。固定路径一律校验用户密钥（`Authorization: Bearer <密钥>` 或 `X-API-Key`，缺失 / 错误 401，回环也要）；旧 `/u/v1/...`、`/u/<密钥>/v1/...`、`/u/mcp` 与本机回环原路径兼容保留。设置页「局域网访问」新增「本机局域网 IP」输入（`prefs.access.lanIp`，只接受私有 / CGNAT / 链路本地 IPv4），保存后局域网 Base URL、接口表与复制文本显示真实 IP（如 `http://192.168.1.10:57675/<监听器密钥>/workbuddy/v1/models`），不再出现 `<LAN-IP>` 占位符；未填写时不伪造地址，局域网切换与复制禁用并显示提示（Kettu 插件 API 不向脚本提供网卡 IP）。含监听器密钥的地址仍只在设置页的 `access` 消息里下发，不入日志 / 快照。
+- **每个账号预留 20 积分**：非 API Key 账号余额已知且 `0 < 余额 < 20` 时不再作为路由候选（`trace.skips` 理由 `balance-reserve`，状态 / 路由原因标签中英文同步），余额为 0 仍为 `balance-empty`，`>= 20` 正常路由；API Key 账号不受影响。账号卡片与「模型」页路由账号行显示「预留 20 积分 · 已暂停路由」（英文 `Reserved 20 credits · routing paused`）badge 与说明。
+- **模型额度「已用」单独持久化**：新增存储 `quota-usage`（`账号 | 窗口模型 | 窗口起 | 窗口止 → { tokens, calls, at }`，最多 48 桶，写入合并节流 1.5 秒），成功的聊天 / 媒体 / MCP 调用结束时累计 tokens 与调用次数；不再依赖会被 200 条上限裁剪的 `forward-live`（旧数据首次启动回填一次），窗口重置（自然日 / 5 小时窗口 / 上游 reset 时刻）时清理旧桶，手动「刷新余额」不清空。上游已提示限额（`model-quota`）而本地累计未达上限时，卡片按满值（= 额度、100%）显示并标注「上游限额」（`upstreamLimited: true`、`used = quota`，`calls` 保留），本地 95% 预留逻辑不变。
+- **任务状态与执行**：实时任务列表细分 `claimed`（已领奖）/ `completed`（已完成，待领奖，可领取）/ `claimable`（进度达标待领奖）/ `open`（进行中）/ `not_accepted`（未接取，按钮「接取并执行」，提示上报不计进度）/ `locked`（未解锁），汇总显示「已完成待领」。执行引擎：`accept_status==='completed'` 或进度达标未领的直接领奖（不再因仅需真实操作而跳过）；未接取任务批量接取并回读复核，仍 `not_accepted` 的整批重试一次，之后提示并跳过、不报假进度；上报后轮询进度确认完成再领奖，领奖返回「task not completed」时顺延到下次；活动任务兼容 `progress` / `current` 字段并以 `completed_at` / `claimed_at` 判定完成与已领。
+- 版本号升到 0.4.26；`plugin.json` 中英文 `about` 保持 ≤ 4000 字符并补充上述说明。
 
 ### 0.4.25 局域网访问与 OpenAI 兼容媒体模型
 
@@ -254,7 +262,8 @@ flowchart LR
 | --- | --- | --- |
 | `GET /v1/models` | `/v3/config` | OpenAI 兼容模型列表：`object: "list"`、`data[]` 每项带 `id`、`object: "model"`、`owned_by: "workbuddy"`、`display_name`、`type`（`chat` / `image` / `video` / `tts` / `asr` / `embedding`）与 `capabilities`。默认（`prefs.media.models` 开）列聊天模型（`workbuddy:` / `workbuddy-ai:` 前缀）+ 目录里的图片 / 改图 / 视频模型 + 固定服务 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`；关闭时只列聊天模型。读取失败不回退内置列表（无假模型）。构建级 `GET /v1/cn/models`、`GET /v1/intl/models`（Kettu「获取模型 / 测试连接」读取）返回同一构建的同类列表，用裸模型 id。 |
 | `GET /v1/media/models` | `/v3/config` | 兼容保留：列图片 / 改图 / 视频模型（按 `tags`：`text-to-image` / `image-to-image` / `text-to-video` / `image-to-video`，带 `videoGeneration` 约束）与固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`，`object: "media_model"`。 |
-| `/u/v1/...`（及 `/u/<密钥>/v1/...`） | 同上各端点 | 0.4.25 局域网访问的稳定对外路径：与 `/v1/...` 相同的全部端点，但必须带用户访问密钥（`Authorization: Bearer <密钥>`、`X-API-Key: <密钥>` 或路径密钥）；无密钥 / 错密钥 / 旧密钥返回 OpenAI 风格 401。`/u/mcp` 为带用户密钥的 MCP 端点。`/health` 免鉴权。 |
+| `/workbuddy/v1/...`、`/workbuddy/mcp`（0.4.26 固定路径） | 同上各端点 | 监听器密钥段之后的固定路径：与 `/v1/...` 相同的全部端点 + `/workbuddy/mcp`，每次都校验用户访问密钥（`Authorization: Bearer <密钥>` / `X-API-Key`，缺失 / 错误 401，回环也一样）。`/workbuddy` 下其它路径 404。 |
+| `/u/v1/...`（及 `/u/<密钥>/v1/...`） | 同上各端点 | 0.4.25 稳定对外路径（0.4.26 兼容保留）：与 `/v1/...` 相同的全部端点，但必须带用户访问密钥（`Authorization: Bearer <密钥>`、`X-API-Key: <密钥>` 或路径密钥）；无密钥 / 错密钥 / 旧密钥返回 OpenAI 风格 401。`/u/mcp` 为带用户密钥的 MCP 端点。`/health` 免鉴权。 |
 | `POST /v1/messages`（`/v1/cn/messages`） | `<endpoint>/v1/messages` | Anthropic Messages 原生直通：仅国内版 `claude-*` 模型（按 Magpie 实测结论）；请求体原样转发（仅去掉历史里无签名的 `thinking` 块；11159 签名拒绝时去掉全部 thinking 重试一次），流式 SSE 透传，`stream:false` 聚合成 Anthropic JSON；非 Claude 或国际版返回 400 并提示改走 `/v1/chat/completions`；`/v1/messages/count_tokens` 返回 404。 |
 | `POST /v1/responses` | 聊天管线 | **基础桥接**：`instructions` + `input`（字符串或消息数组，支持 `input_text` / `input_image`）转为 chat messages 走完整聊天管线（路由、包装、账号续期）；非流式返回 `response` JSON（`output[].content[].output_text`、`output_text`、`usage`），`stream:true` 在完成后输出 `response.created` / `response.output_text.delta` / `response.completed` 三个 SSE 事件；不实现工具调用与 `/v1/responses/compact`。 |
 | `POST /v1/images/generations` | `<endpoint>/v2/images/generations` | 文生图：`model` 必须是目录里 `text-to-image` 的模型（缺省取第一个）；`size` 默认 `1024x1024`，总像素 ≤ 4 MP（`2048x2048` 限内，`2560x2560` 本地拒绝）；`n` 只能为 1；按模型前缀拼请求体（`hunyuan-*` 带 `n:1`、`gemini-*` 不加、其它带 `response_format: b64_json`）。响应 `{created, model, data:[{url|b64_json}], credit?}`；`response_format: b64_json` 时若上游只给 URL，会用 `network.open` 下载并转 base64（≤1 MiB）。 |
@@ -397,7 +406,10 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
 | 模型 | 在 `/v1/models` 中列出媒体 / 语音 / 嵌入模型 `media.models` | 开 | 关闭后 `/v1/models`（与 `/v1/cn/models`、`/v1/intl/models`）只列聊天模型；`/v1/media/models` 与各端点不受影响 |
 | 设置 | 局域网访问 `access.lan` | 关 | 偏好开关（提示并显示局域网地址）；还需在插件页打开宿主开关「允许局域网访问 / Allow from your local network」 |
-| 设置 | 访问密钥 `access.key` | 首次随机生成 | 8–64 位字母 / 数字 / `. _ -`，可改可重新生成；旧密钥立即 401；外部客户端 `Authorization: Bearer <密钥>` 调用 `/u/v1/...` |
+| 设置 | 访问密钥 `access.key` | 首次随机生成 | 8–64 位字母 / 数字 / `. _ -`，可改可重新生成；旧密钥立即 401；外部客户端 `Authorization: Bearer <密钥>` 调用 `/workbuddy/v1/...`（旧 `/u/v1/...` 仍可用） |
+| 设置 | 本机局域网 IP `access.lanIp` | 空（需填写一次） | 私有 / CGNAT / 链路本地 IPv4；填好后局域网 Base URL、接口表与复制文本显示真实 IP（无 `<LAN-IP>` 占位符） |
+| 模型 | 每账号预留 20 积分 `WB_BALANCE_RESERVE` | 20 | 非 API Key 账号已知余额低于 20 不路由（`balance-reserve`）；卡片与路由账号行显示「预留 20 积分 · 已暂停路由」 |
+| 模型 | 模型额度已用 `quota-usage` | 空 | 独立持久化的窗口 tokens / 调用次数（不依赖实时记录）；窗口重置清零，手动刷新余额不清空；上游限额时显示满值 100% |
 
 > 0.4.25 的局域网访问设置（开关、可改密钥、地址与接口列表）在面板「设置 → 局域网访问」里，存在插件存储 `prefs`；Kettu 插件页仍需用户手动打开「允许局域网访问 / Allow from your local network」，插件无法读取或修改它。
 
@@ -417,7 +429,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | `network:www.codebuddy.cn` | 国内版小程序任务、账单（补偿 / 礼包）、技能市场 |
 | `network:open.workbuddy.cn` | 技能分享渠道 |
 | `network:*` | 让 Kettu 宿主放行官方 VSCode 身份带下划线的监控请求头（`monitor_promptPrepareStartTime` / `monitor_httpSendTime`）；插件代码实际仍只向上面列出的 WorkBuddy 官方域名发请求 |
-| `network.listen` | 本机 OpenAI 兼容模型转发监听（0.4.25 起也可通过用户密钥路径 `/u/v1/...` 在局域网访问；需用户在插件页打开 Allow from your local network） |
+| `network.listen` | 本机 OpenAI 兼容模型转发监听（0.4.25 起可通过用户密钥路径 `/u/v1/...`；0.4.26 起固定 `/workbuddy/v1/...` 在局域网访问；需用户在插件页打开 Allow from your local network） |
 | `network.custom` | 允许 Kettu 供应商访问本机转发地址（`relay_origin` 设置） |
 | `background` | 每分钟唤醒一次：轮询未完成的登录、执行定时签到 / 任务、按 60 分钟周期更新模型目录；同时让脚本在 Kettu 启动时常驻 |
 | `providers.register` | 注册 / 更新 / 注销 WorkBuddy 模型供应商 |
@@ -426,7 +438,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | `system.clipboard` | 0.4.25 起：设置页「局域网访问」的复制按钮把密钥 / 地址写入宿主剪贴板（仅 `system.clipboard.write`，不读取剪贴板） |
 | `tools` | 5 个智能体工具：`accounts`、`checkin`、`run_tasks`、`task_list`、`status` |
 
-- **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。0.4.25 的用户访问密钥保存在 `prefs.access.key`，只在设置页按需请求的 `access` 消息里下发供展示 / 复制；快照只带 `keyTail`，日志、实时行、状态输出与工具返回都不含密钥或含密钥地址（实时行路径去掉 `/u` 前缀）。
+- **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。0.4.25 的用户访问密钥保存在 `prefs.access.key`，只在设置页按需请求的 `access` 消息里下发供展示 / 复制；本机局域网 IP 存在 `prefs.access.lanIp`（只进快照摘要与设置页，不含监听器密钥）；快照只带 `keyTail`，日志、实时行、状态输出与工具返回都不含密钥或含密钥地址（实时行路径去掉 `/u` 前缀）。
 - **不发送给第三方**：所有请求只发往上表列出的 WorkBuddy 域名；不使用任何中转或统计服务。
 - **不主动读文件、不调用 shell、不读取 Kettu 会话内容**。
 - **账号同步 / 备份说明**：续期令牌是一次性轮换的；不要把插件存储复制到多台机器同时使用，否则会互相把对方挤下线。

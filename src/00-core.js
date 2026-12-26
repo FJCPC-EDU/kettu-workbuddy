@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.4.25'
+const WB_VERSION = '0.4.26'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 

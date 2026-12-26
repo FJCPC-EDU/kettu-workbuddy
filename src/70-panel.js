@@ -187,7 +187,7 @@ async function wbBuildSnapshot() {
     wbTaskListSnapshot(),
     wbMediaTasksListPublic(),
     wbStoreGet('routing-state', {}),
-    wbQuotaUsageRows(),
+    wbQuotaUsageSnapshot(),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const quotaNames = {}
@@ -566,7 +566,7 @@ async function wbHandleUiMessage(message, frame) {
     return
   }
 
-  // ---- LAN access (0.4.25) --------------------------------------------------------------
+  // ---- LAN access (0.4.25; 0.4.26 fixed /workbuddy path + real LAN IP) ---------------------
   // The full key and the keyed addresses go only in the `access` reply to the Settings page
   // that asked for them; snapshots carry only the secret-free summary (wbAccessSummary).
   if (type === 'access.get') {
@@ -586,10 +586,19 @@ async function wbHandleUiMessage(message, frame) {
       patch.key = key
       changed = true
     }
+    if (msg.lanIp !== undefined) {
+      // Empty clears; otherwise it must be a private / CGNAT / link-local IPv4 of this computer.
+      const raw = String(msg.lanIp === null ? '' : msg.lanIp).trim()
+      const ip = wbAccessLanIpClean(raw)
+      if (raw && !ip) return await reply({ type: 'error', message: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）' })
+      patch.lanIp = ip
+      changed = true
+    }
     if (!changed) return await reply({ type: 'error', message: '没有要保存的局域网访问设置' })
     const prev = await wbLoadPrefs()
     await wbSaveAccess(patch)
     if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
+    if (patch.lanIp !== undefined && patch.lanIp !== prev.access.lanIp) await wbLog(patch.lanIp ? '已更新本机局域网 IP：' + patch.lanIp : '已清除本机局域网 IP', 'info')
     if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
     await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
     const data = await wbBuildSnapshot()

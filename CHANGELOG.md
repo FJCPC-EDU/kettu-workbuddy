@@ -1,5 +1,13 @@
 # 更新日志
 
+## 0.4.26 — 2026-12-26（未发布）
+
+- **局域网访问：固定 `/workbuddy` 路径与真实局域网 IP**：Kettu `network.listen` 的随机密钥路径仍是 URL 第一段（宿主在脚本前强制校验，脚本无法去掉），其后的路径固定为 `/workbuddy`（`/workbuddy/v1/...` 与 `/workbuddy/mcp`，也支持 `/u/<密钥>/v1/...` 与 `X-API-Key`；旧 `/u/v1/...` 兼容保留），固定路径一律校验用户密钥（无/错 401）。设置页新增「本机局域网 IP」输入（`prefs.access.lanIp`，保存后所有局域网地址、接口表与复制文本显示真实 IP，不再出现 `<LAN-IP>` 占位符；未填写时局域网地址与复制不可用并显示提示）。Kettu 插件 API 不向脚本提供网卡 IP（`network.listen` 只返回 url/handle/name/port，LAN 地址只在插件页展示），所以由用户填一次。
+- **每个账号预留 20 积分**：`WB_BALANCE_RESERVE = 20`，非 API Key 账号已知余额 0 < 余额 < 20 时不再作为路由候选（跳过理由 `balance-reserve`，状态/路由 trace 中英文标签同步）；余额 ≥ 20 正常路由；API Key 账号不受影响。账号卡片与「模型」页路由账号行显示「预留 20 积分 · 已暂停路由」badge 与说明（中英文）。
+- **模型额度「已用」单独持久化**：新增存储 `quota-usage`（按 账号 + 窗口模型 + 窗口起止 分桶，批量节流写盘），在成功的转发 / 媒体 / MCP 调用结束时累计 tokens 与调用次数；不再依赖会被 200 条上限裁剪的 `forward-live`（无新桶时首次从现有 live 行回填一次），窗口重置（自然日 / 5 小时窗口或上游 reset 时刻）时清理旧桶；手动「刷新余额」不清空已用。上游提示限额（`model-quota`）而本地累计未达上限时，卡片按满值（= 额度，100%）显示并标注「上游限额」；本地 95% 预留逻辑不变。
+- **任务状态与执行对齐参考实现**：实时任务列表状态细分 `claimed`（已领奖）/ `completed`（已完成待领奖，可领取）/ `claimable`（进度达标待领奖）/ `open`（进行中）/ `not_accepted`（未接取，执行按钮为「接取并执行」并提示上报不计进度）/ `locked`；汇总新增「已完成待领」。执行引擎：`accept_status==='completed'` 或进度达标未领的直接领奖（不再因仅需人工操作而跳过）；未接取任务批量接取并回读复核，仍 `not_accepted` 的整批重试一次，之后提示并跳过不报假进度；上报后轮询进度确认完成再领奖，领奖返回「task not completed」时顺延不记为已领奖；活动任务进度兼容 `progress` / `current` 字段并以 `completed_at` / `claimed_at` 判断。
+- 版本号升到 0.4.26（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、README / CHANGELOG / 测试）；`plugin.json` 中英文 about 保持 ≤ 4000 字符。
+
 ## 0.4.25 — 2026-12-26（未发布）
 
 - **局域网访问（设置页新区块）**：设置页新增「局域网访问 / LAN access」区块（默认关闭，`prefs.access.lan`），开关是偏好提示；局域网设备还需在 Kettu 插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」（脚本读不到也改不了宿主开关，面板明确说明）。把本机回环与局域网两种 Base URL、访问密钥、`Authorization: Bearer <密钥>` 以及同一端口上的全部接口完整列出（聊天 `/v1/chat/completions`、模型 `/v1/models`、Responses、Messages、图片 `/v1/images/generations` 与 `/v1/images/edits`、视频 `/v1/videos` 提交 / 查询 / 取消、语音 `/v1/audio/speech`、转写 `/v1/audio/transcriptions`、嵌入 `/v1/embeddings`、媒体列表 `/v1/media/models`、MCP `/u/mcp`），可切换本机 / 局域网主机并逐个复制（服务端经 `system.clipboard.write` 写宿主剪贴板；manifest 新增 `system.clipboard` 权限并同步 `validate.mjs` 白名单）。局域网 IP 不新增高权限读取：地址用 `<LAN-IP>` 占位并在界面说明换成这台电脑的局域网 IP（Kettu 插件页「接收请求」里显示局域网地址）。
