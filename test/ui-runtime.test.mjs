@@ -210,6 +210,17 @@ function bootPanel(options) {
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     matchMedia: () => ({ matches: false }),
   }
+  if (typeof opts.dateNow === 'function') {
+    const RealDate = Date
+    class FakeDate extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(opts.dateNow())
+        else super(...args)
+      }
+      static now() { return opts.dateNow() }
+    }
+    sandbox.Date = FakeDate
+  }
   vm.createContext(sandbox)
   vm.runInContext(panelCode, sandbox, { filename: 'panel.js' })
   return { doc, clock, host }
@@ -305,6 +316,41 @@ test('panel runtime: hidden pushes defer DOM work, visible bursts coalesce, rest
   doc.dispatch('visibilitychange')
   assert.equal(host.requests('live.poll').length, 1, 'restore after a hidden reply refreshes once')
   assert.ok(doc.metrics.nodes > 0, 'the hidden snapshot renders once on restore')
+})
+
+test('panel accounts auto refresh: opening the accounts tab asks once, visibility and tab switches are throttled to 60 s', () => {
+  let now = Date.parse('2026-12-26T10:00:00+08:00')
+  const { doc, clock, host } = bootPanel({ dateNow: () => now })
+  assert.equal(host.requests('hello').length, 1, 'panel still speaks hello on load')
+  assert.equal(host.requests('accounts.autoRefresh').length, 1, 'opening on the accounts tab asks once')
+
+  // A hidden page posts nothing; becoming visible on the accounts tab asks again.
+  doc.hidden = true
+  doc.dispatch('visibilitychange')
+  now += 61000
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  assert.equal(host.requests('accounts.autoRefresh').length, 2, 'visible restore on accounts asks once')
+
+  // Switching to another tab does not ask; coming back inside 60 s is coalesced, after 60 s it asks again.
+  host.emit(panelSnapshot())
+  clock.advance(80)
+  doc.getElementById('tab-tasks').click()
+  assert.equal(host.requests('accounts.autoRefresh').length, 2)
+  doc.getElementById('tab-accounts').click()
+  assert.equal(host.requests('accounts.autoRefresh').length, 2, 'throttled inside 60 s')
+  now += 61000
+  doc.getElementById('tab-accounts').click()
+  assert.equal(host.requests('accounts.autoRefresh').length, 3, 'after 60 s the accounts tab asks again')
+})
+
+test('panel accounts auto refresh: a hidden boot waits until the page becomes visible', () => {
+  let now = Date.parse('2026-12-26T10:00:00+08:00')
+  const { doc, host } = bootPanel({ hidden: true, dateNow: () => now })
+  assert.equal(host.requests('accounts.autoRefresh').length, 0, 'hidden boot asks nothing')
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  assert.equal(host.requests('accounts.autoRefresh').length, 1, 'becoming visible asks once')
 })
 
 // Extracts the real panel gate from panel.js so it runs without the full panel DOM.

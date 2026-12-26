@@ -146,8 +146,10 @@ test('the background wake runs the scheduled check-in once per day and slot', as
 
 test('auto check-in can be switched off', async () => {
   let calls = 0
+  // lastRefreshAt keeps the separate hourly account refresh from being due on this wake.
+  const account = makeAccount({ lastRefreshAt: Date.parse('2026-12-24T22:30:00+08:00') })
   const plugin = loadPlugin({
-    storage: storageWithAccounts([makeAccount()]),
+    storage: storageWithAccounts([account]),
     now: Date.parse('2026-12-24T23:00:00+08:00'),
     prefs: { autoCheckin: false, registerProviders: false },
     fetch: async () => {

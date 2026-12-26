@@ -98,6 +98,7 @@ const STR = {
     remove: '移除',
     confirmRemove: '移除账号 {name}？',
     credits: '积分',
+    creditsUpdated: '上次更新 {time}',
     streak: '连登 {n} 天',
     checkedToday: '今日已签到',
     notCheckedToday: '今日未签到',
@@ -365,6 +366,7 @@ const STR = {
     remove: 'Remove',
     confirmRemove: 'Remove account {name}?',
     credits: 'Credits',
+    creditsUpdated: 'Updated {time}',
     streak: '{n} day streak',
     checkedToday: 'Checked in today',
     notCheckedToday: 'Not checked in today',
@@ -726,6 +728,20 @@ const panelGate = createPanelGate({
   tab: () => state.tab,
 })
 
+// Opening the Accounts tab (page load, tab switch, visible again) asks the script for one
+// background refresh of account status; repeated opens inside a minute are coalesced.
+const WB_ACCOUNTS_REFRESH_GAP_MS = 60 * 1000
+let accountsAutoRefreshAt = 0
+function requestAccountsAutoRefresh() {
+  if (state.tab !== 'accounts') return false
+  if (panelGate.isHidden()) return false
+  const now = Date.now()
+  if (accountsAutoRefreshAt && now - accountsAutoRefreshAt < WB_ACCOUNTS_REFRESH_GAP_MS) return false
+  accountsAutoRefreshAt = now
+  post({ type: 'accounts.autoRefresh' })
+  return true
+}
+
 const lang = () => ((kettu.locale || 'zh-CN').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en')
 
 // ---- theme mode --------------------------------------------------------------
@@ -1086,8 +1102,10 @@ function renderAccountCard(a) {
   }, el('span', { class: 'routing-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: toggling ? '…' : t(routingOn ? 'routingOnBtn' : 'routingOffBtn') }))
 
   const meta = []
-  if (a.credits) meta.push(el('span', null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
-  else if (a.isKey) meta.push(el('span', { text: t('keyNoCredits') }))
+  if (a.credits) {
+    const updated = a.credits.at ? t('creditsUpdated', { time: fmtTime(a.credits.at) }) : undefined
+    meta.push(el('span', updated ? { title: updated } : null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
+  } else if (a.isKey) meta.push(el('span', { text: t('keyNoCredits') }))
   if (a.streak) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
   if (!a.isKey) meta.push(el('span', { class: accountCheckedToday(a) ? 'ok' : '', text: checkinText(a) }))
   if (a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
@@ -3205,6 +3223,7 @@ function switchTab(tab) {
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
   if (tab === 'tasks') panelGate.requestTasksPoll()
+  if (tab === 'accounts') requestAccountsAutoRefresh()
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
@@ -3226,6 +3245,7 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
 applyPanelTheme()
 renderBoot()
 post({ type: 'hello' })
+requestAccountsAutoRefresh()
 
 // A page may miss broadcasts while closed; live polling only runs while visible.
 let livePollTimer = null
@@ -3254,6 +3274,7 @@ function onPanelVisibilityChange() {
   panelGate.onVisible()
   syncPolling()
   startLivePollTimer()
+  if (state.tab === 'accounts') requestAccountsAutoRefresh()
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', onPanelVisibilityChange)

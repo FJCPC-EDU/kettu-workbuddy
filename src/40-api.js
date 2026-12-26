@@ -176,22 +176,28 @@ async function wbFetchCredits(account) {
     if (!rows) throw wbErr('积分接口缺少 Accounts 列表')
     let total = 0
     let soonest = 0
+    let parsed = 0
     for (const a of rows) {
       if (!a || typeof a !== 'object') continue
       const unit = (String(a.CapacityUnit || a.OriginUnit || '').trim() || '').toLowerCase()
       if (unit && unit !== 'credit' && unit !== 'credits') continue
       let left = wbMeterNum(a.CycleCapacityRemainPrecise, a.CycleCapacityRemain, a.CapacityRemainPrecise, a.CapacityRemain)
       if (left === undefined) {
-        const size = wbMeterNum(a.CycleCapacitySizePrecise, a.CycleCapacitySize, a.CapacitySizePrecise, a.CapacitySize) || 0
-        const used = wbMeterNum(a.CycleCapacityUsedPrecise, a.CycleCapacityUsed, a.CapacityUsedPrecise, a.CapacityUsed) || 0
-        left = Math.max(0, size - used)
+        const size = wbMeterNum(a.CycleCapacitySizePrecise, a.CycleCapacitySize, a.CapacitySizePrecise, a.CapacitySize)
+        const used = wbMeterNum(a.CycleCapacityUsedPrecise, a.CycleCapacityUsed, a.CapacityUsedPrecise, a.CapacityUsed)
+        if (size === undefined && used === undefined) continue
+        left = Math.max(0, (size || 0) - (used || 0))
       }
+      parsed++
       if (!(left > 0)) continue
       const end = wbBeijingMs(a.CycleEndTime) || wbBeijingMs(a.ExpiredTime) || Number(a.DeductionEndTime) || 0
       if (end && end <= now) continue
       total += left
       if (end && end <= now + WB_FAR_FUTURE && (!soonest || end < soonest)) soonest = end
     }
+    // An explicit empty package list is a real zero balance. When rows exist but none of them
+    // carries a readable balance field the read failed: never overwrite a valid balance with 0.
+    if (rows.length > 0 && parsed === 0) throw wbErr('积分接口返回了无法解析的套餐数据')
     credits = { total: Math.round(total * 100) / 100, soonest: soonest, at: now }
   }
   const latest = (await wbLoadAccount(account.id)) || account
@@ -203,11 +209,13 @@ async function wbFetchCredits(account) {
 }
 
 /** Login streak and today's activity, as the growth center shows them. */
-async function wbFetchStreak(account) {
-  const s = await wbGet(account, '/activity/growth/streak')
+async function wbFetchStreak(account, opts) {
+  // Background refreshes pass noRetry so a rate-limited account never stalls the hourly tick.
+  const requestOpts = opts && opts.noRetry ? { noRetry: true } : undefined
+  const s = await wbGet(account, '/activity/growth/streak', requestOpts)
   let active = false
   try {
-    const heat = await wbGet(account, '/activity/growth/heatmap')
+    const heat = await wbGet(account, '/activity/growth/heatmap', requestOpts)
     active = !!(heat && heat.today && heat.today.is_active)
   } catch (e) {
     // The streak alone is still useful.

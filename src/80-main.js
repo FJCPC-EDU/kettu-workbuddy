@@ -99,7 +99,13 @@ function wbBuildStatusView(snap, locale) {
   const accounts = Array.isArray(snap.accounts) ? snap.accounts : []
   const usable = accounts.filter((a) => !a.expired).length
   const checked = accounts.filter((a) => a.checkin && a.checkin.day === today && (a.checkin.outcome === 'claimed' || a.checkin.outcome === 'done')).length
-  const credits = accounts.reduce((sum, a) => sum + (a.credits && Number.isFinite(Number(a.credits.total)) ? Number(a.credits.total) : 0), 0)
+  let credits = 0
+  let knownCredits = false
+  for (const a of accounts) {
+    if (!a.credits || !Number.isFinite(Number(a.credits.total))) continue
+    credits += Number(a.credits.total)
+    knownCredits = true
+  }
   const routingOn = accounts.filter((a) => !a.expired && a.routingEnabled !== false).length
   const cooldownLines = []
   for (const a of accounts) {
@@ -112,7 +118,7 @@ function wbBuildStatusView(snap, locale) {
     { label: t('Accounts', '账号总数'), value: String(accounts.length) },
     { label: t('Usable accounts', '可用账号'), value: String(usable) },
     { label: t("Today's check-in", '今日已签到'), value: checked + '/' + accounts.length },
-    { label: t('Total credits', '积分合计'), value: String(Math.round(credits * 100) / 100) },
+    { label: t('Total credits', '积分合计'), value: knownCredits ? String(Math.round(credits * 100) / 100) : '—' },
     { label: t('Routing enabled', '已启用路由账号'), value: String(routingOn) },
     { label: t('Model providers', '模型供应商注入状态'), value: wbStatusProviderText(snap, 'workbuddy', t, en) + ' · ' + wbStatusProviderText(snap, 'workbuddy-ai', t, en) },
   ]
@@ -182,13 +188,18 @@ const WB_STATUS_SLOT_REFRESH_SECONDS = 60
 
 function wbStatusSlotCredits(accounts) {
   let sum = 0
+  let known = false
   for (const account of accounts || []) {
     const credits = account && account.credits
     if (!credits) continue
     const value = Number(credits.total)
-    if (Number.isFinite(value)) sum += value
+    if (Number.isFinite(value)) {
+      sum += value
+      known = true
+    }
   }
-  return Math.round(sum * 100) / 100
+  // Unknown (never read / failed read) stays unknown instead of looking like a real zero.
+  return known ? Math.round(sum * 100) / 100 : null
 }
 
 /** The SlotItem for the row under the composer: cached account credits and today's used credits
@@ -200,7 +211,8 @@ async function wbStatusSlotItem(request) {
     en = /^en/i.test(String(request.locale || 'zh-CN'))
     const [accounts, credit] = await Promise.all([wbListAccounts(), wbCreditTodayLight()])
     if (!accounts.length) return null
-    const left = String(wbStatusSlotCredits(accounts))
+    const leftValue = wbStatusSlotCredits(accounts)
+    const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
     const text = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, 80)
     return { text: text, tone: 'neutral', open: { view: 'panel' }, refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS }
@@ -332,6 +344,8 @@ exports.checkin = async (args) => {
   for (const account of usable) {
     try {
       const rec = await wbCheckin(account)
+      // Refresh the balance, streak and check-in card right away, persisted with the account.
+      await wbRefreshAfterAction(account)
       lines.push('- ' + (account.name || account.id) + '：' + wbCheckinLabel(rec))
     } catch (e) {
       await wbNoteAccountError(account, e)

@@ -118,6 +118,7 @@ function wbPublicAccount(a) {
     streak: a.streak || null,
     lastError: a.lastError ? String(a.lastError) : '',
     lastErrorAt: Number(a.lastErrorAt) || 0,
+    lastRefreshAt: Number(a.lastRefreshAt) || 0,
     tasksAt: Number(a.tasksAt) || 0,
   }
 }

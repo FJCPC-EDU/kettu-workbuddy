@@ -117,13 +117,43 @@ async function wbTouchTasks(account) {
   }
 }
 
-/** Updates one account's credits, check-in status and streak. */
-async function wbRefreshAccount(account) {
+// ---- account refresh ---------------------------------------------------------
+
+const WB_ACCOUNT_REFRESH_MS = 60 * 60 * 1000
+const WB_AUTO_REFRESH_GAP_MS = 60 * 1000
+let wbAutoRefreshAt = 0
+let wbAutoRefreshBusy = null
+let wbAutoRefreshPending = false
+const wbRefreshBusy = new Map()
+
+/** Refreshes one account: credit balance, check-in status and streak. One refresh per account
+ *  at a time. `opts.auto` marks background work (no rate-limit retry sleeps). A failed credit
+ *  read never overwrites the last valid balance; every attempt persists lastRefreshAt so the
+ *  hourly scheduler does not repeat or drift across restarts. */
+function wbRefreshAccount(account, opts) {
+  const key = account && account.id
+  if (key && wbRefreshBusy.has(key)) return wbRefreshBusy.get(key)
+  const task = wbRefreshAccountOnce(account, opts || {}).finally(() => {
+    if (key) wbRefreshBusy.delete(key)
+  })
+  if (key) wbRefreshBusy.set(key, task)
+  return task
+}
+
+async function wbRefreshAccountOnce(account, opts) {
+  const attemptAt = Date.now()
+  try {
+    const latest = (await wbLoadAccount(account.id)) || account
+    latest.lastRefreshAt = attemptAt
+    await wbStoreSet('account:' + latest.id, latest)
+  } catch (e) {
+    // Throttling is best effort when storage is unavailable; the refresh still runs.
+  }
   const notes = []
   let ok = true
   try {
     const credits = await wbFetchCredits(account)
-    notes.push('积分 ' + credits.total)
+    notes.push(credits ? '积分 ' + credits.total : '积分未知')
   } catch (e) {
     ok = false
     notes.push('积分读取失败：' + (e.said || e.message || e))
@@ -145,12 +175,139 @@ async function wbRefreshAccount(account) {
     // Status is informational; credits and streak still stand.
   }
   try {
-    const streak = await wbFetchStreak(account)
+    const streak = await wbFetchStreak(account, opts.auto ? { noRetry: true } : undefined)
     notes.push('连登 ' + streak.days + ' 天')
   } catch (e) {
     // Streak is informational.
   }
+  if (ok) {
+    try {
+      await wbRouteRecover(account.id)
+    } catch (e) {
+      // Routing recovery is best effort.
+    }
+  }
   return { ok: ok, text: notes.join('；') }
+}
+
+/** Refreshes one account after an action that may change its balance (check-in, tasks, claims). */
+async function wbRefreshAfterAction(account) {
+  if (!account || account.expired) return null
+  try {
+    return await wbRefreshAccount(account, { auto: true })
+  } catch (e) {
+    await wbNoteAccountError(account, e).catch(() => {})
+    return null
+  }
+}
+
+/** Refreshes a set of accounts sequentially; one failure never stops the others. */
+async function wbRefreshAccountsList(accounts, opts) {
+  const options = opts || {}
+  let refreshed = 0
+  let failed = 0
+  for (const account of accounts || []) {
+    if (!account || account.expired || wbIsKeyAccount(account)) continue
+    if (options.stopWhenBusy && wbJob && wbJob.state === 'running') break
+    try {
+      const res = await wbRefreshAccount(account, options)
+      if (res && res.ok) refreshed++
+      else failed++
+    } catch (e) {
+      failed++
+      await wbNoteAccountError(account, e).catch(() => {})
+    }
+  }
+  return { refreshed: refreshed, failed: failed }
+}
+
+async function wbRefreshNativeViews() {
+  for (const view of ['overview', 'status']) {
+    try {
+      await kettu.call('views.refresh', { view: view })
+    } catch (e) {}
+  }
+}
+
+/** Pushes the current snapshot to open panels and native views; contains no tokens. */
+async function wbPushSnapshot() {
+  let snapshot = null
+  try {
+    snapshot = await wbBuildSnapshot()
+    await wbBroadcast({ type: 'snapshot', data: snapshot })
+  } catch (e) {
+    console.error('snapshot push: ' + (e && e.message))
+    return null
+  }
+  await wbRefreshNativeViews()
+  await wbUpdateStatus(snapshot)
+  return snapshot
+}
+
+/** Last refresh evidence of an account; accounts saved before lastRefreshAt use their last read time. */
+function wbAccountRefreshAt(account) {
+  const direct = Number(account && account.lastRefreshAt) || 0
+  if (direct) return direct
+  return Math.max(
+    Number(account && account.credits && account.credits.at) || 0,
+    Number(account && account.streak && account.streak.at) || 0,
+    Number(account && account.checkin && account.checkin.at) || 0,
+  )
+}
+
+function wbAccountRefreshDue(account, now) {
+  if (!account || account.expired || wbIsKeyAccount(account)) return false
+  const last = wbAccountRefreshAt(account)
+  return !last || now - last >= WB_ACCOUNT_REFRESH_MS
+}
+
+let wbHourlyRefreshBusy = null
+
+/** Hourly background refresh of due accounts (sequential, silent, persisted throttle in
+ *  account.lastRefreshAt). A running job skips the round; the next tick retries. */
+async function wbHourlyRefresh(now, knownAccounts) {
+  if (wbHourlyRefreshBusy) return wbHourlyRefreshBusy
+  const task = (async () => {
+    if (wbJob && wbJob.state === 'running') return { busy: true }
+    const at = now === undefined ? Date.now() : now
+    const all = knownAccounts || (await wbListAccounts())
+    const due = all.filter((a) => wbAccountRefreshDue(a, at))
+    if (!due.length) return { due: 0 }
+    const result = await wbRefreshAccountsList(due, { auto: true, stopWhenBusy: true })
+    if (result.refreshed || result.failed) await wbPushSnapshot()
+    return result
+  })().finally(() => {
+    wbHourlyRefreshBusy = null
+  })
+  wbHourlyRefreshBusy = task
+  return task
+}
+
+/** Panel-driven background refresh: the caller answers at once with the cached snapshot, then
+ *  this refreshes usable accounts (at most once per minute) and pushes the fresh snapshot. */
+async function wbAutoRefreshAccounts(opts) {
+  const options = opts || {}
+  if (wbJob && wbJob.state === 'running') {
+    wbAutoRefreshPending = true
+    return { busy: true }
+  }
+  if (wbAutoRefreshBusy) return wbAutoRefreshBusy
+  const now = Date.now()
+  if (!options.force && wbAutoRefreshAt && now - wbAutoRefreshAt < WB_AUTO_REFRESH_GAP_MS) return { throttled: true }
+  wbAutoRefreshAt = now
+  const task = (async () => {
+    try {
+      const accounts = (await wbListAccounts()).filter((a) => !a.expired && !wbIsKeyAccount(a))
+      if (!accounts.length) return { refreshed: 0, failed: 0 }
+      const result = await wbRefreshAccountsList(accounts, { auto: true, stopWhenBusy: true })
+      if (result.refreshed || result.failed) await wbPushSnapshot()
+      return result
+    } finally {
+      wbAutoRefreshBusy = null
+    }
+  })()
+  wbAutoRefreshBusy = task
+  return task
 }
 
 async function wbRunJobAccount(job, account, settings, state) {
@@ -161,6 +318,8 @@ async function wbRunJobAccount(job, account, settings, state) {
   }
   if (job.kind === 'checkin') {
     const rec = await wbCheckin(account)
+    // Keep the balance, streak and check-in card in sync right after a check-in.
+    await wbRefreshAfterAction(account)
     return { ok: rec.outcome !== 'failed' && rec.outcome !== 'blocked', text: wbCheckinLabel(rec) }
   }
   if (job.kind === 'refresh') {
@@ -188,11 +347,13 @@ async function wbRunJobAccount(job, account, settings, state) {
       if (results && results.skipped) return { ok: true, text: wbActionSummary('all', results) }
       await wbTouchTasks(account)
       const parts = Object.keys(results).map((k) => wbActionSummary(k, results[k]))
+      await wbRefreshAfterAction(account)
       return { ok: true, text: parts.join('；') || '完成' }
     } catch (e) {
       if (e && e.partial) {
         const results = e.results || {}
         const parts = Object.keys(results).map((k) => wbActionSummary(k, results[k]))
+        await wbRefreshAfterAction(account)
         return { ok: false, text: '部分失败：' + parts.join('；') + (e.said ? '；' + e.said : '') }
       }
       throw e
@@ -200,6 +361,7 @@ async function wbRunJobAccount(job, account, settings, state) {
   }
   const res = await wbPerformAction(action, account, ctx)
   await wbTouchTasks(account)
+  if (!(res && res.skipped)) await wbRefreshAfterAction(account)
   return { ok: true, text: wbActionSummary(action, res) }
 }
 
@@ -278,9 +440,7 @@ async function wbStartJob(opts) {
       await wbSaveJob(job)
       await wbDelTaskCheckpoint().catch(() => {})
       await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
-      try {
-        await kettu.call('views.refresh', { view: 'overview' })
-      } catch (e) {}
+      await wbRefreshNativeViews()
       let snapshot = null
       try {
         snapshot = await wbBuildSnapshot()
@@ -290,6 +450,14 @@ async function wbStartJob(opts) {
       }
       await wbNotify(job.kind === 'checkin' ? 'WorkBuddy 签到完成' : job.kind === 'refresh' ? 'WorkBuddy 刷新完成' : 'WorkBuddy 任务完成', job.message)
       await wbUpdateStatus(snapshot)
+      if (wbAutoRefreshPending) {
+        wbAutoRefreshPending = false
+        try {
+          await wbAutoRefreshAccounts({ force: true })
+        } catch (e) {
+          console.error('deferred auto refresh: ' + (e && e.message))
+        }
+      }
     }
   })()
   return { job: wbPublicJob(job) }
@@ -381,7 +549,9 @@ async function wbAutoRenewNear(now) {
   return task
 }
 
-/** The per-minute scheduler: pending sign-ins, providers, near-expiry renewal, due check-in and task slots. */
+/** The per-minute scheduler: pending sign-ins, providers, near-expiry renewal, due check-in and
+ *  task slots, then the hourly account refresh. A started job defers the hourly refresh to the
+ *  next tick; a running job skips it without error. */
 async function wbTick() {
   const now = Date.now()
   try {
@@ -415,36 +585,45 @@ async function wbTick() {
   if (wbJob && wbJob.state === 'running') return { busy: true }
   const settings = await wbReadSettings()
   const accounts = (await wbListAccounts()).filter((a) => !a.expired)
-  if (!accounts.length || (!settings.autoCheckin && !settings.autoTasks)) return { idle: true }
-  const state = await wbLoadState()
-  state.slots = state.slots || {}
-  const day = wbDay(now)
-  const slotDone = (kind, at) => {
-    const entry = state.slots[kind]
-    return !!(entry && entry.day === day && entry.slots && entry.slots[at])
-  }
-  const slotTries = (kind) => {
-    const entry = state.slots[kind]
-    return entry && entry.day === day ? entry.tries || 0 : 0
-  }
-  if (settings.autoCheckin) {
-    const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
-    if (due && !slotDone('checkin', due) && slotTries('checkin') < 3) {
-      // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
-      // not 'failed'); only a "failed" attempt and accounts without a record are retried.
-      const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
-      if (pending.length) {
-        const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
-        return { started: started.job ? 'checkin' : started.error }
+  if (accounts.length && (settings.autoCheckin || settings.autoTasks)) {
+    const state = await wbLoadState()
+    state.slots = state.slots || {}
+    const day = wbDay(now)
+    const slotDone = (kind, at) => {
+      const entry = state.slots[kind]
+      return !!(entry && entry.day === day && entry.slots && entry.slots[at])
+    }
+    const slotTries = (kind) => {
+      const entry = state.slots[kind]
+      return entry && entry.day === day ? entry.tries || 0 : 0
+    }
+    if (settings.autoCheckin) {
+      const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
+      if (due && !slotDone('checkin', due) && slotTries('checkin') < 3) {
+        // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
+        // not 'failed'); only a "failed" attempt and accounts without a record are retried.
+        const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
+        if (pending.length) {
+          const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
+          return { started: started.job ? 'checkin' : started.error }
+        }
+        await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
       }
-      await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
+    }
+    if (settings.autoTasks) {
+      const due = wbDueSlot(wbParseTimes(settings.taskTimes), now)
+      if (due && !slotDone('tasks', due) && slotTries('tasks') < 3) {
+        const started = await wbStartJob({ kind: 'tasks', action: 'all', accountIds: accounts.map((a) => a.id), trigger: 'schedule', slot: { kind: 'tasks', day: day, at: due } })
+        return { started: started.job ? 'tasks' : started.error }
+      }
     }
   }
-  if (settings.autoTasks) {
-    const due = wbDueSlot(wbParseTimes(settings.taskTimes), now)
-    if (due && !slotDone('tasks', due) && slotTries('tasks') < 3) {
-      const started = await wbStartJob({ kind: 'tasks', action: 'all', accountIds: accounts.map((a) => a.id), trigger: 'schedule', slot: { kind: 'tasks', day: day, at: due } })
-      return { started: started.job ? 'tasks' : started.error }
+  if (accounts.length) {
+    try {
+      const hourly = await wbHourlyRefresh(now, accounts)
+      if (hourly && (hourly.refreshed || hourly.failed)) return { refreshed: hourly.refreshed, failed: hourly.failed }
+    } catch (e) {
+      console.error('account refresh: ' + (e && e.message))
     }
   }
   return { idle: true }

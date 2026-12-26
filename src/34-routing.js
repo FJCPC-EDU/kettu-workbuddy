@@ -236,10 +236,40 @@ function wbRouteBlocked(d, a, model, now) {
 }
 
 async function wbRouteRecover(id) {
-  // Explicit user refresh can clear unknown model/channel restrictions, never a known empty balance.
+  if (!id) return
+  const account = await wbLoadAccount(id)
+  const balance = account && account.credits ? account.credits : null
+  // A successful refresh clears unknown model/channel restrictions and any cooldown that has
+  // already elapsed; a balance-exhausted block lifts only when the fresh balance is positive.
   return wbRouteAtomic(async (d) => {
-    for (const k of Object.keys(d.blocks)) if (k.split('|')[0] === id && !d.blocks[k].until && d.blocks[k].reason !== 'balance-exhausted') delete d.blocks[k]
-    await wbRoutePersist(d)
+    const now = Date.now()
+    let changed = false
+    for (const k of Object.keys(d.blocks)) {
+      if (k.split('|')[0] !== id) continue
+      const b = d.blocks[k]
+      if (!b || typeof b !== 'object') {
+        delete d.blocks[k]
+        changed = true
+        continue
+      }
+      if (!b.until) {
+        if (b.reason === 'balance-exhausted') {
+          const total = Number(balance && balance.total)
+          const at = Number(balance && balance.at) || 0
+          if (Number.isFinite(total) && total > 0 && at > (Number(b.balanceAt) || 0) && at >= (Number(b.at) || 0)) {
+            delete d.blocks[k]
+            changed = true
+          }
+        } else {
+          delete d.blocks[k]
+          changed = true
+        }
+      } else if (now >= Number(b.until)) {
+        delete d.blocks[k]
+        changed = true
+      }
+    }
+    if (changed) await wbRoutePersist(d)
   })
 }
 

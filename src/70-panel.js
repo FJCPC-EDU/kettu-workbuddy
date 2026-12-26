@@ -261,10 +261,20 @@ async function wbHandleUiMessage(message, frame) {
     const data = await wbBuildSnapshot()
     await reply(Object.assign({ type: 'snapshot', data: data }, extra || {}))
     await wbUpdateStatus(data)
+    await wbRefreshNativeViews()
   }
   const type = String(msg.type || '')
 
   if (type === 'hello' || type === 'snapshot') return await snapReply()
+  if (type === 'accounts.autoRefresh') {
+    // Answer immediately with the cached snapshot (the page opens instantly), then refresh
+    // usable accounts in the background and push the updated snapshot to every open panel.
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    wbAutoRefreshAccounts().catch((e) => console.error('auto refresh: ' + (e && e.message)))
+    return
+  }
   if (type === 'tasks.list') {
     // Live task list for the Tasks tab: cached 15 s per account; force=true refreshes now.
     const data = await wbTaskListPublic({ force: msg.force === true, accountId: msg.accountId ? String(msg.accountId) : undefined })
@@ -397,6 +407,7 @@ async function wbHandleUiMessage(message, frame) {
     if (!account) return await reply({ type: 'error', message: '账号不存在' })
     account.identity = msg.identity
     await wbSaveAccount(account)
+    if (!account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
     return await snapReply()
   }
 
@@ -414,6 +425,12 @@ async function wbHandleUiMessage(message, frame) {
       routing.accounts[id] = next
       return { routing: routing }
     })
+    if (enabled) {
+      // Switching an account back on retries recovered cooldowns/unknown restrictions; a fresh
+      // account refresh then confirms the balance and lifts a positive-balance block.
+      await wbRouteRecover(id).catch(() => {})
+      if (!account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
+    }
     return await snapReply()
   }
 
@@ -421,7 +438,6 @@ async function wbHandleUiMessage(message, frame) {
     const account = await wbLoadAccount(String(msg.id || ''))
     if (!account) return await reply({ type: 'error', message: '账号不存在' })
     const res = await wbRefreshAccount(account)
-    if (res.ok) await wbRouteRecover(account.id)
     await reply({ type: 'toast', tone: res.ok ? 'ok' : 'error', message: (account.name || '账号') + '：' + res.text })
     return await snapReply()
   }
@@ -456,6 +472,7 @@ async function wbHandleUiMessage(message, frame) {
         try {
           const got = await wbCampaignClaim(acc, campaign, taskCode)
           lines.push((acc.name || acc.id) + '：' + (got.claimed ? '已领取' : got.said || '未领取'))
+          if (got.claimed) await wbRefreshAfterAction(acc)
         } catch (e) {
           lines.push((acc.name || acc.id) + '：' + wbScrubText(e.said || e.message, acc))
         }

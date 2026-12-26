@@ -17,8 +17,8 @@ async function booted(options) {
   return plugin
 }
 
-test('0.4.16 manifest declares the statusbar.item credits slot without new permissions', () => {
-  assert.equal(manifest.version, '0.4.16')
+test('0.4.17 manifest declares the statusbar.item credits slot without new permissions', () => {
+  assert.equal(manifest.version, '0.4.17')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -61,7 +61,7 @@ test('0.4.16 manifest declares the statusbar.item credits slot without new permi
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   assert.ok(readme.includes('statusbar.item'))
   assert.ok(readme.includes('credits-summary'))
-  assert.ok(readme.includes('0.4.16'))
+  assert.ok(readme.includes('0.4.17'))
 })
 
 test('slot.item answers total remaining and today used credits in zh and en with no progress bar', async () => {
