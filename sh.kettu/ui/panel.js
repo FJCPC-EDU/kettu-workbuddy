@@ -114,7 +114,7 @@ const STR = {
     routingOffTitle: '当前未启用会话路由（仅签到、任务和自动续签），点击启用会话路由',
     cooldownLabel: '路由冷却', cooldownLine: '路由冷却：{text}', cooldownUntil: '{who} 冷却至 {time}（{reason}）', cooldownPaused: '{who} 已暂停路由（{reason}）', cooldownAccount: '账号', cooldownModel: '模型 {model}',
     sessionRevokedBadge: '会话已吊销', sessionRevokedHint: '登录已被 WorkBuddy 吊销，会话路由已自动停用；重新登录后自动恢复。',
-    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonModelQuota: '模型额度用满', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonOther: '{reason}',
+    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonModelQuota: '模型额度用满', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonTrial: '试用未激活', coolReasonOther: '{reason}',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
     neverChecked: '今日未签到',
@@ -381,7 +381,7 @@ const STR = {
     routingOffTitle: 'Chat routing disabled (check-in, tasks and token renewal still run); click to enable',
     cooldownLabel: 'Routing cooldown', cooldownLine: 'Routing cooldown: {text}', cooldownUntil: '{who} cooling until {time} ({reason})', cooldownPaused: '{who} routing paused ({reason})', cooldownAccount: 'Account', cooldownModel: 'Model {model}',
     sessionRevokedBadge: 'Session revoked', sessionRevokedHint: 'WorkBuddy revoked this sign-in; chat routing was switched off automatically and comes back after signing in again.',
-    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonModelQuota: 'model quota reached', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonOther: '{reason}',
+    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonModelQuota: 'model quota reached', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonTrial: 'trial not activated', coolReasonOther: '{reason}',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
     neverChecked: 'Not checked in today',
@@ -1020,7 +1020,7 @@ function accountRoutingEnabled(a) {
 const COOLDOWN_REASON_KEYS = {
   'rate-limit': 'coolReasonRateLimit', 'balance-exhausted': 'coolReasonBalance', 'balance-empty': 'coolReasonBalanceEmpty',
   'model-quota': 'coolReasonModelQuota', 'model-offline': 'coolReasonModelOffline', authentication: 'coolReasonAuth',
-  revoked: 'coolReasonRevoked', restricted: 'coolReasonRestricted', 'quota-state-capacity': 'coolReasonCapacity',
+  revoked: 'coolReasonRevoked', restricted: 'coolReasonRestricted', 'quota-state-capacity': 'coolReasonCapacity', 'trial-not-activated': 'coolReasonTrial',
 }
 
 function cooldownSummary(a, now) {
@@ -2638,7 +2638,7 @@ function liveRouteSection(row) {
 }
 
 function routeReason(reason) {
-  const names = { 'quota-state-capacity': ['路由限制记录已满，保守暂停', 'Quota state capacity reached; paused conservatively'], 'pool-exhausted': ['可用候选已耗尽', 'Available candidates exhausted'], 'no-candidates': ['没有可用候选', 'No eligible candidates'], 'same-turn': ['同轮保持', 'Same turn'], 'continue-until-unavailable': ['继续用完再换', 'Continue until unavailable'], 'insufficient-data': ['当前账号数据不足', 'Insufficient account data'], 'same-model-no-difference': ['同模型无差异', 'No difference for the same model'], 'balance-exhausted': ['积分耗尽', 'Credit exhausted'], 'balance-empty': ['已知余额为零', 'Known empty balance'], 'model-quota': ['模型额度耗尽', 'Model quota exhausted'], 'rate-limit': ['频率冷却', 'Rate cooldown'], restricted: ['渠道或风控限制', 'Channel/risk restriction'], revoked: ['登录已撤销', 'Sign-in revoked'], authentication: ['鉴权暂不可用', 'Authentication unavailable'], 'model-unavailable': ['模型不可用', 'Model unavailable'], 'context-too-small': ['上下文容量不足', 'Context too small'], disabled: ['已禁用', 'Disabled'], expired: ['登录过期', 'Expired'], 'manual-other': ['未手动选中', 'Not selected manually'], 'already-attempted': ['本请求已尝试', 'Already attempted'], accepted: ['已接收', 'Accepted'], stopped: ['停止重试', 'Stopped'] }
+  const names = { 'quota-state-capacity': ['路由限制记录已满，保守暂停', 'Quota state capacity reached; paused conservatively'], 'pool-exhausted': ['可用候选已耗尽', 'Available candidates exhausted'], 'no-candidates': ['没有可用候选', 'No eligible candidates'], 'same-turn': ['同轮保持', 'Same turn'], 'continue-until-unavailable': ['继续用完再换', 'Continue until unavailable'], 'insufficient-data': ['当前账号数据不足', 'Insufficient account data'], 'same-model-no-difference': ['同模型无差异', 'No difference for the same model'], 'balance-exhausted': ['积分耗尽', 'Credit exhausted'], 'balance-empty': ['已知余额为零', 'Known empty balance'], 'model-quota': ['模型额度耗尽', 'Model quota exhausted'], 'trial-not-activated': ['试用未激活', 'Trial not activated'], 'rate-limit': ['频率冷却', 'Rate cooldown'], restricted: ['渠道或风控限制', 'Channel/risk restriction'], revoked: ['登录已撤销', 'Sign-in revoked'], authentication: ['鉴权暂不可用', 'Authentication unavailable'], 'model-unavailable': ['模型不可用', 'Model unavailable'], 'context-too-small': ['上下文容量不足', 'Context too small'], disabled: ['已禁用', 'Disabled'], expired: ['登录过期', 'Expired'], 'manual-other': ['未手动选中', 'Not selected manually'], 'already-attempted': ['本请求已尝试', 'Already attempted'], accepted: ['已接收', 'Accepted'], stopped: ['停止重试', 'Stopped'] }
   return (names[reason] || ROUTE_LABELS[reason] || [reason, reason])[lang() === 'zh' ? 0 : 1]
 }
 

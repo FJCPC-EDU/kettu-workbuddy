@@ -149,6 +149,32 @@ function wbDueSlot(times, now) {
   return due
 }
 
+// Upstream HTTP 429 / code 14017: an international account has not finished its
+// region + trial activation yet (hub wb_accounts.py TRIAL_NOT_ACTIVATED_CODE).
+const WB_TRIAL_NOT_ACTIVATED_CODE = 14017
+const WB_TRIAL_ACTIVATION_COOLDOWN_MS = 600000
+
+/** The numeric/string code of a JSON response envelope: top-level, error.code, error.data.code or data.code. */
+function wbResponseCode(env) {
+  if (!env || typeof env !== 'object') return ''
+  const pick = (o) => (o && typeof o === 'object' && o.code !== undefined && o.code !== null ? String(o.code) : '')
+  const top = pick(env)
+  if (top) return top
+  if (env.error && typeof env.error === 'object') {
+    const ec = pick(env.error)
+    if (ec) return ec
+    if (env.error.data) { const edc = pick(env.error.data); if (edc) return edc }
+  }
+  if (env.data) return pick(env.data)
+  return ''
+}
+
+/** True when a 429 body says an international trial account is not activated (14017 or its wording). */
+function wbTrialNotActivated(text, code) {
+  if (String(code === undefined ? '' : code) === String(WB_TRIAL_NOT_ACTIVATED_CODE)) return true
+  return /trial version is not yet activated/i.test(String(text || ''))
+}
+
 function wbJsonParse(text) {
   try {
     return { ok: true, value: JSON.parse(text) }
@@ -2671,7 +2697,7 @@ function wbRouteReset(value, now) {
 function wbRouteRefusal(status, headers, text) {
   const parsed = wbJsonParse(text || ''), env = parsed.ok && parsed.value || {}
   const e = env.error && typeof env.error === 'object' ? env.error : env
-  const code = String(e.code === undefined ? env.code || '' : e.code)
+  const code = wbResponseCode(parsed.ok ? parsed.value : null) || String(e.code === undefined ? env.code || '' : e.code)
   const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
   const reset = wbRouteReset(e.reset_at || e.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt, now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
@@ -2681,7 +2707,12 @@ function wbRouteRefusal(status, headers, text) {
   // A model WorkBuddy says is offline (11166) rests alone and never replays (magpie offlineSaid).
   if (String(code) === '11166' || /model \[[^\]\s]{1,200}\] is offline/i.test(text || '')) return { reason: 'model-offline', until: now + 7 * 86400000, scope: 'model', safe: true }
   // A channel / risk rejection stops this request; it never triggers identity changes or replay.
-  if (status === 429) return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
+  if (status === 429) {
+    // Trial not activated: a soft account cooldown (hub soft rate first tier 600 s) until the
+    // caller gets a chance to activate the international trial and retry.
+    if (wbTrialNotActivated(text, code)) return { reason: 'trial-not-activated', until: until || now + WB_TRIAL_ACTIVATION_COOLDOWN_MS, scope: 'account', safe: true, trial: true }
+    return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
+  }
   if (status === 401 && ((code === '12153' && /revoked|invalid_grant/i.test(String(e.message || env.msg || ''))) || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
   if (status === 401 && /invalid_token/i.test(wbRouteHeader(headers, 'www-authenticate'))) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: true }
   return null
@@ -2748,6 +2779,7 @@ const WB_ROUTE_REASON_LABELS = {
   revoked: '会话已吊销',
   restricted: '账号受限',
   'quota-state-capacity': '额度状态容量上限',
+  'trial-not-activated': '试用未激活',
 }
 
 function wbRouteReasonLabel(reason) {
@@ -2840,6 +2872,21 @@ async function wbNormalizeRevokedAccounts() {
   }
 }
 
+/** Clears trial-not-activated blocks for one account after its international trial was activated. */
+async function wbRouteClearTrialBlock(accountId) {
+  if (!accountId) return
+  await wbRouteAtomic(async (d) => {
+    let changed = false
+    for (const key of Object.keys(d.blocks)) {
+      const cut = key.indexOf('|')
+      if (cut < 0 || key.slice(0, cut) !== accountId) continue
+      const b = d.blocks[key]
+      if (b && b.reason === 'trial-not-activated') { delete d.blocks[key]; changed = true }
+    }
+    if (changed) await wbRoutePersist(d)
+  })
+}
+
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
 function wbChatModelLike(model) {
   const m = String(model || '')
@@ -2900,6 +2947,11 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const sticky = turnKey && wbRouteTurns.get(stickyKey)
     let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
     if (chosen) trace.reason = 'same-turn'
+    // A just-activated trial retries the same account instead of rotating away from it.
+    if (!chosen && options.pinAccountId) {
+      chosen = candidates.find((c) => c.a.id === options.pinAccountId)
+      if (chosen) trace.reason = 'trial-retry'
+    }
     if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
     if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
     if (!chosen) {
@@ -3116,7 +3168,7 @@ function wbUpstreamError(status, headers, text, account) {
       error: {
         message: wbScrubText(why, account),
         type: status === 401 ? 'authentication_error' : 'upstream_error',
-        code: env.code !== undefined ? env.code : status,
+        code: wbResponseCode(env) || (env.code !== undefined ? env.code : status),
         ...(env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt ? { reset_at: env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt } : {}),
         ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
       },
@@ -4498,19 +4550,21 @@ async function wbForwardChat(event, body, control) {
   const parts = wbTurnParts(body)
   const turnKey = parts.length ? await wbIdFor('route-turn', wbConversationParts(body, '').concat(['|'], parts), (await wbLoadState()).salt || '') : ''
   const tried = new Set(), attempts = []
-  let fixedBody = body, finalAnswer, initialTrace
+  const trialTried = new Set()
+  let pinAccount = '', fixedBody = body, finalAnswer, initialTrace
   // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
   // by routing and the attempt below.
   const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = control && control.live && control.live.capture ? { ignoreCatalog: true, context: contextStats } : { context: contextStats }
+    const selectOpts = control && control.live && control.live.capture ? { ignoreCatalog: true, context: contextStats, pinAccountId: pinAccount } : { context: contextStats, pinAccountId: pinAccount }
+    pinAccount = ''
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
       return answer
@@ -4525,6 +4579,21 @@ async function wbForwardChat(event, body, control) {
     if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+    // HTTP 429 / 14017 on an international account: activate the trial once, then retry the same account.
+    if (refusal && refusal.trial && wbSite(a.site).ai && !trialTried.has(String(a.uid || a.id))) {
+      trialTried.add(String(a.uid || a.id))
+      const act = await wbActivateIntlTrial(a)
+      if (act && act.activated) {
+        await wbLog('国际版账号 ' + (a.name || a.id) + ' 已自动激活试用（地区 ' + (act.country || '-') + '，' + (act.trial_claimed ? '已领试用包' : act.trial_already ? '试用包已领过' : '未领试用包') + '），重试请求', 'ok', a)
+        attempts[attempts.length - 1].reason = 'trial-activated'
+        await wbRouteClearTrialBlock(a.id).catch(() => {})
+        tried.delete(a.id)
+        pinAccount = a.id
+        n--
+        continue
+      }
+      await wbLog('国际版账号 ' + (a.name || a.id) + ' 试用激活未完成（' + ((act && act.reason) || 'unknown') + '）', 'warn', a)
+    }
     if (refusal) {
       if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
         if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
@@ -5724,13 +5793,15 @@ function wbRelayStatusError(res, kind, phase) {
  */
 async function wbRelayLoop(event, routeBody, control, opts) {
   const tried = new Set()
-  let lastAnswer = null
+  const trialTried = new Set()
+  let pinAccount = '', lastAnswer = null
   const targetModel = opts.liveModel || opts.blockModel || opts.scopeModel
   for (let n = 0; n < 8; n++) {
-    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
+    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel, pinAccountId: pinAccount })
+    pinAccount = ''
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       return lastAnswer
     }
@@ -5740,6 +5811,20 @@ async function wbRelayLoop(event, routeBody, control, opts) {
     const got = await opts.run(a, target)
     if (!got.refusal) return got.answer
     const refusal = got.refusal
+    // HTTP 429 / 14017 on an international account: activate the trial once, then retry the same account.
+    if (refusal.trial && wbSite(a.site).ai && !trialTried.has(String(a.uid || a.id))) {
+      trialTried.add(String(a.uid || a.id))
+      const act = await wbActivateIntlTrial(a)
+      if (act && act.activated) {
+        await wbLog('国际版账号 ' + (a.name || a.id) + ' 已自动激活试用（地区 ' + (act.country || '-') + '，' + (act.trial_claimed ? '已领试用包' : act.trial_already ? '试用包已领过' : '未领试用包') + '），重试请求', 'ok', a)
+        await wbRouteClearTrialBlock(a.id).catch(() => {})
+        tried.delete(a.id)
+        pinAccount = a.id
+        n--
+        continue
+      }
+      await wbLog('国际版账号 ' + (a.name || a.id) + ' 试用激活未完成（' + ((act && act.reason) || 'unknown') + '）', 'warn', a)
+    }
     lastAnswer = got.answer
     if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal)
     // Never rotate after an account-level restriction; explicit safe refusals may try the next account.
@@ -5800,7 +5885,7 @@ async function wbRelayMessages(event, method, control) {
     const target = await wbRouteSelect({ model: 'workbuddy:' + picked.model }, event.path || '', tried, '', { ignoreCatalog: false })
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const st = target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503
+      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503
       wbForwardCountFailure(control.live)
       return lastAnswer || wbAnthropicError(st, target.error)
     }
@@ -7358,6 +7443,110 @@ async function wbReport(account, events, via, salt) {
   if (!channel) return await wbPost(account, '/v2/report', events)
   const stamped = events.map((e) => Object.assign({}, channel.stamp, e))
   return await wbPost(account, '/v2/report', stamped, { channel: via, salt: salt || '' })
+}
+
+// ---- international trial activation (HTTP 429 / code 14017) --------------------------------
+// Ported from workbuddy2api-hub backend/wb_accounts.py activate_intl_trial. Only invoked lazily
+// when an international account actually hits 429 / 14017; never probes healthy accounts.
+const WB_INTL_REGISTER_WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const WB_INTL_REGISTER_WHITELIST = ['SG', 'HK', 'MO', 'MY', 'TH', 'PH', 'ID']
+const WB_INTL_REGISTER_FALLBACK_COUNTRY = { Code: '65', EnName: 'Singapore', IOS2: 'SG' }
+const wbIntlActivateAt = new Map() // uid -> last attempt time (600 s cooldown, same as hub)
+
+async function wbIntlRegisterJson(base, path, token, method, body, extraHeaders) {
+  const headers = Object.assign({
+    'User-Agent': WB_INTL_REGISTER_WEB_UA,
+    Accept: 'application/json, text/plain, */*',
+    'Content-Type': 'application/json',
+    Origin: base,
+    Referer: base + '/',
+    Authorization: 'Bearer ' + token,
+  }, extraHeaders || {})
+  const init = { method: method, headers: headers, timeoutMs: 15000 }
+  if (body !== undefined && body !== null) init.body = JSON.stringify(body)
+  let res
+  try {
+    res = await wbHttp(base + path, init)
+  } catch (e) {
+    return { status: 0, body: {}, error: e && e.message ? e.message : String(e) }
+  }
+  const raw = res && typeof res.body === 'string' ? res.body : ''
+  const parsed = wbJsonParse(raw)
+  const obj = parsed.ok && parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value) ? parsed.value : {}
+  return { status: Number(res && res.status) || 0, body: obj }
+}
+
+/**
+ * Activates an international account's region + one-time trial pack after 429 / 14017.
+ * Flow (wb_accounts.py): GET overseas user/register?userId=uid; when it asks for a region
+ * (code 500 / "region required"): POST /billing/area/get-country-code {filterForbidden:1},
+ * POST /console/login/account with country attributes, GET register again (must be code 200);
+ * then POST /billing/ide/trial (code 0 claimed, 14051 already claimed, failures don't block).
+ */
+async function wbActivateIntlTrial(account, opts) {
+  const force = !!(opts && opts.force)
+  const site = wbSite(account && account.site)
+  const uid = String((account && account.uid) || '').trim()
+  const token = String((account && account.access) || '').trim()
+  if (!site.ai) return { ok: false, activated: false, reason: 'not_intl' }
+  if (!uid || !token) return { ok: false, activated: false, reason: 'missing_credentials' }
+  const now = Date.now()
+  const last = wbIntlActivateAt.get(uid) || 0
+  if (!force && now - last < WB_TRIAL_ACTIVATION_COOLDOWN_MS) return { ok: false, activated: false, reason: 'cooldown' }
+  wbIntlActivateAt.set(uid, now)
+  const base = String(site.billing || site.origin || 'https://www.workbuddy.ai').replace(/\/+$/, '')
+  const regPath = '/auth/realms/copilot/overseas/user/register?userId=' + encodeURIComponent(uid)
+  const uidHeader = { 'X-User-Id': uid }
+  const first = await wbIntlRegisterJson(base, regPath, token, 'GET', null, uidHeader)
+  if (first.error) return { ok: false, activated: false, reason: 'register_check_error: ' + first.error }
+  const code = first.body.code
+  const msg = String(first.body.msg || '')
+  let countryUsed = ''
+  if (Number(code) !== 200) {
+    const needsRegion = Number(code) === 500 || msg.toLowerCase().indexOf('region required') >= 0
+    if (!needsRegion) return { ok: false, activated: false, reason: 'register_failed(http=' + first.status + ',code=' + code + ',msg=' + msg.slice(0, 120) + ')' }
+    let chosen = Object.assign({}, WB_INTL_REGISTER_FALLBACK_COUNTRY)
+    const gotCountries = await wbIntlRegisterJson(base, '/billing/area/get-country-code', token, 'POST', { filterForbidden: 1 })
+    if (gotCountries.status === 200 && Number(gotCountries.body.code) === 0) {
+      let inner = gotCountries.body.data
+      if (typeof inner === 'string') {
+        const parsedInner = wbJsonParse(inner)
+        inner = parsedInner.ok ? parsedInner.value : null
+      }
+      const list = inner && typeof inner === 'object' && inner.data && Array.isArray(inner.data.list) ? inner.data.list : null
+      if (list) {
+        const byIso = {}
+        for (const c of list) if (c && typeof c === 'object') byIso[String(c.IOS2 || '').toUpperCase()] = c
+        for (const iso of WB_INTL_REGISTER_WHITELIST) {
+          const item = byIso[iso]
+          if (item && item.Code && item.EnName) {
+            chosen = { Code: String(item.Code), EnName: String(item.EnName), IOS2: iso }
+            break
+          }
+        }
+      }
+    }
+    const submitted = await wbIntlRegisterJson(base, '/console/login/account', token, 'POST', {
+      attributes: { countryCode: [chosen.Code], countryFullName: [chosen.EnName], countryName: [chosen.IOS2] },
+    })
+    if (submitted.error) return { ok: false, activated: false, reason: 'submit_region_error: ' + submitted.error }
+    const sc = submitted.body.code
+    if (submitted.status !== 200 || !(sc === undefined || sc === null || Number(sc) === 0)) {
+      return { ok: false, activated: false, reason: 'submit_region_failed(http=' + submitted.status + ',code=' + sc + ')' }
+    }
+    countryUsed = chosen.IOS2
+    const again = await wbIntlRegisterJson(base, regPath, token, 'GET', null, uidHeader)
+    if (again.error) return { ok: false, activated: false, reason: 'register_retry_error: ' + again.error }
+    if (Number(again.body.code) !== 200) {
+      return { ok: false, activated: false, reason: 'register_still_failed(http=' + again.status + ',code=' + again.body.code + ',msg=' + String(again.body.msg || '').slice(0, 120) + ')' }
+    }
+  }
+  let trialClaimed = false, trialAlready = false
+  const trial = await wbIntlRegisterJson(base, '/billing/ide/trial', token, 'POST', {}, { 'X-User-Id': uid, 'X-Domain': 'www.workbuddy.ai' })
+  const tcode = trial.body.code
+  if (trial.status === 200 && Number(tcode) === 0) trialClaimed = true
+  else if (Number(tcode) === 14051) trialAlready = true
+  return { ok: true, activated: true, country: countryUsed, trial_claimed: trialClaimed, trial_already: trialAlready }
 }
 
 // ---- 50-tasks.js ----

@@ -154,7 +154,7 @@ function wbUpstreamError(status, headers, text, account) {
       error: {
         message: wbScrubText(why, account),
         type: status === 401 ? 'authentication_error' : 'upstream_error',
-        code: env.code !== undefined ? env.code : status,
+        code: wbResponseCode(env) || (env.code !== undefined ? env.code : status),
         ...(env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt ? { reset_at: env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt } : {}),
         ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
       },
@@ -1536,19 +1536,21 @@ async function wbForwardChat(event, body, control) {
   const parts = wbTurnParts(body)
   const turnKey = parts.length ? await wbIdFor('route-turn', wbConversationParts(body, '').concat(['|'], parts), (await wbLoadState()).salt || '') : ''
   const tried = new Set(), attempts = []
-  let fixedBody = body, finalAnswer, initialTrace
+  const trialTried = new Set()
+  let pinAccount = '', fixedBody = body, finalAnswer, initialTrace
   // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
   // by routing and the attempt below.
   const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = control && control.live && control.live.capture ? { ignoreCatalog: true, context: contextStats } : { context: contextStats }
+    const selectOpts = control && control.live && control.live.capture ? { ignoreCatalog: true, context: contextStats, pinAccountId: pinAccount } : { context: contextStats, pinAccountId: pinAccount }
+    pinAccount = ''
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
       return answer
@@ -1563,6 +1565,21 @@ async function wbForwardChat(event, body, control) {
     if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+    // HTTP 429 / 14017 on an international account: activate the trial once, then retry the same account.
+    if (refusal && refusal.trial && wbSite(a.site).ai && !trialTried.has(String(a.uid || a.id))) {
+      trialTried.add(String(a.uid || a.id))
+      const act = await wbActivateIntlTrial(a)
+      if (act && act.activated) {
+        await wbLog('国际版账号 ' + (a.name || a.id) + ' 已自动激活试用（地区 ' + (act.country || '-') + '，' + (act.trial_claimed ? '已领试用包' : act.trial_already ? '试用包已领过' : '未领试用包') + '），重试请求', 'ok', a)
+        attempts[attempts.length - 1].reason = 'trial-activated'
+        await wbRouteClearTrialBlock(a.id).catch(() => {})
+        tried.delete(a.id)
+        pinAccount = a.id
+        n--
+        continue
+      }
+      await wbLog('国际版账号 ' + (a.name || a.id) + ' 试用激活未完成（' + ((act && act.reason) || 'unknown') + '）', 'warn', a)
+    }
     if (refusal) {
       if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
         if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))

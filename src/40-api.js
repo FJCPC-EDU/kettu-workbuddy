@@ -609,3 +609,107 @@ async function wbReport(account, events, via, salt) {
   const stamped = events.map((e) => Object.assign({}, channel.stamp, e))
   return await wbPost(account, '/v2/report', stamped, { channel: via, salt: salt || '' })
 }
+
+// ---- international trial activation (HTTP 429 / code 14017) --------------------------------
+// Ported from workbuddy2api-hub backend/wb_accounts.py activate_intl_trial. Only invoked lazily
+// when an international account actually hits 429 / 14017; never probes healthy accounts.
+const WB_INTL_REGISTER_WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const WB_INTL_REGISTER_WHITELIST = ['SG', 'HK', 'MO', 'MY', 'TH', 'PH', 'ID']
+const WB_INTL_REGISTER_FALLBACK_COUNTRY = { Code: '65', EnName: 'Singapore', IOS2: 'SG' }
+const wbIntlActivateAt = new Map() // uid -> last attempt time (600 s cooldown, same as hub)
+
+async function wbIntlRegisterJson(base, path, token, method, body, extraHeaders) {
+  const headers = Object.assign({
+    'User-Agent': WB_INTL_REGISTER_WEB_UA,
+    Accept: 'application/json, text/plain, */*',
+    'Content-Type': 'application/json',
+    Origin: base,
+    Referer: base + '/',
+    Authorization: 'Bearer ' + token,
+  }, extraHeaders || {})
+  const init = { method: method, headers: headers, timeoutMs: 15000 }
+  if (body !== undefined && body !== null) init.body = JSON.stringify(body)
+  let res
+  try {
+    res = await wbHttp(base + path, init)
+  } catch (e) {
+    return { status: 0, body: {}, error: e && e.message ? e.message : String(e) }
+  }
+  const raw = res && typeof res.body === 'string' ? res.body : ''
+  const parsed = wbJsonParse(raw)
+  const obj = parsed.ok && parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value) ? parsed.value : {}
+  return { status: Number(res && res.status) || 0, body: obj }
+}
+
+/**
+ * Activates an international account's region + one-time trial pack after 429 / 14017.
+ * Flow (wb_accounts.py): GET overseas user/register?userId=uid; when it asks for a region
+ * (code 500 / "region required"): POST /billing/area/get-country-code {filterForbidden:1},
+ * POST /console/login/account with country attributes, GET register again (must be code 200);
+ * then POST /billing/ide/trial (code 0 claimed, 14051 already claimed, failures don't block).
+ */
+async function wbActivateIntlTrial(account, opts) {
+  const force = !!(opts && opts.force)
+  const site = wbSite(account && account.site)
+  const uid = String((account && account.uid) || '').trim()
+  const token = String((account && account.access) || '').trim()
+  if (!site.ai) return { ok: false, activated: false, reason: 'not_intl' }
+  if (!uid || !token) return { ok: false, activated: false, reason: 'missing_credentials' }
+  const now = Date.now()
+  const last = wbIntlActivateAt.get(uid) || 0
+  if (!force && now - last < WB_TRIAL_ACTIVATION_COOLDOWN_MS) return { ok: false, activated: false, reason: 'cooldown' }
+  wbIntlActivateAt.set(uid, now)
+  const base = String(site.billing || site.origin || 'https://www.workbuddy.ai').replace(/\/+$/, '')
+  const regPath = '/auth/realms/copilot/overseas/user/register?userId=' + encodeURIComponent(uid)
+  const uidHeader = { 'X-User-Id': uid }
+  const first = await wbIntlRegisterJson(base, regPath, token, 'GET', null, uidHeader)
+  if (first.error) return { ok: false, activated: false, reason: 'register_check_error: ' + first.error }
+  const code = first.body.code
+  const msg = String(first.body.msg || '')
+  let countryUsed = ''
+  if (Number(code) !== 200) {
+    const needsRegion = Number(code) === 500 || msg.toLowerCase().indexOf('region required') >= 0
+    if (!needsRegion) return { ok: false, activated: false, reason: 'register_failed(http=' + first.status + ',code=' + code + ',msg=' + msg.slice(0, 120) + ')' }
+    let chosen = Object.assign({}, WB_INTL_REGISTER_FALLBACK_COUNTRY)
+    const gotCountries = await wbIntlRegisterJson(base, '/billing/area/get-country-code', token, 'POST', { filterForbidden: 1 })
+    if (gotCountries.status === 200 && Number(gotCountries.body.code) === 0) {
+      let inner = gotCountries.body.data
+      if (typeof inner === 'string') {
+        const parsedInner = wbJsonParse(inner)
+        inner = parsedInner.ok ? parsedInner.value : null
+      }
+      const list = inner && typeof inner === 'object' && inner.data && Array.isArray(inner.data.list) ? inner.data.list : null
+      if (list) {
+        const byIso = {}
+        for (const c of list) if (c && typeof c === 'object') byIso[String(c.IOS2 || '').toUpperCase()] = c
+        for (const iso of WB_INTL_REGISTER_WHITELIST) {
+          const item = byIso[iso]
+          if (item && item.Code && item.EnName) {
+            chosen = { Code: String(item.Code), EnName: String(item.EnName), IOS2: iso }
+            break
+          }
+        }
+      }
+    }
+    const submitted = await wbIntlRegisterJson(base, '/console/login/account', token, 'POST', {
+      attributes: { countryCode: [chosen.Code], countryFullName: [chosen.EnName], countryName: [chosen.IOS2] },
+    })
+    if (submitted.error) return { ok: false, activated: false, reason: 'submit_region_error: ' + submitted.error }
+    const sc = submitted.body.code
+    if (submitted.status !== 200 || !(sc === undefined || sc === null || Number(sc) === 0)) {
+      return { ok: false, activated: false, reason: 'submit_region_failed(http=' + submitted.status + ',code=' + sc + ')' }
+    }
+    countryUsed = chosen.IOS2
+    const again = await wbIntlRegisterJson(base, regPath, token, 'GET', null, uidHeader)
+    if (again.error) return { ok: false, activated: false, reason: 'register_retry_error: ' + again.error }
+    if (Number(again.body.code) !== 200) {
+      return { ok: false, activated: false, reason: 'register_still_failed(http=' + again.status + ',code=' + again.body.code + ',msg=' + String(again.body.msg || '').slice(0, 120) + ')' }
+    }
+  }
+  let trialClaimed = false, trialAlready = false
+  const trial = await wbIntlRegisterJson(base, '/billing/ide/trial', token, 'POST', {}, { 'X-User-Id': uid, 'X-Domain': 'www.workbuddy.ai' })
+  const tcode = trial.body.code
+  if (trial.status === 200 && Number(tcode) === 0) trialClaimed = true
+  else if (Number(tcode) === 14051) trialAlready = true
+  return { ok: true, activated: true, country: countryUsed, trial_claimed: trialClaimed, trial_already: trialAlready }
+}

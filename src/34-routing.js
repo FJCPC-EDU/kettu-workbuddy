@@ -90,7 +90,7 @@ function wbRouteReset(value, now) {
 function wbRouteRefusal(status, headers, text) {
   const parsed = wbJsonParse(text || ''), env = parsed.ok && parsed.value || {}
   const e = env.error && typeof env.error === 'object' ? env.error : env
-  const code = String(e.code === undefined ? env.code || '' : e.code)
+  const code = wbResponseCode(parsed.ok ? parsed.value : null) || String(e.code === undefined ? env.code || '' : e.code)
   const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
   const reset = wbRouteReset(e.reset_at || e.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt, now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
@@ -100,7 +100,12 @@ function wbRouteRefusal(status, headers, text) {
   // A model WorkBuddy says is offline (11166) rests alone and never replays (magpie offlineSaid).
   if (String(code) === '11166' || /model \[[^\]\s]{1,200}\] is offline/i.test(text || '')) return { reason: 'model-offline', until: now + 7 * 86400000, scope: 'model', safe: true }
   // A channel / risk rejection stops this request; it never triggers identity changes or replay.
-  if (status === 429) return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
+  if (status === 429) {
+    // Trial not activated: a soft account cooldown (hub soft rate first tier 600 s) until the
+    // caller gets a chance to activate the international trial and retry.
+    if (wbTrialNotActivated(text, code)) return { reason: 'trial-not-activated', until: until || now + WB_TRIAL_ACTIVATION_COOLDOWN_MS, scope: 'account', safe: true, trial: true }
+    return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
+  }
   if (status === 401 && ((code === '12153' && /revoked|invalid_grant/i.test(String(e.message || env.msg || ''))) || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
   if (status === 401 && /invalid_token/i.test(wbRouteHeader(headers, 'www-authenticate'))) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: true }
   return null
@@ -167,6 +172,7 @@ const WB_ROUTE_REASON_LABELS = {
   revoked: '会话已吊销',
   restricted: '账号受限',
   'quota-state-capacity': '额度状态容量上限',
+  'trial-not-activated': '试用未激活',
 }
 
 function wbRouteReasonLabel(reason) {
@@ -259,6 +265,21 @@ async function wbNormalizeRevokedAccounts() {
   }
 }
 
+/** Clears trial-not-activated blocks for one account after its international trial was activated. */
+async function wbRouteClearTrialBlock(accountId) {
+  if (!accountId) return
+  await wbRouteAtomic(async (d) => {
+    let changed = false
+    for (const key of Object.keys(d.blocks)) {
+      const cut = key.indexOf('|')
+      if (cut < 0 || key.slice(0, cut) !== accountId) continue
+      const b = d.blocks[key]
+      if (b && b.reason === 'trial-not-activated') { delete d.blocks[key]; changed = true }
+    }
+    if (changed) await wbRoutePersist(d)
+  })
+}
+
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
 function wbChatModelLike(model) {
   const m = String(model || '')
@@ -319,6 +340,11 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const sticky = turnKey && wbRouteTurns.get(stickyKey)
     let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
     if (chosen) trace.reason = 'same-turn'
+    // A just-activated trial retries the same account instead of rotating away from it.
+    if (!chosen && options.pinAccountId) {
+      chosen = candidates.find((c) => c.a.id === options.pinAccountId)
+      if (chosen) trace.reason = 'trial-retry'
+    }
     if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
     if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
     if (!chosen) {

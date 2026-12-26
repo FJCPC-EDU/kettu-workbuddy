@@ -145,6 +145,32 @@ function wbDueSlot(times, now) {
   return due
 }
 
+// Upstream HTTP 429 / code 14017: an international account has not finished its
+// region + trial activation yet (hub wb_accounts.py TRIAL_NOT_ACTIVATED_CODE).
+const WB_TRIAL_NOT_ACTIVATED_CODE = 14017
+const WB_TRIAL_ACTIVATION_COOLDOWN_MS = 600000
+
+/** The numeric/string code of a JSON response envelope: top-level, error.code, error.data.code or data.code. */
+function wbResponseCode(env) {
+  if (!env || typeof env !== 'object') return ''
+  const pick = (o) => (o && typeof o === 'object' && o.code !== undefined && o.code !== null ? String(o.code) : '')
+  const top = pick(env)
+  if (top) return top
+  if (env.error && typeof env.error === 'object') {
+    const ec = pick(env.error)
+    if (ec) return ec
+    if (env.error.data) { const edc = pick(env.error.data); if (edc) return edc }
+  }
+  if (env.data) return pick(env.data)
+  return ''
+}
+
+/** True when a 429 body says an international trial account is not activated (14017 or its wording). */
+function wbTrialNotActivated(text, code) {
+  if (String(code === undefined ? '' : code) === String(WB_TRIAL_NOT_ACTIVATED_CODE)) return true
+  return /trial version is not yet activated/i.test(String(text || ''))
+}
+
 function wbJsonParse(text) {
   try {
     return { ok: true, value: JSON.parse(text) }

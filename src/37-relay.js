@@ -166,13 +166,15 @@ function wbRelayStatusError(res, kind, phase) {
  */
 async function wbRelayLoop(event, routeBody, control, opts) {
   const tried = new Set()
-  let lastAnswer = null
+  const trialTried = new Set()
+  let pinAccount = '', lastAnswer = null
   const targetModel = opts.liveModel || opts.blockModel || opts.scopeModel
   for (let n = 0; n < 8; n++) {
-    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
+    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel, pinAccountId: pinAccount })
+    pinAccount = ''
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       return lastAnswer
     }
@@ -182,6 +184,20 @@ async function wbRelayLoop(event, routeBody, control, opts) {
     const got = await opts.run(a, target)
     if (!got.refusal) return got.answer
     const refusal = got.refusal
+    // HTTP 429 / 14017 on an international account: activate the trial once, then retry the same account.
+    if (refusal.trial && wbSite(a.site).ai && !trialTried.has(String(a.uid || a.id))) {
+      trialTried.add(String(a.uid || a.id))
+      const act = await wbActivateIntlTrial(a)
+      if (act && act.activated) {
+        await wbLog('国际版账号 ' + (a.name || a.id) + ' 已自动激活试用（地区 ' + (act.country || '-') + '，' + (act.trial_claimed ? '已领试用包' : act.trial_already ? '试用包已领过' : '未领试用包') + '），重试请求', 'ok', a)
+        await wbRouteClearTrialBlock(a.id).catch(() => {})
+        tried.delete(a.id)
+        pinAccount = a.id
+        n--
+        continue
+      }
+      await wbLog('国际版账号 ' + (a.name || a.id) + ' 试用激活未完成（' + ((act && act.reason) || 'unknown') + '）', 'warn', a)
+    }
     lastAnswer = got.answer
     if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal)
     // Never rotate after an account-level restriction; explicit safe refusals may try the next account.
@@ -242,7 +258,7 @@ async function wbRelayMessages(event, method, control) {
     const target = await wbRouteSelect({ model: 'workbuddy:' + picked.model }, event.path || '', tried, '', { ignoreCatalog: false })
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const st = target.trace.skips.some((a) => ['rate-limit', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503
+      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503
       wbForwardCountFailure(control.live)
       return lastAnswer || wbAnthropicError(st, target.error)
     }
