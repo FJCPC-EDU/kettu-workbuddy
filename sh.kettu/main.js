@@ -6373,6 +6373,19 @@ async function wbMediaTasksLoad() {
   if (wbMediaTasksMem) return wbMediaTasksMem
   const saved = await wbStoreGet(WB_MEDIA_TASKS_KEY, [])
   wbMediaTasksMem = Array.isArray(saved) ? saved.filter((t) => t && t.id) : []
+  // A "submitting" row left in storage means the plugin stopped while the submit request
+  // was in flight: the upstream may already have accepted and billed it (hub media tasks
+  // loads those rows as lost for the same reason).
+  let stale = false
+  for (const t of wbMediaTasksMem) {
+    if (t.status === 'submitting') {
+      t.status = 'lost'
+      t.error = '提交过程中插件重载，上游可能已扣费，请先确认再重试'
+      t.completed_at = Math.floor(Date.now() / 1000)
+      stale = true
+    }
+  }
+  if (stale) await wbMediaTasksSave()
   return wbMediaTasksMem
 }
 
@@ -6390,7 +6403,20 @@ async function wbMediaTasksSave() {
 }
 
 function wbMediaTasksActive() {
-  return (wbMediaTasksMem || []).filter((t) => t.status === 'queued' || t.status === 'running')
+  // submitting (reserved before the upstream call), queued and running all hold a slot.
+  return (wbMediaTasksMem || []).filter((t) => t.status === 'submitting' || t.status === 'queued' || t.status === 'running')
+}
+
+/** Bounded sha256 fingerprint of one video submission (never stores the prompt/image itself). */
+async function wbVideoFingerprint(model, upstreamBody) {
+  const text = JSON.stringify(upstreamBody || {})
+  const desc = text.length > 300000 ? model + '|' + text.length + '|' + text.slice(0, 2000) + '|' + text.slice(-4000) : model + '|' + text
+  try {
+    const digest = await kettu.call('crypto.sha256', { data: desc })
+    return String(digest && digest.hex ? digest.hex : '').slice(0, 64)
+  } catch (e) {
+    return ''
+  }
 }
 
 async function wbMediaTasksListPublic() {
@@ -6485,9 +6511,9 @@ async function wbRelayVideoSubmit(event, method, control) {
   wbLiveUpdate(control.live, { kind: 'video', requestedModel: String(body.model || ''), stream: false })
   let picked
   try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbErrorResponse(400, e.message) }
-  const list = await wbMediaTasksLoad()
-  const active = wbMediaTasksActive()
-  if (active.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + active.length + ' 条未完成）；等一会儿再试')
+  await wbMediaTasksLoad()
+  const earlyActive = wbMediaTasksActive()
+  if (earlyActive.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + earlyActive.length + ' 条未完成）；等一会儿再试')
   const image = body.image || body.input_reference
   const refs = (() => { try { return wbReferenceList(body, 'reference_images') } catch (e) { return [] } })()
   const tag = image || refs.length ? 'image-to-video' : 'text-to-video'
@@ -6510,63 +6536,108 @@ async function wbRelayVideoSubmit(event, method, control) {
   if (typeof image === 'string' && !wbImageInputOk(image)) return wbErrorResponse(400, 'image 只接受 data:image/*;base64,... 或公网 http(s) URL')
   wbLiveUpdate(control.live, { model: modelRow.id, site: picked.siteId || 'workbuddy', modelRequested: String(body.model || '') })
   const startedAt = Date.now()
-  const activeCount = active.length
-  if (activeCount >= WB_MEDIA_CONCURRENCY) return wbErrorResponse(429, '同时进行的生视频任务已达上限 ' + WB_MEDIA_CONCURRENCY + '，请先等待已有任务完成')
-  const answer = await wbRelayLoop(event, { model: picked.siteId ? picked.siteId + ':' + modelRow.id : modelRow.id }, control, {
-    scopeModel: 'media:video',
-    blockModel: modelRow.id,
-    liveModel: modelRow.id,
-    run: async (account, target) => {
-      try {
-        const res = await wbRelayAuthed(account, 'video', async (a, st) => ({
-          url: st.endpoint + '/v2/videos/generations',
-          payload: upstreamBody,
-          model: modelRow.id,
-          timeoutMs: 45000,
-        }))
-        if (res.status >= 400) {
-          const f = wbRelayStatusError(res, 'video', 'submit')
-          const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
-          if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal)
-          // Submission 4xx means no task was created and no credit was spent (rejected).
-          const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
-          return { refusal: refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
+  // Idempotency: an identical submission that is still in flight or unfinished returns the
+  // existing task instead of creating (and charging for) a second one.
+  const fingerprint = await wbVideoFingerprint(modelRow.id, upstreamBody)
+  // Authoritative limit check and slot reservation run in one synchronous block after this
+  // load, so a concurrent request can never slip past the gate before the slot is taken.
+  // The submitting row is saved before any upstream call (hub marks the task submitting
+  // and persists it for the same reason).
+  const tasks = await wbMediaTasksLoad()
+  const activeNow = wbMediaTasksActive()
+  if (fingerprint) {
+    const same = activeNow.find((t) => t.submit_fingerprint === fingerprint)
+    if (same) return wbMediaJson(202, wbPublicMediaTask(same))
+  }
+  if (activeNow.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + activeNow.length + ' 条未完成）；等一会儿再试')
+  if (activeNow.length >= WB_MEDIA_CONCURRENCY) return wbErrorResponse(429, '同时进行的生视频任务已达上限 ' + WB_MEDIA_CONCURRENCY + '，请先等待已有任务完成')
+  const createdAt = Math.floor(Date.now() / 1000)
+  const placeholder = {
+    id: 'video_' + createdAt.toString(36) + '_' + (++wbMediaTaskSeq).toString(36) + '_' + (Date.now() % 0x100000).toString(36),
+    upstreamId: '',
+    accountId: '',
+    site: picked.siteId || 'workbuddy',
+    model: modelRow.id,
+    status: 'submitting',
+    created_at: createdAt,
+    seconds: params.seconds,
+    resolution: params.resolution || '',
+    aspect_ratio: params.aspect_ratio || '',
+    enable_audio: params.enable_audio,
+    image_to_video: params.image_to_video,
+    prompt_len: String(body.prompt || '').length,
+    warnings: params.warnings || [],
+    lastPollAt: 0,
+    credit: undefined,
+    videos: [],
+    error: '',
+    completed_at: null,
+    submit_fingerprint: fingerprint,
+  }
+  tasks.push(placeholder)
+  await wbMediaTasksSave()
+  // ambiguous: the upstream may have accepted (and billed) the task even though no task id
+  // reached us (5xx, transport error, unreadable 2xx answer). Clean 4xx rejections are not.
+  let ambiguous = false
+  let answer
+  try {
+    answer = await wbRelayLoop(event, { model: picked.siteId ? picked.siteId + ':' + modelRow.id : modelRow.id }, control, {
+      scopeModel: 'media:video',
+      blockModel: modelRow.id,
+      liveModel: modelRow.id,
+      run: async (account, target) => {
+        try {
+          const res = await wbRelayAuthed(account, 'video', async (a, st) => ({
+            url: st.endpoint + '/v2/videos/generations',
+            payload: upstreamBody,
+            model: modelRow.id,
+            timeoutMs: 45000,
+          }))
+          if (res.status >= 400) {
+            const f = wbRelayStatusError(res, 'video', 'submit')
+            if (f.code === 'UPSTREAM') ambiguous = true
+            const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
+            if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal)
+            // Submission 4xx means no task was created and no credit was spent (rejected).
+            const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
+            return { refusal: refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
+          }
+          const env = wbJsonParse(res.text || '')
+          let sub
+          try { sub = wbParseVideoSubmission(env.ok ? env.value : null) } catch (e) {
+            ambiguous = true
+            return { answer: wbMediaErrAnswer({ code: e.mediaCode || 'UPSTREAM', status: e.status || 502, message: e.message }) }
+          }
+          const now = Date.now()
+          // Fill the reserved row in place: one request creates exactly one task id.
+          placeholder.upstreamId = sub.taskId
+          placeholder.accountId = (res.account || account).id
+          placeholder.status = 'queued'
+          placeholder.created_at = Math.floor(now / 1000)
+          await wbMediaTasksSave()
+          if (target && control.live) wbLiveUpdate(control.live, { accountName: account.name || account.id, uidTail: String(account.uid || '').slice(-6) }, account)
+          return { answer: wbMediaJson(202, wbPublicMediaTask(placeholder)) }
+        } catch (e) {
+          ambiguous = true
+          return { answer: wbErrorResponse(e.network ? 502 : e.status || 502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account)) }
         }
-        const env = wbJsonParse(res.text || '')
-        let sub
-        try { sub = wbParseVideoSubmission(env.ok ? env.value : null) } catch (e) { return { answer: wbMediaErrAnswer({ code: e.mediaCode || 'UPSTREAM', status: e.status || 502, message: e.message }) } }
-        const now = Date.now()
-        const task = {
-          id: 'video_' + (await wbRandomHex(16)) + (++wbMediaTaskSeq).toString(16),
-          upstreamId: sub.taskId,
-          accountId: (res.account || account).id,
-          site: picked.siteId || 'workbuddy',
-          model: modelRow.id,
-          status: 'queued',
-          created_at: Math.floor(now / 1000),
-          seconds: params.seconds,
-          resolution: params.resolution || '',
-          aspect_ratio: params.aspect_ratio || '',
-          enable_audio: params.enable_audio,
-          image_to_video: params.image_to_video,
-          prompt_len: String(body.prompt || '').length,
-          warnings: params.warnings || [],
-          lastPollAt: 0,
-          credit: undefined,
-          videos: [],
-          error: '',
-          completed_at: null,
-        }
-        const tasks = await wbMediaTasksLoad()
-        tasks.push(task)
-        await wbMediaTasksSave()
-        if (target && control.live) wbLiveUpdate(control.live, { accountName: account.name || account.id, uidTail: String(account.uid || '').slice(-6) }, account)
-        return { answer: wbMediaJson(202, wbPublicMediaTask(task)) }
-      } catch (e) {
-        return { answer: wbErrorResponse(e.network ? 502 : e.status || 502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account)) }
-      }
-    },
-  })
+      },
+    })
+  } catch (e) {
+    ambiguous = true
+    answer = wbErrorResponse(e && e.status === 504 ? 504 : 502, 'WorkBuddy 连接失败：' + wbScrubText((e && e.message) || String(e), null))
+  }
+  if (placeholder.status === 'submitting') {
+    if (ambiguous) {
+      placeholder.status = 'failed'
+      placeholder.error = '提交结果不确定（上游可能已受理并扣费），请先确认再重试'
+      placeholder.completed_at = Math.floor(Date.now() / 1000)
+    } else {
+      const idx = (wbMediaTasksMem || []).indexOf(placeholder)
+      if (idx >= 0) wbMediaTasksMem.splice(idx, 1)
+    }
+    await wbMediaTasksSave()
+  }
   wbLiveUpdate(control.live, { outputChars: 0, durationMs: Date.now() - startedAt })
   return answer
 }
