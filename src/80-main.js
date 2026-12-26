@@ -175,6 +175,48 @@ kettu.on('action.run', ({ action }) => {
   if (action === 'open') return { open: { view: 'panel' } }
 })
 
+// ---- statusbar.item slot: total remaining credits and today's used credits -------
+
+const WB_STATUS_SLOT_ID = 'credits-summary'
+const WB_STATUS_SLOT_REFRESH_SECONDS = 60
+
+function wbStatusSlotCredits(accounts) {
+  let sum = 0
+  for (const account of accounts || []) {
+    const credits = account && account.credits
+    if (!credits) continue
+    const value = Number(credits.total)
+    if (Number.isFinite(value)) sum += value
+  }
+  return Math.round(sum * 100) / 100
+}
+
+/** The SlotItem for the row under the composer: cached account credits and today's used credits
+ *  only, no percentage or progress bar, no request, no storage write. Null with no accounts. */
+async function wbStatusSlotItem(request) {
+  if (!request || request.slot !== 'statusbar.item' || request.id !== WB_STATUS_SLOT_ID) return undefined
+  let en = false
+  try {
+    en = /^en/i.test(String(request.locale || 'zh-CN'))
+    const [accounts, credit] = await Promise.all([wbListAccounts(), wbCreditTodayLight()])
+    if (!accounts.length) return null
+    const left = String(wbStatusSlotCredits(accounts))
+    const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
+    const text = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, 80)
+    return { text: text, tone: 'neutral', open: { view: 'panel' }, refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS }
+  } catch (e) {
+    return {
+      text: en ? 'WorkBuddy credits' : 'WorkBuddy 积分',
+      value: en ? 'Unavailable' : '读取失败',
+      tone: 'danger',
+      open: { view: 'panel' },
+      refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,
+    }
+  }
+}
+
+kettu.on('slot.item', (request) => wbStatusSlotItem(request))
+
 // Clients that do not draw the live usage page (phones, older builds) get this native list,
 // read from the same wbSidebarUsage() summary as the page's usage.poll.
 async function wbSidebarUsageFallback() {

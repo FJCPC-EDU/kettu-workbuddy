@@ -4,6 +4,11 @@
 
 （下个版本）
 
+## 0.4.16 — 2026-12-26（未发布）
+
+- **输入框下方积分条**：新增 `statusbar.item` 槽位条目 `credits-summary`（沿用 `./sh.kettu/icon.svg`，不新增权限）与 `slot.item` 监听：显示所有账号**总剩余积分**（与面板「积分合计」同口径：有限 `credits.total` 求和、缺失按 0、两位取整）与**今日已用积分**（与侧栏用量 / 面板「今日已用积分（合计）」同口径：`credit-daily` 优先，缺失时按 `wbCreditSeed` 从当日 live 行汇总，北京时间自然日），中英双语，只有数值，不含百分比或进度条；`tone: 'neutral'`、`open: { view: 'panel' }`（点击打开 WorkBuddy 面板）、`refreshSeconds: 60`。没有登录账号时返回 `null` 不占位；读取失败被捕获并返回简短兜底（`WorkBuddy 积分` / `读取失败`，`tone: 'danger'`），不会让 `slot.item` 抛错。新增轻量 `wbCreditTodayLight()`（`src/34-live.js`）：只读内存 / 已存 `credit-daily`，必要时才读 `forward-live` 种子，不触发 `wbLiveInit`、不发请求、不写存储；`slot.item` 仅读 `wbListAccounts()` 与 `wbCreditTodayLight()`。
+- 文档：`plugin.json` 中英文 `about` 增加「输入框下方」条目说明（英文 about 精简后仍 ≤ 4000 字符），`README.md` 同步。版本 0.4.15 → 0.4.16；同步 `plugin.json`、`package.json`、`src/00-core.js`、`scripts/preview.mjs` 与重新生成的 `sh.kettu/main.js`。新增 `test/statusbar-slot.test.mjs`。
+
 ## 0.4.15 — 2026-12-26（未发布）
 
 - **P0 修复 QuickJS 2 秒事件时限崩溃**：长上下文（数 MB）流式聊天在插件宿主里同步超时导致插件被禁用。根因是 QuickJS 解释执行的逐字符循环：`wbEstimateTokens`（每字计数，2.7 MB 约 1.8–3.7 秒）在路由与聊天尝试里各算一次（同一事件内约 2 秒）、`wbForwardBytes`（逐字 UTF-8 字节统计）、`wbUnflag` 逐条正则替换，以及非流式 SSE 合并反复从头扫描增长字符串（O(n²)）。改为 ASCII 快路径 + 正则计数 `wbEstimateTokens`、正则精确 `wbForwardBytes`、单遍合并正则 `wbUnflagged`、有界签名哈希、共享上下文统计（每请求只算一次）、增量 SSE 行切分与增量 OpenAI/Anthropic 合并（`wbSseLines` / `wbJoinState` / `wbAnthropicJoinState` / `wbSseFeed`）以及大请求体大小判断短路；协议行为与既有测试不变。新增 `test/forward-stress.test.mjs`（多 MB 请求体、超长 SSE、巨型单行、bodyHandle、上下文公式、unflag 等价），并用真实 QuickJS 宿主脚本核对单步事件耗时由 >2000 ms 降至约 200–630 ms。

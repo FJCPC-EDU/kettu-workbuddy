@@ -51,7 +51,7 @@ const demoTaskList = {
   ],
 }
 const snapshot = {
-  version: '0.4.15',
+  version: '0.4.16',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },

@@ -212,6 +212,24 @@ function wbCreditPublic() {
   return { day: day, total: cur.total, estimated: cur.estimated, count: cur.count, byAccount: byAccount, byKind: byKind }
 }
 
+/** Today's used credits for a lightweight reader (the composer statusbar slot): the in-memory
+ *  daily record when loaded, else the saved record, else the same row seed as wbUsageCreditToday.
+ *  Never starts a live init, never sends a request and never writes storage. */
+async function wbCreditTodayLight() {
+  const day = wbDay()
+  const credit = wbCreditPublic()
+  if (credit.day === day && (credit.count > 0 || credit.total > 0)) return credit
+  if (!wbCreditDaily) {
+    const saved = await wbStoreGet(WB_CREDIT_DAILY_KEY, null)
+    if (saved && typeof saved === 'object' && saved.day === day) {
+      const norm = wbCreditNormalize(saved, day)
+      if (norm.count > 0 || norm.total > 0) return norm
+    }
+  }
+  const rows = Array.isArray(wbLiveRows) ? wbLiveRows : await wbStoreGet('forward-live', [])
+  return wbCreditSeed(Array.isArray(rows) ? rows : [], day)
+}
+
 function wbCreditAdd(account, credits, estimated, kind) {
   const value = Number(credits)
   if (!Number.isFinite(value) || value <= 0) return
