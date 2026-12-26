@@ -33,6 +33,8 @@ test('C: the Status page is a native detail view built from cached snapshot data
   assert.match(view.subtitle, /2 个账号，2 个可用 · 本机转发已启动/)
   assert.deepEqual(view.badges, [{ text: '运行中', tone: 'success' }])
   assert.ok(view.refreshSeconds >= 5 && view.refreshSeconds <= 86400)
+  assert.equal(view.refreshSeconds, 30)
+  assert.ok(!('actions' in view), 'the native status detail view has no buttons')
   const f = Object.fromEntries(view.fields.map((x) => [x.label, x]))
   assert.equal(f['本机转发状态'].value, '运行中')
   assert.equal(f['转发地址'].value, 'http://127.0.0.1:53111', 'the actual relay origin is shown')
@@ -51,10 +53,7 @@ test('C: the Status page is a native detail view built from cached snapshot data
   assert.ok(f['路由冷却'].value.includes('冷却至'), f['路由冷却'].value)
   assert.ok(f['路由冷却'].value.includes('模型额度用满'), f['路由冷却'].value)
   assert.ok(view.fields.length <= 50)
-  assert.deepEqual(view.actions.map((a) => ({ id: a.id, icon: a.icon, primary: !!a.primary, open: a.open })), [
-    { id: 'open-panel', icon: 'sparkles', primary: true, open: { view: 'panel' } },
-    { id: 'refresh', icon: 'reload', primary: false, open: undefined },
-  ])
+  assert.ok(!('actions' in view), 'the native status detail view has no buttons')
 })
 
 test('C: the Status view is bilingual, including revoked auto-disabled routing state', async () => {
@@ -81,23 +80,19 @@ test('C: the Status view is bilingual, including revoked auto-disabled routing s
   assert.ok(f['Routing cooldown'].value.includes('Intl account: routing paused (session revoked)'), f['Routing cooldown'].value)
   assert.ok(!f['Routing cooldown'].value.includes('CN account'), 'a manually disabled account is not a routing cooldown')
   assert.equal(f['Plugin version'].value, manifest.version)
-  assert.deepEqual(view.actions.map((a) => a.label), ['Open WorkBuddy panel', 'Refresh status'])
-  assert.deepEqual(view.actions[0].open, { view: 'panel' })
+  assert.ok(!('actions' in view), 'the native status detail view has no buttons')
 })
 
-test('C: view.action refresh re-syncs providers and snapshot and returns a notice; unknown actions are ignored', async () => {
-  const a1 = makeAccount({ id: 'wb_cn', site: 'workbuddy', uid: 'u-cn', name: '国内号' })
-  const plugin = loadPlugin({ storage: storageWithAccounts([a1]), fetch: statusFetch() })
+test('C: the plugin manifest keeps the top-level Open WorkBuddy action below the status card', async () => {
+  const ext = manifest.extensions['sh.kettu']
+  const open = (ext.actions || []).find((a) => a.id === 'open')
+  assert.ok(open, 'top-level open action stays in plugin.json')
+  assert.equal(open.icon, 'sparkles')
+  const status = (ext.views || []).find((v) => v.id === 'status')
+  assert.ok(status && status.kind === 'detail' && status.page === true && status.icon === 'sparkles')
+  assert.ok(!('actions' in status), 'status view declares no actions')
+  const plugin = loadPlugin({ storage: storageWithAccounts([]), fetch: statusFetch() })
   await plugin.settle()
-  await plugin.waitFor(() => plugin.providers.has('cn'))
-  // Simulate a lost provider and a stale fingerprint so wbEnsureProviders(false) reconciles again.
-  plugin.providers.delete('cn')
-  plugin.store.set('providers', { ...plugin.store.get('providers'), fingerprint: 'stale' })
-  const [refreshed] = await plugin.emit('view.action', { view: 'status', action: 'refresh', locale: 'zh-CN' })
-  assert.ok(refreshed.notice.includes('状态已刷新：1 个账号，1 个可用'), JSON.stringify(refreshed))
-  assert.equal(plugin.providers.has('cn'), true, 'wbEnsureProviders(false) ran again')
-  const [english] = await plugin.emit('view.action', { view: 'status', action: 'refresh', locale: 'en' })
-  assert.ok(english.notice.includes('Status refreshed: 1 account, 1 available'), JSON.stringify(english))
-  const [unknown] = await plugin.emit('view.action', { view: 'status', action: 'nope' })
-  assert.equal(unknown, undefined)
+  const [result] = await plugin.emit('action.run', { action: 'open' })
+  assert.deepEqual(result, { open: { view: 'panel' } })
 })

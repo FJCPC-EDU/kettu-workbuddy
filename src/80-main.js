@@ -131,10 +131,6 @@ function wbBuildStatusView(snap, locale) {
     icon: 'sparkles',
     badges: [{ text: running ? t('Running', '运行中') : t('Stopped', '已停止'), tone: running ? 'success' : 'warning' }],
     fields: fields,
-    actions: [
-      { id: 'open-panel', label: t('Open WorkBuddy panel', '打开 WorkBuddy 面板'), icon: 'sparkles', primary: true, open: { view: 'panel' } },
-      { id: 'refresh', label: t('Refresh status', '刷新状态'), icon: 'reload' },
-    ],
     refreshSeconds: 30,
   }
 }
@@ -159,22 +155,6 @@ kettu.on('view.data', async (req) => {
   if (view === 'status') {
     const locale = await wbResolveViewLocale(req && req.locale)
     return wbBuildStatusView(await wbBuildSnapshot(), locale)
-  }
-})
-
-kettu.on('view.action', async (req) => {
-  const action = req && req.action
-  if (action !== 'refresh') return undefined
-  try {
-    const locale = await wbResolveViewLocale(req && req.locale)
-    const en = !/^zh/i.test(String(locale || ''))
-    await wbEnsureProviders(false)
-    const snap = await wbBuildSnapshot()
-    await wbUpdateStatus(snap)
-    const usable = snap.accounts.filter((a) => !a.expired).length
-    return { notice: en ? 'Status refreshed: ' + snap.accounts.length + (snap.accounts.length === 1 ? ' account, ' : ' accounts, ') + usable + ' available.' : '状态已刷新：' + snap.accounts.length + ' 个账号，' + usable + ' 个可用。' }
-  } catch (e) {
-    return { error: wbScrubText(e && e.message ? e.message : String(e), null) }
   }
 })
 

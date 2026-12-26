@@ -4,6 +4,11 @@
 
 （下个版本）
 
+## 0.4.18 — 2026-12-26（未发布）
+
+- **状态页卡片内去掉插件按钮**：`wbBuildStatusView` 返回的原生 `detail` 视图移除 `actions`（不再有「打开 WorkBuddy 面板」「刷新状态」），保留 `refreshSeconds: 30`（Kettu 自带的卡片刷新与定时重读）；`plugin.json` 顶层 `actions` 的 `open`（打开 WorkBuddy 面板）保持不变，由 Kettu 画在卡片下方。不再有调用方的 `view.action`（`refresh`）监听及对应测试一并移除；`test/status-view.test.mjs` 改为断言状态详情无 `actions`、`refreshSeconds: 30` 且顶层 `open` 动作仍可用。
+- 文档：`plugin.json` 中文 `about`、`README.md`、`CHANGELOG.md` 同步；版本 0.4.17 → 0.4.18（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## 0.4.17 — 2026-12-26（未发布）
 
 - **账号页自动刷新与「积分卡在 0」修复**：后台每分钟唤醒时，对距上次刷新满 60 分钟的可用账号依次刷新积分、签到状态与连登（`account.lastRefreshAt` 持久化，旧账号回退积分 / 连登 / 签到读取时间；同账号单飞、串行、跳过已过期与 API Key 账号；任务运行时跳过本轮、下一分钟再试；失败保留上次有效余额并记录错误；成功调用 `wbRouteRecover` 解除已到期冷却 / 未知限制；全程静默无通知）。打开账号页（就绪 / 切回页签 / 页面重新可见，60 秒节流，隐藏不发）发送 `accounts.autoRefresh`：先用缓存快照立即回复，再后台刷新并广播新快照、更新状态行与原生视图，任务运行中记为待办并在结束后补刷。签到（手动 / 自动 / `checkin` 工具）、任务与领奖、登录、切换转发身份、账号启停（启用时先 `wbRouteRecover` 再刷新）、单账号刷新与 `refresh.run` 后都会刷新对应账号；`wbFetchCredits` 遇到无法解析的套餐数据改为报错而非当作 0，明确空套餐列表才保留真实 0；未知积分在状态视图 / 输入框下方状态条显示 `—`。
