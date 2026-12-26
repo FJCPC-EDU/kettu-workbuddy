@@ -51,7 +51,7 @@ const demoTaskList = {
   ],
 }
 const snapshot = {
-  version: '0.4.21',
+  version: '0.4.22',
   now,
   busy: false,
   creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '157****5332 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
@@ -126,7 +126,7 @@ const snapshot = {
   },
   taskList: demoTaskList,
   mediaTasks: [],
-  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, mediaCatalog: true },
+  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, mediaCatalog: true },
   schedule: { nextCheckin: { at: now + 18 * 3600000, clock: '09:05' }, nextTasks: null },
   actions: [],
   sites: [],
@@ -297,6 +297,9 @@ const stub = `
       } else if (message.type === 'prefs.save') {
         Object.assign(snapshot.settings, message.prefs || {});
         emit({ type: 'toast', tone: 'ok', message: '设置已保存' });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'statusbar.pin') {
+        snapshot.settings.statusbarPin = message.enabled === true;
         emit({ type: 'snapshot', data: snapshot });
       } else if (message.type === 'routing.save') {
         snapshot.settings.routing = JSON.parse(JSON.stringify(message.routing));

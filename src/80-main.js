@@ -166,6 +166,10 @@ kettu.on('action.run', ({ action }) => {
 
 const WB_STATUS_SLOT_ID = 'credits-summary'
 const WB_STATUS_SLOT_REFRESH_SECONDS = 60
+const WB_STATUS_SLOT_MAX_VALUE = 24
+const WB_STATUS_SLOT_MAX_DETAIL = 200
+const WB_STATUS_DOT_LEFT = '🔴'
+const WB_STATUS_DOT_USED = '🟢'
 
 function wbStatusSlotCredits(accounts) {
   let sum = 0
@@ -183,30 +187,45 @@ function wbStatusSlotCredits(accounts) {
   return known ? Math.round(sum * 100) / 100 : null
 }
 
+function wbStatusSlotClip(text, max) {
+  if (text.length <= max) return text
+  return max > 1 ? text.slice(0, max - 1) + '…' : text.slice(0, Math.max(0, max))
+}
+
 /** The SlotItem for the row under the composer: cached account credits and today's used credits
- *  only, no percentage or progress bar, no request, no storage write. Null with no accounts. */
+ *  only, no percentage or progress bar, no request, no storage write. Null with no accounts or
+ *  when the user turned off "Pin under composer". */
 async function wbStatusSlotItem(request) {
   if (!request || request.slot !== 'statusbar.item' || request.id !== WB_STATUS_SLOT_ID) return undefined
   let en = false
   try {
     en = /^en/i.test(String(request.locale || 'zh-CN'))
+    const prefs = await wbLoadPrefs()
+    if (prefs.statusbarPin === false) return null
     const [accounts, credit] = await Promise.all([wbListAccounts(), wbCreditTodayLight()])
     if (!accounts.length) return null
     const leftValue = wbStatusSlotCredits(accounts)
     const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
-    // Kettu clips the slot's `text` at 130px: keep a short label there, put the numbers in
-    // `value` (<= 24 chars) and the full sentence in `detail` (the hover tooltip).
-    const full = en ? left + ' · used ' + used : left + ' · 今日已用 ' + used
-    const short = en ? full : left + ' · 今用 ' + used
-    const bare = left + ' · ' + used
+    // Kettu draws one tone per row and only colours `value` and the icon, so the two numbers get
+    // emoji dots instead: red before the remaining label, green before today's used value. `text`
+    // stays a short label for Kettu's 130px clip, `value` fits 24 chars and `detail` is the full
+    // tooltip sentence.
+    const text = en ? 'WorkBuddy ' + WB_STATUS_DOT_LEFT + ' left' : 'WorkBuddy ' + WB_STATUS_DOT_LEFT + '剩余'
+    const full = en ? left + ' · ' + WB_STATUS_DOT_USED + 'used ' + used : left + ' · ' + WB_STATUS_DOT_USED + '今用 ' + used
+    const compact = left + ' · ' + WB_STATUS_DOT_USED + used
     let value = full
-    if (value.length > 24) value = short
-    if (value.length > 24) value = bare
-    value = wbHead(value, 24)
-    const detail = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, 200)
+    if (value.length > WB_STATUS_SLOT_MAX_VALUE) value = compact
+    if (value.length > WB_STATUS_SLOT_MAX_VALUE) {
+      const sep = ' · ' + WB_STATUS_DOT_USED
+      const room = WB_STATUS_SLOT_MAX_VALUE - sep.length
+      const leftMax = Math.min(left.length, Math.ceil(room / 2))
+      const usedMax = room - leftMax
+      value = wbStatusSlotClip(left, leftMax) + sep + wbStatusSlotClip(used, usedMax)
+    }
+    const detail = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, WB_STATUS_SLOT_MAX_DETAIL)
     return {
-      text: en ? 'WorkBuddy left' : 'WorkBuddy 剩余',
+      text: text,
       value: value,
       detail: detail,
       tone: 'neutral',
@@ -222,6 +241,24 @@ async function wbStatusSlotItem(request) {
       open: { view: 'panel' },
       refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,
     }
+  }
+}
+
+/** Pushes the current row with ui.setItem so toggling the pin takes effect at once: null clears
+ *  the shown row, otherwise the fresh item replaces it and asks for a refresh in 60 s. */
+async function wbPushStatusSlot(locale) {
+  try {
+    const item = await wbStatusSlotItem({ slot: 'statusbar.item', id: WB_STATUS_SLOT_ID, locale: locale || 'zh-CN' })
+    const options = { refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS }
+    if (!item) {
+      await kettu.call('ui.setItem', WB_STATUS_SLOT_ID, null, options)
+      return
+    }
+    const line = Object.assign({}, item)
+    delete line.refreshSeconds
+    await kettu.call('ui.setItem', WB_STATUS_SLOT_ID, line, options)
+  } catch (e) {
+    console.error('push status slot: ' + (e && e.message))
   }
 }
 

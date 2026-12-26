@@ -25,6 +25,7 @@ const WB_PREFS_DEFAULT = {
   buddyAuto: false,
   notify: true,
   registerProviders: true,
+  statusbarPin: true,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
   media: { models: true },
@@ -42,6 +43,7 @@ function wbNormalizePrefs(saved) {
   prefs.buddyAuto = src.buddyAuto === undefined ? WB_PREFS_DEFAULT.buddyAuto : src.buddyAuto === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
+  prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
   prefs.media = { models: !(src.media && src.media.models === false) }
   if (typeof src.checkinTime === 'string') prefs.checkinTime = src.checkinTime
   if (typeof src.taskTimes === 'string') prefs.taskTimes = src.taskTimes

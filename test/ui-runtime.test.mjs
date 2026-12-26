@@ -391,6 +391,66 @@ test('panel accounts card: limited-model list appears under the account and hide
   assert.equal(doc.querySelector('.account-model-limits'), null)
 })
 
+test('panel accounts toolbar: pin toggle sits after Add API key, toggles statusbar.pin, syncs snapshots and keeps other buttons working', () => {
+  const { doc, clock, host } = bootPanel()
+  host.emit(panelSnapshot())
+  clock.advance(80)
+  const accounts = doc.getElementById('panel-accounts')
+  const buttonWith = (root, label) => root.querySelectorAll('button').find((b) => domTextOf(b).includes(label))
+  const keyBtn = buttonWith(accounts, '添加 API Key')
+  const pinBtn = accounts.querySelector('.pin-toggle')
+  assert.ok(keyBtn && pinBtn, 'both toolbar buttons render')
+  assert.equal(keyBtn.parentNode, pinBtn.parentNode, 'pin toggle shares the toolbar row with Add API key')
+  const row = keyBtn.parentNode.children
+  assert.equal(row[row.indexOf(keyBtn) + 1], pinBtn, 'pin toggle comes right after Add API key')
+  assert.equal(pinBtn.getAttribute('role'), 'switch')
+  assert.equal(pinBtn.getAttribute('aria-checked'), 'true', 'default on')
+  assert.equal(domTextOf(pinBtn), '固定到输入框下方')
+  assert.equal(pinBtn.getAttribute('title'), '关闭后输入框下方不再显示 WorkBuddy 积分条')
+  assert.ok(pinBtn.classList.contains('is-on'))
+  assert.equal(accounts.querySelectorAll('.pin-toggle-dot').length, 1, 'one compact state dot')
+
+  // Other toolbar buttons keep working with the pin toggle beside them.
+  keyBtn.click()
+  assert.ok(doc.getElementById('panel-accounts').querySelector('.key-card'), 'Add API key still opens the key form')
+  buttonWith(doc.getElementById('panel-accounts'), '添加 API Key').click()
+  assert.equal(doc.getElementById('panel-accounts').querySelector('.key-card'), null, 'Add API key still closes the key form')
+
+  // Clicking the pin toggles immediately, renders the off state and posts statusbar.pin.
+  host.clearPosted()
+  doc.getElementById('panel-accounts').querySelector('.pin-toggle').click()
+  assert.deepEqual(host.requests('statusbar.pin'), [{ type: 'statusbar.pin', enabled: false, locale: 'zh-CN' }])
+  let btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
+  assert.equal(btn.getAttribute('aria-checked'), 'false', 'switch flips right away')
+  assert.ok(btn.classList.contains('is-off'))
+  assert.ok(btn.classList.contains('btn') && btn.classList.contains('small'))
+
+  // Snapshot confirmation keeps it off; clicking again posts enabled true and flips back.
+  const off = panelSnapshot()
+  off.data.settings.statusbarPin = false
+  host.emit(off)
+  clock.advance(80)
+  btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
+  assert.equal(btn.getAttribute('aria-checked'), 'false')
+  host.clearPosted()
+  btn.click()
+  assert.deepEqual(host.requests('statusbar.pin'), [{ type: 'statusbar.pin', enabled: true, locale: 'zh-CN' }])
+  btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
+  assert.equal(btn.getAttribute('aria-checked'), 'true')
+
+  // The panel keeps the preference from the snapshot and uses the English label and locale.
+  host.emit(panelSnapshot())
+  clock.advance(80)
+  assert.equal(doc.getElementById('panel-accounts').querySelector('.pin-toggle').getAttribute('aria-checked'), 'true')
+  host.setLocale('en')
+  btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
+  assert.equal(domTextOf(btn), 'Pin under composer')
+  assert.equal(btn.getAttribute('title'), 'When off, the WorkBuddy credits row is hidden under the composer')
+  host.clearPosted()
+  btn.click()
+  assert.deepEqual(host.requests('statusbar.pin'), [{ type: 'statusbar.pin', enabled: false, locale: 'en' }])
+})
+
 // Extracts the real panel gate from panel.js so it runs without the full panel DOM.
 function panelGateFactory() {
   const start = panelCode.indexOf('function createPanelGate(')

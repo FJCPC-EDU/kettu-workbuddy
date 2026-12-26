@@ -154,6 +154,8 @@ export function loadPlugin(options = {}) {
           return null
         case 'ui.setBadge':
           return null
+        case 'ui.setItem':
+          return null
         case 'status.set':
           statuses.push(args[0])
           return null

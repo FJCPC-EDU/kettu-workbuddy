@@ -60,6 +60,8 @@ const STR = {
     keyAdd: '添加 API Key',
     keyAddTitle: '添加 API Key 账号',
     keyAddHint: '在 WorkBuddy 的密钥页（国内版 workbuddy.cn/profile/keys，国际版 workbuddy.ai/profile/keys）创建 API Key，粘贴到这里即可作为备用账号参与模型与媒体转发。密钥只保存在本机账号存储中，不参与积分查询与自动续期。',
+    pinComposer: '固定到输入框下方',
+    pinComposerHint: '关闭后输入框下方不再显示 WorkBuddy 积分条',
     keySiteLabel: '版本',
     keyPlaceholder: '粘贴 API Key（如 ck_… / pt_…）',
     keySave: '保存 API Key',
@@ -329,6 +331,8 @@ const STR = {
     keyAdd: 'Add API key',
     keyAddTitle: 'Add an API key account',
     keyAddHint: 'Create an API key on the build\'s keys page (workbuddy.cn/profile/keys or workbuddy.ai/profile/keys) and paste it here to use it as a backup account for model and media relay. The key stays in this computer\'s account storage only; it is not renewed and has no credit balance.',
+    pinComposer: 'Pin under composer',
+    pinComposerHint: 'When off, the WorkBuddy credits row is hidden under the composer',
     keySiteLabel: 'Build',
     keyPlaceholder: 'Paste the API key (ck_… / pt_…)',
     keySave: 'Save API key',
@@ -1286,6 +1290,16 @@ function statSpark(hourly) {
   return wrap
 }
 
+function toggleStatusbarPin() {
+  const snap = state.snap
+  if (!snap) return
+  const pinned = !(snap.settings && snap.settings.statusbarPin === false)
+  if (!snap.settings) snap.settings = {}
+  snap.settings.statusbarPin = !pinned
+  render()
+  post({ type: 'statusbar.pin', enabled: !pinned, locale: lang() === 'zh' ? 'zh-CN' : 'en' })
+}
+
 function renderAccounts(panel) {
   const snap = state.snap
   const kids = []
@@ -1330,6 +1344,7 @@ function renderAccounts(panel) {
   )
 
   const busy = !!snap.busy
+  const pinned = !(snap.settings && snap.settings.statusbarPin === false)
   kids.push(
     el(
       'div',
@@ -1385,6 +1400,15 @@ function renderAccounts(panel) {
           },
         },
       }, icon('key', 14), el('span', { text: t('keyAdd') })),
+      el('button', {
+        class: 'btn ghost small pin-toggle ' + (pinned ? 'is-on' : 'is-off'),
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(pinned),
+        'aria-label': t('pinComposer'),
+        title: t('pinComposerHint'),
+        on: { click: () => toggleStatusbarPin() },
+      }, el('span', { class: 'pin-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: t('pinComposer') })),
     ),
   )
 

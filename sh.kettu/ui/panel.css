@@ -689,6 +689,31 @@ main {
   font-size: var(--fs-sm);
 }
 
+/* accounts toolbar pin toggle: a compact ghost button with a state dot */
+.btn.pin-toggle {
+  align-self: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-weight: 600;
+}
+
+.pin-toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wb-fg-3);
+  flex: none;
+  transition: background 0.12s ease;
+}
+
+.pin-toggle.is-on .pin-toggle-dot {
+  background: var(--wb-ok);
+}
+
+.pin-toggle.is-off {
+  color: var(--wb-fg-3);
+}
+
 .btn .icon svg {
   width: 14px;
   height: 14px;

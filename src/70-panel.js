@@ -234,6 +234,7 @@ async function wbBuildSnapshot() {
       buddyAuto: settings.buddyAuto,
       notify: settings.notify,
       registerProviders: settings.registerProviders,
+      statusbarPin: settings.statusbarPin !== false,
       mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
     },
@@ -536,6 +537,12 @@ async function wbHandleUiMessage(message, frame) {
     await reply({ type: 'snapshot', data: data })
     await wbUpdateStatus(data)
     return
+  }
+
+  if (type === 'statusbar.pin') {
+    await wbSavePrefs({ statusbarPin: msg.enabled === true })
+    await wbPushStatusSlot(typeof msg.locale === 'string' ? msg.locale : '')
+    return await snapReply()
   }
 
   if (type === 'routing.save') {

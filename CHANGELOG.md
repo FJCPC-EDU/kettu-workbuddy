@@ -4,6 +4,13 @@
 
 （下个版本）
 
+## 0.4.22 — 2026-12-26（未发布）
+
+- **账号页新增「固定到输入框下方」小开关**：位于账号页工具栏「添加 API Key」按钮之后，是与现有按钮同行的紧凑 ghost 开关（带状态圆点，中英文「固定到输入框下方」/ "Pin under composer"，悬停提示关闭后输入框下方不再显示 WorkBuddy 积分条）。偏好保存在插件存储 `prefs.statusbarPin`（默认开启），快照 `settings.statusbarPin` 同步状态；面板点击即时切换并重渲染，经新消息 `statusbar.pin` 保存并调用 `ui.setItem`：关闭时 `slot.item` 返回 `null`，同时立即 `ui.setItem('credits-summary', null, { refreshSeconds: 60 })` 清空已显示条目；重新开启时恢复条目并立即推送刷新一次；重载插件或重开面板后保持。不新增权限。
+- **状态条用彩色圆点区分「剩余」与「今日已用」**：Kettu 一行只有一个 `tone` 且只给 `value` 与图标上色（`text` 始终是主文字色），`wbStatusSlotItem` 改为：中文 `text` = `WorkBuddy 🔴剩余`，`value` = `11521.68 · 🟢今用 365.38`，`detail` = `WorkBuddy 剩余 11521.68 · 今日已用 365.38`；英文 `text` = `WorkBuddy 🔴 left`，`value` = `11521.68 · 🟢used 365.38`，`detail` = `WorkBuddy left 11521.68 · used today 365.38`。`value` 超过 24 字符时改用带绿点的短格式 `L · 🟢U`，仍超长则截断数字两端但保留绿点；未知积分 `—` 与读取失败兜底保持原有语义。`tone`、`open`、`refreshSeconds` 不变。
+- 测试：`test/statusbar-slot.test.mjs` 断言中英文 `text` / `value` / `detail` 精确取值、视觉宽度与 `.length` 上限（`value` ≤24、`detail` ≤200、`text` ≤80 且视觉宽 ≤18）、圆点标记与完整 tooltip 句子，并覆盖开关默认开、关闭/重新开启的 `slot.item` 与 `ui.setItem`、偏好持久化与重载恢复；`test/ui-runtime.test.mjs` 新增面板运行时开关渲染、点击发送 `statusbar.pin` 与状态同步测试；`test/helpers.mjs` 支持 `ui.setItem`。
+- 文档与版本：`README.md`、`plugin.json` 中英文 `about`（en 压缩后 3938 字符 ≤4000）同步提及开关与着色；版本 0.4.21 → 0.4.22（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## 0.4.21 — 2026-12-26（未发布）
 
 - **输入框下方积分条不再被省略号截断**：Kettu 宿主把 `statusbar.item` 的 `text` 放在 `.k-slot-line__text`（CSS 写死 `max-width: 130px` + ellipsis），而 `value` 对应 `.k-slot-line__value` 没有宽度上限（仅限值 schema ≤24 字符），悬停 tooltip 显示 `detail ?? text` 加插件名。`wbStatusSlotItem` 改为三字段分工：`text` 只放短标签（中文 `WorkBuddy 剩余`、英文 `WorkBuddy left`，约 85px）；`value` 放数值汇总（中文 `11521.68 · 今日已用 365.38`（22 字符），英文 `11521.68 · used 365.38`（22 字符）；数值过长依次退回短标签 `今用` 与只留两个数字的 `L · U`，始终 ≤24 字符），未知积分显示 `—`；`detail` 放完整句子 tooltip（`WorkBuddy 剩余 11521.68 · 今日已用 365.38` / `WorkBuddy left 11521.68 · used today 365.38`，≤200 字符）。`tone`、`open`、`refreshSeconds` 不变；读取失败兜底保留 `WorkBuddy 积分` / `读取失败` 并补上 `detail`（`WorkBuddy 积分读取失败` / `WorkBuddy credits unavailable`）。`README.md` 同步说明。
