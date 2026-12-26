@@ -100,7 +100,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs) {
     // decode their bytes as UTF-8 text; JSON/SSE answers are read as text.
     const ctype = String((res.headers && (res.headers['content-type'] || res.headers['Content-Type'])) || '').toLowerCase()
     const binaryRead = /^(audio|image|video|application\/octet-stream)/.test(ctype)
-    let b64 = ''
+    const b64Parts = []
     let rawBytes = null
     for (;;) {
       const part = await kettu.call('network.read', res.handle, binaryRead ? { encoding: 'base64' } : undefined)
@@ -111,12 +111,12 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs) {
           await kettu.call('network.close', res.handle).catch(() => {})
           throw wbErr('WorkBuddy 的回答过大', { status: 502 })
         }
-        if (binaryRead) b64 += data
+        if (binaryRead) b64Parts.push(data)
         else parts.push(data)
       }
       if (!part || part.done) break
     }
-    text = binaryRead ? b64 : parts.join('')
+    text = binaryRead ? b64Parts.join('') : parts.join('')
   }
   return { status: res.status, headers: res.headers || {}, text: text }
 }
@@ -331,48 +331,60 @@ function wbRelayErrorMessage(status, text, account) {
   return wbScrubText(String(err.message || err.msg || env.msg || env.message || '') || 'HTTP ' + status, account)
 }
 
-/** Joins an Anthropic SSE transcript into one message object (for stream:false). */
-function wbJoinAnthropicSse(text, model) {
-  const blocks = []
-  let usage = { input_tokens: 0, output_tokens: 0 }
-  let stopReason = 'end_turn'
-  let id = 'msg_wb'
-  let type = 'message'
-  let role = 'assistant'
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim()
-    if (line.indexOf('data:') !== 0) continue
-    const data = line.slice(5).trim()
-    if (!data || data === '[DONE]') continue
-    const parsed = wbJsonParse(data)
-    if (!parsed.ok || !parsed.value) continue
-    const ev = parsed.value
-    if (ev.type === 'message_start' && ev.message) {
-      id = ev.message.id || id
-      type = ev.message.type || type
-      role = ev.message.role || role
-      model = ev.message.model || model
-      Object.assign(usage, ev.message.usage || {})
-    } else if (ev.type === 'content_block_start' && ev.content_block) {
-      blocks[ev.index] = Object.assign({}, ev.content_block)
-      if (blocks[ev.index].type === 'text' && typeof blocks[ev.index].text !== 'string') blocks[ev.index].text = ''
-    } else if (ev.type === 'content_block_delta' && ev.delta) {
-      const b = blocks[ev.index] || (blocks[ev.index] = ev.delta.type === 'thinking_delta' ? { type: 'thinking', thinking: '', signature: '' } : ev.delta.type === 'input_json_delta' ? { type: 'tool_use', input: {}, partial_json: '' } : { type: 'text', text: '' })
-      if (ev.delta.type === 'text_delta') b.text = (b.text || '') + (ev.delta.text || '')
-      else if (ev.delta.type === 'thinking_delta') b.thinking = (b.thinking || '') + (ev.delta.thinking || '')
-      else if (ev.delta.type === 'signature_delta') b.signature = (b.signature || '') + (ev.delta.signature || '')
-      else if (ev.delta.type === 'input_json_delta') b.partial_json = (b.partial_json || '') + (ev.delta.partial_json || '')
-    } else if (ev.type === 'content_block_stop' && blocks[ev.index] && blocks[ev.index].type === 'tool_use') {
-      try { blocks[ev.index].input = JSON.parse(blocks[ev.index].partial_json || '{}'); delete blocks[ev.index].partial_json } catch (e) { blocks[ev.index].input = {}; delete blocks[ev.index].partial_json }
-    } else if (ev.type === 'message_delta') {
-      if (ev.delta && ev.delta.stop_reason) stopReason = ev.delta.stop_reason
-      if (ev.usage) {
-        if (typeof ev.usage.output_tokens === 'number') usage.output_tokens = ev.usage.output_tokens
-        if (typeof ev.usage.input_tokens === 'number') usage.input_tokens = ev.usage.input_tokens
-      }
+/** Incremental Anthropic SSE join state (for stream:false). */
+function wbAnthropicJoinState(model) {
+  return { model: model, blocks: [], usage: { input_tokens: 0, output_tokens: 0 }, stopReason: 'end_turn', id: 'msg_wb', type: 'message', role: 'assistant' }
+}
+
+function wbAnthropicJoinEvent(st, ev) {
+  if (!ev || typeof ev !== 'object') return
+  if (ev.type === 'message_start' && ev.message) {
+    st.id = ev.message.id || st.id
+    st.type = ev.message.type || st.type
+    st.role = ev.message.role || st.role
+    st.model = ev.message.model || st.model
+    Object.assign(st.usage, ev.message.usage || {})
+  } else if (ev.type === 'content_block_start' && ev.content_block) {
+    st.blocks[ev.index] = Object.assign({}, ev.content_block)
+    if (st.blocks[ev.index].type === 'text' && typeof st.blocks[ev.index].text !== 'string') st.blocks[ev.index].text = ''
+  } else if (ev.type === 'content_block_delta' && ev.delta) {
+    const b = st.blocks[ev.index] || (st.blocks[ev.index] = ev.delta.type === 'thinking_delta' ? { type: 'thinking', thinking: '', signature: '' } : ev.delta.type === 'input_json_delta' ? { type: 'tool_use', input: {}, partial_json: '' } : { type: 'text', text: '' })
+    if (ev.delta.type === 'text_delta') b.text = (b.text || '') + (ev.delta.text || '')
+    else if (ev.delta.type === 'thinking_delta') b.thinking = (b.thinking || '') + (ev.delta.thinking || '')
+    else if (ev.delta.type === 'signature_delta') b.signature = (b.signature || '') + (ev.delta.signature || '')
+    else if (ev.delta.type === 'input_json_delta') b.partial_json = (b.partial_json || '') + (ev.delta.partial_json || '')
+  } else if (ev.type === 'content_block_stop' && st.blocks[ev.index] && st.blocks[ev.index].type === 'tool_use') {
+    try { st.blocks[ev.index].input = JSON.parse(st.blocks[ev.index].partial_json || '{}'); delete st.blocks[ev.index].partial_json } catch (e) { st.blocks[ev.index].input = {}; delete st.blocks[ev.index].partial_json }
+  } else if (ev.type === 'message_delta') {
+    if (ev.delta && ev.delta.stop_reason) st.stopReason = ev.delta.stop_reason
+    if (ev.usage) {
+      if (typeof ev.usage.output_tokens === 'number') st.usage.output_tokens = ev.usage.output_tokens
+      if (typeof ev.usage.input_tokens === 'number') st.usage.input_tokens = ev.usage.input_tokens
     }
   }
-  return { id: id, type: type, role: role, model: model, content: blocks.filter(Boolean), stop_reason: stopReason, stop_sequence: null, usage: usage }
+}
+
+function wbAnthropicJoinFinish(st) {
+  return { id: st.id, type: st.type, role: st.role, model: st.model, content: st.blocks.filter(Boolean), stop_reason: st.stopReason, stop_sequence: null, usage: st.usage }
+}
+
+/** Feeds one SSE chunk into an incremental Anthropic transcript join. */
+function wbAnthropicSseFeed(join, data, done, maxRest) {
+  for (const line of wbSseLines(join.lines, data, done, maxRest)) {
+    const trimmed = line.trim()
+    if (trimmed.indexOf('data:') !== 0) continue
+    const payload = trimmed.slice(5).trim()
+    if (!payload || payload === '[DONE]') continue
+    const parsed = wbJsonParse(payload)
+    if (parsed.ok && parsed.value) wbAnthropicJoinEvent(join.state, parsed.value)
+  }
+}
+
+/** Joins an Anthropic SSE transcript into one message object (for stream:false). */
+function wbJoinAnthropicSse(text, model) {
+  const join = { lines: { rest: '' }, state: wbAnthropicJoinState(model) }
+  wbAnthropicSseFeed(join, String(text || ''), true, 0)
+  return wbAnthropicJoinFinish(join.state)
 }
 
 /** Streaming/aggregating relay responder (shared by /v1/messages native and similar).
@@ -382,6 +394,7 @@ function wbRelayStreamRespond(event, opts, account, live) {
   const streaming = !!opts.more
   const pump = async () => {
     let ok = false, failure = '', ended = false, disconnected = false, written = 0
+    const join = !streaming && opts.aggregate === 'anthropic' ? { lines: { rest: '' }, state: wbAnthropicJoinState(opts.model || '') } : null
     const parts = []
     try {
       for (;;) {
@@ -394,15 +407,24 @@ function wbRelayStreamRespond(event, opts, account, live) {
             try { await kettu.call('network.write', event.id, data) } catch (e) { disconnected = true; throw e }
           } else {
             if (written > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
-            parts.push(data)
+            // Fold each chunk's SSE lines into the join as they arrive: a multi-megabyte
+            // transcript is never split and parsed again in one over-limit entry.
+            if (join) wbAnthropicSseFeed(join, data, false, WB_FORWARD_MAX_UPSTREAM)
+            else parts.push(data)
           }
         }
         if (part.done) break
       }
       ok = true
       if (!streaming) {
-        let body = opts.aggregate === 'anthropic' ? JSON.stringify(wbJoinAnthropicSse(parts.join(''), opts.model || '')) : parts.join('')
-        if (body) await kettu.call('network.write', event.id, body)
+        let body
+        if (join) {
+          wbAnthropicSseFeed(join, '', true, WB_FORWARD_MAX_UPSTREAM)
+          body = JSON.stringify(wbAnthropicJoinFinish(join.state))
+        } else body = parts.join('')
+        // Split into bounded writes so a large aggregated body stays inside the host's
+        // per-call argument limit.
+        if (body) await wbForwardWrite(event.id, body)
         await kettu.call('network.finish', event.id)
       }
     } catch (e) {

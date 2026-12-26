@@ -153,7 +153,8 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const site = picked.siteId || (all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai')
     const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
     let next = 0
-    const ctx = synthetic ? null : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
+    // Shared context stats when the caller already counted them (never scan a big body twice).
+    const ctx = synthetic ? null : options.context !== undefined ? options.context : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
     for (const a of pool) {
       const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1, models: {} }
       const supplied = opt.models[model] || {}, cat = d.catalogs[a.id]

@@ -85,17 +85,18 @@ function wbLiveSafeRows(rows, accounts) {
 // ---- context composition (numbers only, never the text) ----------------------
 
 // Rough token estimate: CJK characters count 1.5 per token, everything else 4 per token.
+// QuickJS has no JIT: a per-character charCodeAt loop over a multi-megabyte body can take
+// seconds and trip the plugin host's 2 s event limit. The regex passes below do the same
+// count in compiled code (and pure ASCII skips the CJK pass entirely).
+const WB_NON_ASCII_TEXT = /[^\x00-\x7f]/
+const WB_CJK_TEXT = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g
 function wbEstimateTokens(text) {
   const s = String(text === undefined || text === null ? '' : text)
-  if (!s) return 0
-  let cjk = 0
-  let other = 0
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x3000 && c <= 0x303f)) cjk++
-    else other++
-  }
-  return Math.ceil(cjk / 1.5 + other / 4)
+  const len = s.length
+  if (!len) return 0
+  if (!WB_NON_ASCII_TEXT.test(s)) return Math.ceil(len / 4)
+  const cjk = len - s.replace(WB_CJK_TEXT, '').length
+  return Math.ceil(cjk / 1.5 + (len - cjk) / 4)
 }
 
 /** Estimates the token make-up of a chat request body. Only counts are returned. */
