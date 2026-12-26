@@ -689,14 +689,8 @@ main {
   font-size: var(--fs-sm);
 }
 
-/* accounts toolbar pin toggle: a compact ghost button with a state dot */
-.btn.pin-toggle {
-  align-self: center;
-  gap: 5px;
-  padding: 0 8px;
-  font-weight: 600;
-}
-
+/* accounts toolbar pin toggle: same size and spacing as the other ghost buttons; only the
+   small state dot beside the label is its own */
 .pin-toggle-dot {
   width: 6px;
   height: 6px;

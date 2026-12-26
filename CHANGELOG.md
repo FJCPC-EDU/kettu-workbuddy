@@ -4,6 +4,13 @@
 
 （下个版本）
 
+## 0.4.23 — 2026-12-26（未发布）
+
+- **输入框下方积分条改为「剩余白色 + 今日已用绿色」单行，去掉 emoji 与 `detail`**：`wbStatusSlotItem` 不再使用 🔴 / 🟢 或任何圆点 emoji：`text` 放剩余积分（中文 `剩余 11521.68`、英文 `left 11521.68`，不带 WorkBuddy 前缀，未知积分 `—`，按宽字符 2 的单位截断并补 `…` 控制在 ≤18 单位以适配 Kettu 130px 标签宽度），`value` 放今日已用（中文 `今日已用 365.38`、英文 `used today 365.38`；超长先退 `今用` / `used`，仍超长则截断数字，始终 ≤24 字符），`tone: 'success'`（Kettu 只给 `value` 与图标上色，因此今日已用与图标显示为绿色，剩余在 `text` 保持白色；图标同色为宿主行为）。该条没有重置 / 充值时间，因此成功与读取失败兜底都不返回 `detail`（悬停仅保留 Kettu 自带文字与插件名）。读取失败兜底为 `text: 读取失败` / `Unavailable`、`value: —`、`tone: 'danger'`；`open`、`refreshSeconds: 60` 不变。
+- **账号页「固定到输入框下方」开关与同排按钮对齐**：`panel.js` 去掉 `small` 类，仅保留 `btn ghost pin-toggle` 与 `is-on` / `is-off`；`panel.css` 删除 `.btn.pin-toggle` 的 `gap` / `padding` / `font-weight` 覆盖，只保留 6px 状态圆点样式，使高度（32px）、圆角（9px）、字号、内边距、图标间距与「添加 API Key」「刷新余额」等按钮完全一致；仍保留 `role="switch"`、`aria-checked` 语义。
+- 测试：`test/statusbar-slot.test.mjs` 断言中英文最终 `text` / `value`、无 `detail`、无任何 emoji / 🔴🟢 圆点、长度与视觉宽度上限、大数值 / 未知积分 / 读取失败分支；`test/ui-runtime.test.mjs` 断言开关与同排按钮基础类一致、无 `small`，且 `panel.css` 不存在 `.btn.pin-toggle` 或改变按钮尺寸的 `.pin-toggle` 规则；`test/auto-refresh.test.mjs` 与 `test/live-usage.test.mjs` 同步。
+- 文档与版本：`README.md`、`plugin.json` 中英文 `about`（en 压缩至 3997 字符 ≤4000）同步说明剩余在 `text`（白色）、今日已用在 `value`（`tone: 'success'` 染绿）且无 emoji / 无 `detail`、开关与同排按钮等大；版本 0.4.22 → 0.4.23（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## 0.4.22 — 2026-12-26（未发布）
 
 - **账号页新增「固定到输入框下方」小开关**：位于账号页工具栏「添加 API Key」按钮之后，是与现有按钮同行的紧凑 ghost 开关（带状态圆点，中英文「固定到输入框下方」/ "Pin under composer"，悬停提示关闭后输入框下方不再显示 WorkBuddy 积分条）。偏好保存在插件存储 `prefs.statusbarPin`（默认开启），快照 `settings.statusbarPin` 同步状态；面板点击即时切换并重渲染，经新消息 `statusbar.pin` 保存并调用 `ui.setItem`：关闭时 `slot.item` 返回 `null`，同时立即 `ui.setItem('credits-summary', null, { refreshSeconds: 60 })` 清空已显示条目；重新开启时恢复条目并立即推送刷新一次；重载插件或重开面板后保持。不新增权限。

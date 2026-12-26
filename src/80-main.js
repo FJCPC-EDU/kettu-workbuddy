@@ -167,9 +167,8 @@ kettu.on('action.run', ({ action }) => {
 const WB_STATUS_SLOT_ID = 'credits-summary'
 const WB_STATUS_SLOT_REFRESH_SECONDS = 60
 const WB_STATUS_SLOT_MAX_VALUE = 24
-const WB_STATUS_SLOT_MAX_DETAIL = 200
-const WB_STATUS_DOT_LEFT = '🔴'
-const WB_STATUS_DOT_USED = '🟢'
+// Kettu clips `.k-slot-line__text` at 130px; CJK / emoji count as 2 units, other characters 1.
+const WB_STATUS_SLOT_MAX_TEXT_WIDTH = 18
 
 function wbStatusSlotCredits(accounts) {
   let sum = 0
@@ -192,9 +191,38 @@ function wbStatusSlotClip(text, max) {
   return max > 1 ? text.slice(0, max - 1) + '…' : text.slice(0, Math.max(0, max))
 }
 
+function wbStatusSlotCharWidth(ch) {
+  const cp = ch.codePointAt(0)
+  if (cp > 0xffff) return 2
+  return /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/.test(ch) ? 2 : 1
+}
+
+function wbStatusSlotWidth(text) {
+  let width = 0
+  for (const ch of String(text || '')) width += wbStatusSlotCharWidth(ch)
+  return width
+}
+
+/** Clips text to at most `max` visual units (wide CJK counts 2, other characters 1), ending in an ellipsis. */
+function wbStatusSlotClipWidth(text, max) {
+  const s = String(text === undefined || text === null ? '' : text)
+  if (wbStatusSlotWidth(s) <= max) return s
+  if (max <= 1) return max === 1 ? '…' : ''
+  let out = ''
+  let width = 0
+  for (const ch of s) {
+    const w = wbStatusSlotCharWidth(ch)
+    if (width + w > max - 1) break
+    out += ch
+    width += w
+  }
+  return out + '…'
+}
+
 /** The SlotItem for the row under the composer: cached account credits and today's used credits
- *  only, no percentage or progress bar, no request, no storage write. Null with no accounts or
- *  when the user turned off "Pin under composer". */
+ *  only, no percentage or progress bar, no request, no storage write. No `detail`: the row has no
+ *  reset / top-up time, so the plugin adds no hover content beyond Kettu's own text and plugin
+ *  name. Null with no accounts or when the user turned off "Pin under composer". */
 async function wbStatusSlotItem(request) {
   if (!request || request.slot !== 'statusbar.item' || request.id !== WB_STATUS_SLOT_ID) return undefined
   let en = false
@@ -207,36 +235,34 @@ async function wbStatusSlotItem(request) {
     const leftValue = wbStatusSlotCredits(accounts)
     const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
-    // Kettu draws one tone per row and only colours `value` and the icon, so the two numbers get
-    // emoji dots instead: red before the remaining label, green before today's used value. `text`
-    // stays a short label for Kettu's 130px clip, `value` fits 24 chars and `detail` is the full
-    // tooltip sentence.
-    const text = en ? 'WorkBuddy ' + WB_STATUS_DOT_LEFT + ' left' : 'WorkBuddy ' + WB_STATUS_DOT_LEFT + '剩余'
-    const full = en ? left + ' · ' + WB_STATUS_DOT_USED + 'used ' + used : left + ' · ' + WB_STATUS_DOT_USED + '今用 ' + used
-    const compact = left + ' · ' + WB_STATUS_DOT_USED + used
-    let value = full
-    if (value.length > WB_STATUS_SLOT_MAX_VALUE) value = compact
-    if (value.length > WB_STATUS_SLOT_MAX_VALUE) {
-      const sep = ' · ' + WB_STATUS_DOT_USED
-      const room = WB_STATUS_SLOT_MAX_VALUE - sep.length
-      const leftMax = Math.min(left.length, Math.ceil(room / 2))
-      const usedMax = room - leftMax
-      value = wbStatusSlotClip(left, leftMax) + sep + wbStatusSlotClip(used, usedMax)
+    // Kettu draws one tone per row and only colours `value` and the icon, so `tone: 'success'`
+    // paints today's used credits green while `text` stays the white remaining balance. `text` is
+    // width-clipped to fit Kettu's 130px label (≤18 units), `value` stays ≤24 chars; no `detail`.
+    const textLabel = en ? 'left ' : '剩余 '
+    const text = textLabel + wbStatusSlotClipWidth(left, WB_STATUS_SLOT_MAX_TEXT_WIDTH - wbStatusSlotWidth(textLabel))
+    const usedLabels = en ? ['used today ', 'used '] : ['今日已用 ', '今用 ']
+    let value = ''
+    for (const label of usedLabels) {
+      if (label.length + used.length <= WB_STATUS_SLOT_MAX_VALUE) {
+        value = label + used
+        break
+      }
     }
-    const detail = wbHead(en ? 'WorkBuddy left ' + left + ' · used today ' + used : 'WorkBuddy 剩余 ' + left + ' · 今日已用 ' + used, WB_STATUS_SLOT_MAX_DETAIL)
+    if (!value) {
+      const label = usedLabels[usedLabels.length - 1]
+      value = label + wbStatusSlotClip(used, WB_STATUS_SLOT_MAX_VALUE - label.length)
+    }
     return {
       text: text,
       value: value,
-      detail: detail,
-      tone: 'neutral',
+      tone: 'success',
       open: { view: 'panel' },
       refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,
     }
   } catch (e) {
     return {
-      text: en ? 'WorkBuddy credits' : 'WorkBuddy 积分',
-      value: en ? 'Unavailable' : '读取失败',
-      detail: en ? 'WorkBuddy credits unavailable' : 'WorkBuddy 积分读取失败',
+      text: en ? 'Unavailable' : '读取失败',
+      value: '—',
       tone: 'danger',
       open: { view: 'panel' },
       refreshSeconds: WB_STATUS_SLOT_REFRESH_SECONDS,

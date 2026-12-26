@@ -409,6 +409,19 @@ test('panel accounts toolbar: pin toggle sits after Add API key, toggles statusb
   assert.equal(pinBtn.getAttribute('title'), '关闭后输入框下方不再显示 WorkBuddy 积分条')
   assert.ok(pinBtn.classList.contains('is-on'))
   assert.equal(accounts.querySelectorAll('.pin-toggle-dot').length, 1, 'one compact state dot')
+  // Same button classes as its toolbar neighbours: no `small` or other size override.
+  assert.deepEqual(
+    [...pinBtn.classList.set].filter((c) => c !== 'pin-toggle' && c !== 'is-on' && c !== 'is-off').sort(),
+    [...keyBtn.classList.set].sort(),
+    'pin toggle shares the base button classes of the Add API key button',
+  )
+  assert.ok(!pinBtn.classList.contains('small'), 'no compact size class')
+  // panel.css adds no size/spacing overrides for the pin toggle; only the 6px dot is its own.
+  const css = read('sh.kettu/ui/panel.css')
+  assert.equal(/\.btn\.pin-toggle\b[^{]*\{/.exec(css), null, 'no .btn.pin-toggle size override rule')
+  for (const rule of css.matchAll(/\.pin-toggle(?![\w-])[^{]*\{([^}]*)\}/g)) {
+    assert.ok(!/(height|padding|font-size|font-weight|border-radius|gap|line-height)\s*:/.test(rule[1]), 'pin toggle styles do not resize the button: ' + rule[0])
+  }
 
   // Other toolbar buttons keep working with the pin toggle beside them.
   keyBtn.click()
@@ -423,7 +436,8 @@ test('panel accounts toolbar: pin toggle sits after Add API key, toggles statusb
   let btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
   assert.equal(btn.getAttribute('aria-checked'), 'false', 'switch flips right away')
   assert.ok(btn.classList.contains('is-off'))
-  assert.ok(btn.classList.contains('btn') && btn.classList.contains('small'))
+  assert.ok(btn.classList.contains('btn') && btn.classList.contains('ghost'))
+  assert.ok(!btn.classList.contains('small'), 'still the same size as the other toolbar buttons after toggling')
 
   // Snapshot confirmation keeps it off; clicking again posts enabled true and flips back.
   const off = panelSnapshot()

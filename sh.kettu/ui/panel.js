@@ -1401,7 +1401,7 @@ function renderAccounts(panel) {
         },
       }, icon('key', 14), el('span', { text: t('keyAdd') })),
       el('button', {
-        class: 'btn ghost small pin-toggle ' + (pinned ? 'is-on' : 'is-off'),
+        class: 'btn ghost pin-toggle ' + (pinned ? 'is-on' : 'is-off'),
         type: 'button',
         role: 'switch',
         'aria-checked': String(pinned),
