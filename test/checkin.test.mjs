@@ -190,3 +190,48 @@ test('the pending browser sign-in finishes on a background wake when the panel i
   assert.equal(accounts[0].access, 'bg-access-token')
   assert.deepEqual(plugin.store.get('login-index'), [])
 })
+
+test('B5: a restricted account skips scheduled check-in and tasks, but manual single-account check-in still works', async () => {
+  const morning = Date.parse('2026-12-24T09:10:00+08:00')
+  const restrictedAcc = makeAccount({ ...FAR, id: 'wb_res', uid: 'u-res', name: '受限账号', access: 'access-token-aaaa', refresh: 'refresh-token-aaaa' })
+  const normalAcc = makeAccount({ ...FAR, id: 'wb_ok', uid: 'u-ok', name: '正常账号', access: 'access-token-bbbb', refresh: 'refresh-token-bbbb' })
+  const claims = []
+  let taskCalls = 0
+  const fetch = async (url, init) => {
+    const path = pathOf(url)
+    if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
+    if (path === '/v2/billing/meter/daily-checkin') {
+      claims.push(init.headers['X-User-Id'])
+      return apiResponse({ credit: 30, streak_days: 1 })
+    }
+    if (path === '/v2/activity/growth/tasks') { taskCalls++; return apiResponse({ tasks: [] }) }
+    return apiResponse({})
+  }
+  const storage = { ...storageWithAccounts([restrictedAcc, normalAcc]), runstate: { salt: '', slots: {}, restricted: { wb_res: '2026-12-24' } } }
+  const plugin = loadPlugin({ storage, fetch, now: morning, prefs: { autoCheckin: true, checkinTime: '09:05', registerProviders: false } })
+  await plugin.settle()
+  await plugin.emit('background.wake', { name: 'default' })
+  await plugin.waitFor(() => { const job = plugin.store.get('job'); return job && job.state === 'done' ? job : null })
+  const auto = plugin.store.get('job')
+  assert.deepEqual(auto.results.map((r) => r.accountId), ['wb_ok'], 'only the unrestricted account is in the scheduled check-in')
+  assert.deepEqual(claims, ['u-ok'], 'the restricted account makes no scheduled check-in request')
+
+  // Single-account manual check-in from the panel still goes through for the restricted account.
+  const started = await plugin.sendFromPanel({ type: 'checkin.run', account: 'wb_res' }, (m) => m.type === 'job.started')
+  await plugin.waitFor(() => { const job = plugin.store.get('job'); return job && job.state === 'done' && job.id === started.job.id ? job : null })
+  const manual = plugin.store.get('job')
+  assert.deepEqual(manual.results.map((r) => r.accountId), ['wb_res'])
+  assert.ok(manual.results[0].ok && manual.results[0].text.includes('签到成功'), manual.results[0].text)
+  assert.deepEqual(claims, ['u-ok', 'u-res'])
+
+  // A scheduled task job would also pause the restricted account (manual tasks stay allowed by design).
+  const stateNow = plugin.store.get('runstate')
+  assert.equal(stateNow.restricted.wb_res, '2026-12-24')
+  const scheduled = loadPlugin({ storage: { ...storageWithAccounts([restrictedAcc]), runstate: { salt: stateNow.salt, slots: {}, restricted: { wb_res: '2026-12-24' } } }, fetch, now: morning, prefs: { autoCheckin: false, autoTasks: true, taskTimes: '09:05', registerProviders: false } })
+  await scheduled.settle()
+  await scheduled.emit('background.wake', { name: 'default' })
+  await scheduled.waitFor(() => { const job = scheduled.store.get('job'); return job && job.state === 'done' ? job : null })
+  const taskJob = scheduled.store.get('job')
+  assert.equal(taskJob.results[0].text.includes('自动任务已暂停'), true, JSON.stringify(taskJob.results))
+  assert.equal(taskCalls, 0, 'no scheduled task request for the restricted account')
+})

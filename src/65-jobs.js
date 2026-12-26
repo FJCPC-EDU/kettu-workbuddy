@@ -154,6 +154,11 @@ async function wbRefreshAccount(account) {
 }
 
 async function wbRunJobAccount(job, account, settings, state) {
+  // A restricted account stays paused for every scheduled job (check-in and tasks) for the rest of
+  // the Beijing day. Only a manual or single-account action from the panel/tools is allowed.
+  if (job.trigger === 'schedule' && state.restricted && state.restricted[account.id] === wbDay()) {
+    return { ok: true, text: job.kind === 'checkin' ? '账号今日被 WorkBuddy 限制，自动签到已暂停' : '账号今日被 WorkBuddy 限制，自动任务已暂停' }
+  }
   if (job.kind === 'checkin') {
     const rec = await wbCheckin(account)
     return { ok: rec.outcome !== 'failed' && rec.outcome !== 'blocked', text: wbCheckinLabel(rec) }
@@ -161,10 +166,7 @@ async function wbRunJobAccount(job, account, settings, state) {
   if (job.kind === 'refresh') {
     return await wbRefreshAccount(account)
   }
-  // tasks
-  if (job.trigger === 'schedule' && state.restricted && state.restricted[account.id] === wbDay()) {
-    return { ok: true, text: '账号今日被 WorkBuddy 限制，自动任务已暂停' }
-  }
+  // tasks (manual) continue below
   const ctx = {
     settings: settings,
     state: state,
@@ -413,7 +415,7 @@ async function wbTick() {
     if (due && !slotDone('checkin', due) && slotTries('checkin') < 3) {
       // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
       // not 'failed'); only a "failed" attempt and accounts without a record are retried.
-      const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed'))
+      const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
       if (pending.length) {
         const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
         return { started: started.job ? 'checkin' : started.error }
