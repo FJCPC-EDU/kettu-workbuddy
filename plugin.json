@@ -129,20 +129,18 @@
           "fallback": "live-usage-overview"
         },
         {
-          "id": "page",
-          "kind": "custom",
+          "id": "status",
+          "kind": "detail",
+          "page": true,
           "title": {
-            "en": "WorkBuddy (plugin page)",
-            "zh-CN": "WorkBuddy（插件页）"
+            "en": "WorkBuddy Status",
+            "zh-CN": "WorkBuddy 状态"
           },
           "description": {
-            "en": "The same WorkBuddy panel on the plugin's own page",
-            "zh-CN": "插件自己的页面上显示同一个 WorkBuddy 面板"
+            "en": "Accounts, loopback relay and injected model providers at a glance",
+            "zh-CN": "账号、本机转发与已注入模型供应商摘要"
           },
-          "icon": "sparkles",
-          "page": true,
-          "entry": "./sh.kettu/ui/panel.html",
-          "fallback": "overview"
+          "icon": "sparkles"
         },
         {
           "id": "overview",

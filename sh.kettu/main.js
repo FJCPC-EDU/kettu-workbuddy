@@ -9663,9 +9663,135 @@ function wbOverviewData(snap) {
   }
 }
 
-kettu.on('view.data', async ({ view }) => {
+let wbViewLocale = ''
+kettu.on('app.locale', (payload) => {
+  if (payload && typeof payload.locale === 'string' && payload.locale) wbViewLocale = payload.locale
+})
+
+const WB_STATUS_REASON_EN = {
+  'rate-limit': 'rate limited upstream',
+  'balance-exhausted': 'credits exhausted',
+  'balance-empty': 'no credits left',
+  'model-quota': 'model quota reached',
+  'model-offline': 'model offline',
+  authentication: 'sign-in expired',
+  revoked: 'session revoked',
+  restricted: 'account restricted',
+  'quota-state-capacity': 'quota-state capacity cap',
+  'trial-not-activated': 'trial not activated',
+}
+
+function wbStatusProviderText(snap, siteId, t, en) {
+  const p = snap.providers && snap.providers[siteId]
+  const sep = en ? ': ' : '：'
+  const name = siteId === 'workbuddy' ? t('China', '国内版') : t('International', '国际版')
+  if (!p) return name + sep + t('not injected', '未注入')
+  if (!p.enabled) return name + sep + t('disabled', '未启用')
+  if (!p.registered) {
+    if (p.needsRelayOrigin) return name + sep + t('relay origin needs confirmation', '待确认本机转发地址')
+    return name + sep + t('not injected', '未注入') + (p.lastError ? ' (' + wbHead(String(p.lastError), 80) + ')' : '')
+  }
+  if (p.placeholder === 'login') return name + sep + t('waiting for sign-in', '等待登录账号')
+  if (p.placeholder === 'no-model') return name + sep + t('no model selected', '未勾选模型')
+  if (p.placeholder === 'error') return name + sep + t('catalogue read failed', '模型目录读取失败')
+  return name + sep + (en ? 'injected ' + p.models + (p.models === 1 ? ' model' : ' models') : '已注入 ' + p.models + ' 个模型')
+}
+
+function wbStatusCooldownText(a, now, en) {
+  if (a.routingAutoDisabled) return en ? 'routing paused (session revoked)' : '已暂停路由（会话已吊销）'
+  const blocks = Array.isArray(a.routingBlocks) ? a.routingBlocks : []
+  const parts = []
+  for (const b of blocks) {
+    const who = b.model ? (en ? 'model ' + b.model : '模型 ' + b.model) : (en ? 'account' : '账号')
+    const reason = en ? (WB_STATUS_REASON_EN[b.reason] || b.label || b.reason) : (b.label || wbRouteReasonLabel(b.reason))
+    if (b.until && b.until > now) parts.push(en ? who + ' cooling until ' + wbRouteWhenText(b.until, now) + ' (' + reason + ')' : who + ' 冷却至 ' + wbRouteWhenText(b.until, now) + '（' + reason + '）')
+    else parts.push(en ? who + ' routing paused (' + reason + ')' : who + ' 已暂停路由（' + reason + '）')
+  }
+  return parts.join(en ? '; ' : '；')
+}
+
+/** Native Kettu status view for the plugin's Status page: cached snapshot only, never a slow request. */
+function wbBuildStatusView(snap, locale) {
+  const en = !/^zh/i.test(String(locale || ''))
+  const t = (english, chinese) => (en ? english : chinese)
+  const now = snap.now || Date.now()
+  const today = wbDay(now)
+  const forward = snap.forward || {}
+  const running = !!forward.running
+  const relayOrigin = (snap.relay && snap.relay.origin) || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
+  const accounts = Array.isArray(snap.accounts) ? snap.accounts : []
+  const usable = accounts.filter((a) => !a.expired).length
+  const checked = accounts.filter((a) => a.checkin && a.checkin.day === today && (a.checkin.outcome === 'claimed' || a.checkin.outcome === 'done')).length
+  const credits = accounts.reduce((sum, a) => sum + (a.credits && Number.isFinite(Number(a.credits.total)) ? Number(a.credits.total) : 0), 0)
+  const routingOn = accounts.filter((a) => !a.expired && a.routingEnabled !== false).length
+  const cooldownLines = []
+  for (const a of accounts) {
+    const text = wbStatusCooldownText(a, now, en)
+    if (text) cooldownLines.push((a.name || a.id) + ': ' + text)
+  }
+  const fields = [
+    { label: t('Relay status', '本机转发状态'), value: running ? t('Running', '运行中') : t('Stopped', '已停止') },
+    { label: t('Relay address', '转发地址'), value: relayOrigin, mono: true },
+    { label: t('Accounts', '账号总数'), value: String(accounts.length) },
+    { label: t('Usable accounts', '可用账号'), value: String(usable) },
+    { label: t("Today's check-in", '今日已签到'), value: checked + '/' + accounts.length },
+    { label: t('Total credits', '积分合计'), value: String(Math.round(credits * 100) / 100) },
+    { label: t('Routing enabled', '已启用路由账号'), value: String(routingOn) },
+    { label: t('Model providers', '模型供应商注入状态'), value: wbStatusProviderText(snap, 'workbuddy', t, en) + ' · ' + wbStatusProviderText(snap, 'workbuddy-ai', t, en) },
+  ]
+  if (cooldownLines.length) fields.push({ label: t('Routing cooldown', '路由冷却'), value: cooldownLines.join(en ? '\n' : '；') })
+  fields.push({ label: t('Plugin version', '插件版本'), value: String(snap.version || WB_VERSION), mono: true })
+  return {
+    title: 'WorkBuddy',
+    subtitle: (en ? accounts.length + ' accounts, ' + usable + ' available' : accounts.length + ' 个账号，' + usable + ' 个可用') + ' · ' + (running ? t('Local relay running', '本机转发已启动') : t('Local relay stopped', '本机转发已停止')),
+    icon: 'sparkles',
+    badges: [{ text: running ? t('Running', '运行中') : t('Stopped', '已停止'), tone: running ? 'success' : 'warning' }],
+    fields: fields,
+    actions: [
+      { id: 'open-panel', label: t('Open WorkBuddy panel', '打开 WorkBuddy 面板'), icon: 'sparkles', primary: true, open: { view: 'panel' } },
+      { id: 'refresh', label: t('Refresh status', '刷新状态'), icon: 'reload' },
+    ],
+    refreshSeconds: 30,
+  }
+}
+
+async function wbResolveViewLocale(requested) {
+  if (typeof requested === 'string' && requested) return requested
+  if (wbViewLocale) return wbViewLocale
+  try {
+    const loc = await kettu.call('app.locale')
+    if (typeof loc === 'string' && loc) {
+      wbViewLocale = loc
+      return loc
+    }
+  } catch (e) {}
+  return 'zh-CN'
+}
+
+kettu.on('view.data', async (req) => {
+  const view = req && req.view
   if (view === 'overview') return wbOverviewData(await wbBuildSnapshot())
   if (view === 'live-usage-overview') return wbSidebarUsageFallback()
+  if (view === 'status') {
+    const locale = await wbResolveViewLocale(req && req.locale)
+    return wbBuildStatusView(await wbBuildSnapshot(), locale)
+  }
+})
+
+kettu.on('view.action', async (req) => {
+  const action = req && req.action
+  if (action !== 'refresh') return undefined
+  try {
+    const locale = await wbResolveViewLocale(req && req.locale)
+    const en = !/^zh/i.test(String(locale || ''))
+    await wbEnsureProviders(false)
+    const snap = await wbBuildSnapshot()
+    await wbUpdateStatus(snap)
+    const usable = snap.accounts.filter((a) => !a.expired).length
+    return { notice: en ? 'Status refreshed: ' + snap.accounts.length + (snap.accounts.length === 1 ? ' account, ' : ' accounts, ') + usable + ' available.' : '状态已刷新：' + snap.accounts.length + ' 个账号，' + usable + ' 个可用。' }
+  } catch (e) {
+    return { error: wbScrubText(e && e.message ? e.message : String(e), null) }
+  }
 })
 
 kettu.on('action.run', ({ action }) => {

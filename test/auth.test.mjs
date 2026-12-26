@@ -27,7 +27,14 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   assert.ok(fallback && fallback.kind !== 'custom')
   const sidebar = ext.slots.find((s) => s.slot === 'sidebar.page')
   assert.equal(sidebar.view, 'panel')
-  assert.ok(ext.views.some((v) => v.page === true && v.kind === 'custom' && v.id === 'page'))
+  // Status page is a native Kettu detail view; the custom HTML panel stays in the left sidebar slot.
+  assert.ok(ext.views.some((v) => v.page === true && v.kind === 'detail' && v.id === 'status' && v.icon === 'sparkles'))
+  assert.ok(!ext.views.some((v) => v.id === 'page' || (v.page === true && v.kind === 'custom')), 'no custom plugin page remains')
+  assert.ok(ext.views.some((v) => v.id === 'panel' && v.kind === 'custom' && !v.page), 'panel custom view kept for sidebar/pane')
+  assert.ok(ext.views.some((v) => v.id === 'live-usage' && v.kind === 'custom' && v.pane === true))
+  assert.ok(ext.views.some((v) => v.id === 'overview' && v.kind === 'list'))
+  assert.ok(ext.views.some((v) => v.id === 'live-usage-overview' && v.kind === 'list'))
+  assert.equal(sidebar.id, 'workbuddy')
   assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'run_tasks', 'status', 'task_list'])
   for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.workbuddy.cn', 'www.codebuddy.cn', 'open.workbuddy.cn']) {
     assert.ok(ext.permissions.includes('network:' + host), 'missing network permission for ' + host)
