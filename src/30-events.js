@@ -5,19 +5,19 @@
 'use strict'
 
 const WB_TASK_SPECS = {
-  first_buddy: { kind: 'chat' },
-  create_canvas: { kind: 'canvas' },
-  template_5: { kind: 'template' },
-  expert_5: { kind: 'expert' },
-  Expert_team_use_3: { kind: 'team' },
-  skill_1: { kind: 'skill' },
-  automation_1: { kind: 'automation' },
-  playbook_prompt: { kind: 'playbook' },
-  Expert_lighthouse: { kind: 'lighthouse' },
-  Hp_Appearance: { kind: 'skin' },
-  chat_5: { kind: 'chat' },
-  'Model_chat_GLM5.2': { kind: 'glmchat' },
-  black_cat: { kind: 'cat', night: true },
+  first_buddy: { kind: 'chat', name: '领取一只 Buddy', target: 1 },
+  create_canvas: { kind: 'canvas', name: '创建设计任务', target: 1 },
+  template_5: { kind: 'template', name: '模板创建任务', target: 5 },
+  expert_5: { kind: 'expert', name: '使用专家助手', target: 5 },
+  Expert_team_use_3: { kind: 'team', name: '使用专家团队', target: 3 },
+  skill_1: { kind: 'skill', name: '体验技能', target: 1 },
+  automation_1: { kind: 'automation', name: '创建自动化任务', target: 1 },
+  playbook_prompt: { kind: 'playbook', name: '灵感案例使用', target: 1 },
+  Expert_lighthouse: { kind: 'lighthouse', name: '轻量云专家使用', target: 1 },
+  Hp_Appearance: { kind: 'skin', name: '应用主题外观', target: 1 },
+  chat_5: { kind: 'chat', name: '发起 5 次对话', target: 5 },
+  'Model_chat_GLM5.2': { kind: 'glmchat', name: '体验 GLM-5.2', target: 1 },
+  black_cat: { kind: 'cat', night: true, name: '夜猫子任务 (23:00-08:00)', target: 3 },
   WorkBuddy_Valorant: { kind: 'expert', expert: ['ex_xQHHD1u5Jkua', '无畏契约拼豆专家'] },
   expert_use_maidehao: { kind: 'expert', expert: ['ex_GDl31WahyIH0', '中国电商运营专家'] },
   expert_use_douyinyin: { kind: 'expert', expert: ['ex_FbY5nlWTqDod', '抖音策略师'] },
@@ -439,6 +439,30 @@ async function wbCreateSkillShare(account, salt) {
   if (!channelId || !shareCode || !link) throw wbErr('分享渠道回执缺少渠道编号、分享码或链接')
   return { channelId: channelId, skillId: skillId, skillName: skillName }
 }
+
+// Operational activity ("campaign") tasks use their own /portal/activity/* contract on the
+// mini-program host and are not part of the growth list (workbuddy2api-hub backend/wb_tasks.py).
+// Only the reading and claiming paths are used here; event is reported as needing a person.
+const WB_CAMPAIGN_SPECS = [
+  {
+    code: 'campaign_starbucks_2026',
+    label: '星巴克协作',
+    tasks: [
+      { task: 'ai_chat', label: '与 AI 对话3次', kind: 'chat', times: 3, credit: 100 },
+      { task: 'expert', label: '召唤专家并对话', kind: 'expert', credit: 100 },
+      { task: 'app', label: '解锁 App 强大能力', kind: 'app', credit: 100 },
+    ],
+  },
+  {
+    code: 'campaign_reporter_2026',
+    label: '记者节福利活动',
+    tasks: [
+      { task: 'expert_chat', label: '体验「媒体工作助理」专家', kind: 'expert', expert_id: 'ex_NaiDbO06Adf3', expert_name: '媒体工作助理', credit: 50 },
+      { task: 'skill_use', label: '体验「采访素材整理」技能', kind: 'skill', skill_id: 'skill_2117491159283752960', skill_name: 'interview-material-organizer', credit: 50 },
+      { task: 'desktop_same', label: '体验「内容发布排期」灵感', kind: 'desktop', case_id: 'content-calendar', credit: 100 },
+    ],
+  },
+]
 
 function wbSkillShareEvents(share) {
   return [

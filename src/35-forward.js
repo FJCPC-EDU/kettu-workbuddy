@@ -1264,7 +1264,7 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
     let seen = '', size = 0, success = false, disconnected = false, ended = false, terminalWritten = false, heartbeat, failure = ''
-    let firstByte = false
+    let firstByte = false, whole = null
     const parts = []
     const state = { rest: '', choices: false, terminal: false }
     // Terminal bytes are held back instead of written the moment they arrive, so
@@ -1327,7 +1327,7 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
         if (done) break
       }
       if (!streaming) {
-        const whole = wbJoinSse(parts.join(''), model, { messageId: step && step.message })
+        whole = wbJoinSse(parts.join(''), model, { messageId: step && step.message })
         tail = JSON.stringify(whole)
         terminalWritten = true
       }
@@ -1383,6 +1383,9 @@ function wbForwardRespond(event, answer, account, start, step, salt, site, model
       wbRouteSpeed(account, model, live, facts.usage, success).catch(() => {})
       if (success) wbForwardStats.finished++
       else { wbForwardCountFailure(live); wbForwardStats.lastError = failure || 'Response interrupted' }
+      if (live && live.capture) {
+        try { live.capture.resolve({ ok: success, output: success && whole ? JSON.stringify(whole) : '', messageId: (step && step.message) || '', error: failure }) } catch (e) {}
+      }
     }
     if (success) {
       if (step) {
@@ -1458,7 +1461,7 @@ async function wbForwardChat(event, body, control) {
   // Each account at most once; a normal invalid_token renewal remains internal once.
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey)
+    const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, control && control.live && control.live.capture ? { ignoreCatalog: true } : undefined)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
@@ -1546,6 +1549,8 @@ async function wbForwardChatAttempt(event, body, control, target) {
   let renewed = false
   let headers = {}
   let identityIds
+  // A Responses-bridge call always aggregates upstream (chat.completions joined to JSON).
+  const wantStream = control && control.live && control.live.capture ? false : body.stream !== false
   const start = Date.now()
   for (;;) {
     try {
@@ -1652,7 +1657,7 @@ async function wbForwardChatAttempt(event, body, control, target) {
     : null
   wbForwardCheck(control)
   wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-  return wbForwardRespond(event, { more: body.stream !== false, upstreamHandle: res.handle }, account, start, step, salt, site, chat.model, control.live, headers)
+  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, start, step, salt, site, chat.model, control.live, headers)
 }
 
 function wbRealmIsAi(account) {
@@ -1674,18 +1679,22 @@ function wbDropUnsignedThinking(chat) {
 }
 
 async function wbForwardModels() {
+  // Chat models only: the real /v3/config catalogue. Non-chat models (image / video / TTS / ASR /
+  // embedding) are intentionally kept out of /v1/models so chat clients never try to chat with
+  // them; they are listed by GET /v1/media/models and the panel instead (see docs/upgrade-plan.md).
   const accounts = (await wbListAccounts()).filter((a) => !a.expired)
   const out = []
   for (const account of accounts) {
+    if (!wbCatalogCapable(account)) continue
     const site = wbSite(account.site)
-    let models = []
+    let rows = []
     try {
-      const catalog = await wbModelCatalog(account)
-      if (catalog.length) models = catalog.map((m) => ({ id: m.id, name: m.name || m.id }))
+      const full = await wbModelCatalogAll(account)
+      rows = full.rows
     } catch (e) {
       // No static fallback: a failed catalogue read lists no models for this build.
     }
-    for (const m of models) {
+    for (const m of rows) {
       if (out.some((x) => x.id === site.id + ':' + m.id)) continue
       out.push({ id: site.id + ':' + m.id, object: 'model', created: 0, owned_by: 'workbuddy', ...(m.name ? { display_name: m.name } : {}) })
     }
@@ -1709,7 +1718,33 @@ async function wbForwardRequest(event) {
       return wbErrorResponse(502, e.message || String(e))
     }
   }
-  if (!/^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
+  if (!/^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)) {
+    // Non-chat relay endpoints (messages / responses / images / videos / speech / embeddings / media lists)
+    // share the same live record, routing and error shape as chat.
+    const extra = /^\/v1\/(messages|responses|images\/|videos|media\/|audio\/|embeddings)/.test(path)
+    if (!extra) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
+    const liveExtra = wbLiveStart(event)
+    try {
+      const relayed = await wbRelayDispatch(event, path, method, { cancel: false, handle: '', live: liveExtra })
+      if (!relayed) { wbLiveEnd(liveExtra, 404, 'not found', 'prepare'); return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models') }
+      // Streaming / deferred answers end their own live record when the body finishes.
+      if (relayed.__deferred) return relayed
+      // A response that owns its handle (Responses bridge) writes the body directly. Its chat
+      // path ended the live record itself (success) or returned before starting (sync error).
+      if (relayed.__deliver === 'direct') {
+        if (relayed.status >= 400) wbLiveEnd(liveExtra, relayed.status, (relayed.body || '').slice(0, 120), liveExtra.stage === 'prepare' ? 'prepare' : liveExtra.stage)
+        return relayed
+      }
+      const parsedError = wbJsonParse(relayed.body && typeof relayed.body === 'string' ? relayed.body : typeof relayed.body === 'object' && relayed.body && typeof relayed.body.base64 !== 'string' ? JSON.stringify(relayed.body) : '')
+      const err = parsedError.ok && parsedError.value && (parsedError.value.error || parsedError.value.message)
+      const errMsg = err && typeof err === 'object' ? err.message || '' : typeof err === 'string' ? err : ''
+      wbLiveEnd(liveExtra, relayed.status, relayed.status >= 400 ? errMsg || 'Request failed' : '', liveExtra.stage === 'prepare' ? (relayed.status >= 400 ? 'prepare' : 'complete') : liveExtra.stage)
+      return relayed
+    } catch (e) {
+      wbLiveEnd(liveExtra, e.status || 502, e.message || String(e), liveExtra.stage)
+      throw e
+    }
+  }
   if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/chat/completions')
   const live = wbLiveStart(event)
   const rejected = (status, reason) => {

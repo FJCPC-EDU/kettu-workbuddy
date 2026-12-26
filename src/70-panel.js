@@ -75,6 +75,7 @@ async function wbSidebarUsage() {
   }
   const byModel = {}
   const byAccount = {}
+  const byKind = {}
   // Today's requests bucketed by Beijing hour (0-23), derived from the live rows in the window.
   const hourly = []
   for (let hour = 0; hour < 24; hour++) hourly.push({ hour: hour, calls: 0, ok: 0, credits: 0, tokens: 0 })
@@ -90,6 +91,12 @@ async function wbSidebarUsage() {
       timed++
       durationSum += r.durationMs
     }
+    // Usage by request kind (chat / messages / responses / image / video / tts / asr / embedding).
+    const kind = String(r.kind || 'chat')
+    const k = byKind[kind] || (byKind[kind] = { kind: kind, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 })
+    k.calls++
+    if (r.state === 'done') { k.ok++; k.credits = wbCreditRound(k.credits + (typeof r.credits === 'number' && r.credits > 0 ? r.credits : 0)); if (r.usage && typeof r.usage.total_tokens === 'number') k.tokens += r.usage.total_tokens }
+    else if (r.state === 'failed') k.failed++
     const usage = r.usage || {}
     const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0
     const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0
@@ -151,6 +158,7 @@ async function wbSidebarUsage() {
     live: live,
     byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])),
     byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])),
+    byKind: Object.keys(byKind).map((k) => byKind[k]).sort((a, b) => b.calls - a.calls),
     hourly: hourly,
     hourlyRows: hourlyRows,
     rows: rows.slice(0, 60),
@@ -162,7 +170,7 @@ async function wbBuildSnapshot() {
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, taskList, mediaTasks] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -170,6 +178,8 @@ async function wbBuildSnapshot() {
     wbStoreGet(WB_PROVIDER_STATE_KEY, {}),
     wbReadLog(60),
     wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
+    wbTaskListSnapshot(),
+    wbMediaTasksListPublic(),
   ])
   const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(settings.routing, a.id) }))
   const logins = (rawLogins || [])
@@ -191,6 +201,8 @@ async function wbBuildSnapshot() {
     job: job,
     log: log,
     providers: providers,
+    taskList: taskList,
+    mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
       checkinTime: settings.checkinTime,
@@ -202,6 +214,7 @@ async function wbBuildSnapshot() {
       buddyAuto: settings.buddyAuto,
       notify: settings.notify,
       registerProviders: settings.registerProviders,
+      mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
     },
     relay: {
@@ -242,6 +255,46 @@ async function wbHandleUiMessage(message, frame) {
   const type = String(msg.type || '')
 
   if (type === 'hello' || type === 'snapshot') return await snapReply()
+  if (type === 'tasks.list') {
+    // Live task list for the Tasks tab: cached 15 s per account; force=true refreshes now.
+    const data = await wbTaskListPublic({ force: msg.force === true, accountId: msg.accountId ? String(msg.accountId) : undefined })
+    return await reply({ type: 'tasklist', data: data })
+  }
+  if (type === 'key.add') {
+    let account
+    try {
+      account = await wbAddKeyAccount(String(msg.site || ''), String(msg.key || ''))
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e.message || String(e), null) })
+    }
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: '已添加 ' + wbSite(account.site).nameZh + ' API Key 账号' })
+    return await snapReply()
+  }
+  if (type === 'media.tasks') {
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
+  if (type === 'media.poll') {
+    const id = String(msg.id || '')
+    const tasks = await wbMediaTasksLoad()
+    const task = tasks.find((t) => t.id === id)
+    if (!task) return await reply({ type: 'error', message: '任务不存在' })
+    await wbMediaPollTask(task, { force: true })
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
+  if (type === 'media.cancel') {
+    const id = String(msg.id || '')
+    const tasks = await wbMediaTasksLoad()
+    const task = tasks.find((t) => t.id === id)
+    if (!task) return await reply({ type: 'error', message: '任务不存在' })
+    if (task.status === 'queued' || task.status === 'running') {
+      task.status = 'cancelled'
+      task.error = 'cancelled before polling（上游已受理，仍可能跑完并计费）'
+      task.completed_at = Math.floor(Date.now() / 1000)
+      await wbMediaTasksSave()
+    }
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
   if (type === 'live.poll') return await reply({ type: 'live', rows: await wbLivePublic(undefined, wbListAccounts()), creditUsage: wbCreditPublic() })
   // The session side panel's own view: one read-only summary assembled from the same
   // live rows, daily credit totals and account list, so it never opens the full panel.
@@ -378,12 +431,31 @@ async function wbHandleUiMessage(message, frame) {
 
   if (type === 'tasks.run') {
     const action = String(msg.action || 'all')
+    // A specific task from the live list: action 'task' with the code, or a campaign claim via 'campaign_claim'.
+    const taskCode = String(msg.task || '').trim()
+    const campaign = msg.campaign ? String(msg.campaign) : ''
+    if (action === 'campaign_claim') {
+      if (!campaign || !taskCode) return await reply({ type: 'error', message: '缺少活动任务信息' })
+      const accs = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !a.intl && wbCatalogCapable(a))
+      if (!accs.length) return await reply({ type: 'error', message: '没有可领取活动任务的账号' })
+      const lines = []
+      for (const acc of accs) {
+        try {
+          const got = await wbCampaignClaim(acc, campaign, taskCode)
+          lines.push((acc.name || acc.id) + '：' + (got.claimed ? '已领取' : got.said || '未领取'))
+        } catch (e) {
+          lines.push((acc.name || acc.id) + '：' + wbScrubText(e.said || e.message, acc))
+        }
+      }
+      await wbTaskListRefresh({ force: true }).catch(() => {})
+      await reply({ type: 'toast', tone: 'ok', message: lines.join('；') })
+      return await snapReply()
+    }
     if (!WB_ACTION_LABELS[action]) return await reply({ type: 'error', message: '未知的任务动作：' + action })
-    const task = String(msg.task || '').trim()
-    if (action === 'task' && !task) return await reply({ type: 'error', message: '请填写任务码' })
+    if (action === 'task' && !taskCode) return await reply({ type: 'error', message: '请填写任务码' })
     const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired)
     if (!accounts.length) return await reply({ type: 'error', message: '没有可用的账号（已过期的账号需要重新登录）' })
-    const started = await wbStartJob({ kind: 'tasks', action: action, task: task, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
+    const started = await wbStartJob({ kind: 'tasks', action: action, task: taskCode, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
     return await reply({ type: 'job.started', job: started.job })
   }
@@ -403,11 +475,12 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders'], general: ['notify'] }
+    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'] }
     const allowed = scopes[msg.scope]
     for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'notify', 'registerProviders']) {
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
+    if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }
     for (const key of ['checkinTime', 'taskTimes']) {
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) {
         const text = String(input[key] || '').trim()

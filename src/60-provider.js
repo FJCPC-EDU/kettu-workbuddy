@@ -27,12 +27,14 @@ const WB_PREFS_DEFAULT = {
   registerProviders: true,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
+  media: { models: true },
 }
 
 function wbNormalizePrefs(saved) {
   const src = saved && typeof saved === 'object' ? saved : {}
   const prefs = Object.assign({}, WB_PREFS_DEFAULT, {
     models: Object.assign({}, WB_PREFS_DEFAULT.models),
+    media: Object.assign({}, WB_PREFS_DEFAULT.media),
   })
   prefs.autoCheckin = src.autoCheckin === undefined ? WB_PREFS_DEFAULT.autoCheckin : src.autoCheckin === true
   prefs.autoTasks = src.autoTasks === undefined ? WB_PREFS_DEFAULT.autoTasks : src.autoTasks === true
@@ -40,6 +42,7 @@ function wbNormalizePrefs(saved) {
   prefs.buddyAuto = src.buddyAuto === undefined ? WB_PREFS_DEFAULT.buddyAuto : src.buddyAuto === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
+  prefs.media = { models: !(src.media && src.media.models === false) }
   if (typeof src.checkinTime === 'string') prefs.checkinTime = src.checkinTime
   if (typeof src.taskTimes === 'string') prefs.taskTimes = src.taskTimes
   const models = src.models && typeof src.models === 'object' ? src.models : {}
@@ -150,22 +153,24 @@ async function wbSyncProviders(opts) {
     // There is no built-in fallback list. When a refresh is due (explicit, missing, or
     // older than WB_CATALOG_TTL_MS since the last attempt) it is read now; a failed read
     // keeps the last real catalogue marked with the error, and is retried after the TTL.
+    // API-key accounts can read it only with ck_/pt_ keys.
+    const catalogAccounts = usable.filter(wbCatalogCapable)
     let catalog =
-      usable.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length && record.catalog.models.every((m) => m && m.dev !== undefined)
+      catalogAccounts.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.every((m) => m && m.dev !== undefined)
         ? record.catalog
         : null
     const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
     let catalogError = ''
     let attempted = false
-    if (usable.length && (options.refreshCatalog || due)) {
+    if (catalogAccounts.length && (options.refreshCatalog || due)) {
       attempted = true
-      const personal = usable.filter((a) => !a.enterpriseId).concat(usable.filter((a) => a.enterpriseId))
+      const personal = catalogAccounts.filter((a) => !a.enterpriseId).concat(catalogAccounts.filter((a) => a.enterpriseId))
       let got = null
       for (const acc of personal) {
         try {
-          const models = await wbModelCatalog(acc)
-          if (models.length) {
-            got = { models: models, at: now }
+          const full = await wbModelCatalogAll(acc)
+          if (full.rows.length || full.media.length) {
+            got = { models: full.rows, media: full.media, at: now }
             break
           }
         } catch (e) {
@@ -176,6 +181,8 @@ async function wbSyncProviders(opts) {
         catalog = got
         catalogError = ''
       } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
+    } else if (usable.length && !catalogAccounts.length) {
+      catalogError = ''
     } else if (usable.length && record.catalogError) {
       catalogError = String(record.catalogError)
     }
@@ -233,6 +240,7 @@ async function wbSyncProviders(opts) {
         catalog: catalog,
         lastError: errorText,
         needsRelayOrigin: false,
+        keyOnly: !catalogAccounts.length && usable.length > 0,
       }
     } catch (e) {
       const message = wbScrubText(e.message || String(e), null)
@@ -328,6 +336,10 @@ function wbProviderPublic(state, settings, now) {
       updatedAt: Number(record.updatedAt) || 0,
       lastError: record.lastError ? String(record.lastError) : '',
       needsRelayOrigin: !!record.needsRelayOrigin,
+      keyOnly: !!record.keyOnly,
+      // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
+      media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],
+      services: wbSpeechCatalogRows(siteId),
     }
   }
   return out

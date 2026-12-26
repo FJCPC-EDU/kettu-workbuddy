@@ -90,9 +90,11 @@ function wbRouteRefusal(status, headers, text) {
   if (status === 403 || WB_REFUSED.test(text || '') || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) return { reason: 'restricted', until: 0, scope: 'account', safe: false }
   if (code === '14018') return { reason: 'balance-exhausted', until: reset, scope: 'account', safe: true }
   if (code === '6004') return { reason: 'model-quota', until: reset, scope: 'model', safe: true }
+  // A model WorkBuddy says is offline (11166) rests alone and never replays (magpie offlineSaid).
+  if (String(code) === '11166' || /model \[[^\]\s]{1,200}\] is offline/i.test(text || '')) return { reason: 'model-offline', until: now + 7 * 86400000, scope: 'model', safe: true }
   // A channel / risk rejection stops this request; it never triggers identity changes or replay.
   if (status === 429) return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
-  if (status === 401 && (code === '12153' || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
+  if (status === 401 && ((code === '12153' && /revoked|invalid_grant/i.test(String(e.message || env.msg || ''))) || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
   if (status === 401 && /invalid_token/i.test(wbRouteHeader(headers, 'www-authenticate'))) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: true }
   return null
 }
@@ -130,8 +132,20 @@ function wbRouteAccountEnabled(routing, id) {
   return !opt || opt.enabled !== false
 }
 
-async function wbRouteSelect(body, path, tried, turnKey) {
+/** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
+function wbChatModelLike(model) {
+  const m = String(model || '')
+  if (!m || m === 'workbuddy-tts' || m === 'workbuddy-transcribe' || /^bge-/.test(m)) return false
+  if (/^(hunyuan-image|kling-video|minimax-video|video-|image-)/.test(m)) return false
+  return true
+}
+
+async function wbRouteSelect(body, path, tried, turnKey, opts) {
+  const options = opts || {}
   const picked = await wbForwardPick(body, path)
+  // Media / speech / embedding identifiers (workbuddy:hunyuan-image-alpha, workbuddy:bge-m3,
+  // plain video model ids) are not chat models: they skip the chat catalogue checks.
+  const synthetic = options.ignoreCatalog === true || !wbChatModelLike(picked.model)
   return wbRouteAtomic(async (d) => {
     const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
     const p = prefs.routing, now = Date.now()
@@ -139,17 +153,19 @@ async function wbRouteSelect(body, path, tried, turnKey) {
     const site = picked.siteId || (all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai')
     const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
     let next = 0
-    const ctx = wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
+    const ctx = synthetic ? null : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
     for (const a of pool) {
       const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1, models: {} }
       const supplied = opt.models[model] || {}, cat = d.catalogs[a.id]
-      const known = cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
+      const known = !synthetic && cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
       const row = known && known.find((m) => m.id === model)
-      const capacity = (row && row.contextWindow) || supplied.contextWindow || 0
+      const capacity = synthetic ? 0 : (row && row.contextWindow) || supplied.contextWindow || 0
       const block = wbRouteBlocked(d, a, model, now)
       const balance = a.credits && Number.isFinite(a.credits.total) ? a.credits.total : null
+      // API-key accounts have no known balance and no chat catalogue.
+      const keyAccount = wbIsKeyAccount(a)
       // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
-      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : balance !== null && balance <= 0 ? 'balance-empty' : supplied.available === false || (known && !row) ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : !synthetic && (supplied.available === false || (known && !row)) ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
       if (reason) {
         skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
@@ -162,7 +178,8 @@ async function wbRouteSelect(body, path, tried, turnKey) {
     }
     const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
     if (!candidates.length) return { siteId: site, model, trace, error: '没有可用账号，请登录或刷新受限账号 / No available account; sign in or refresh restricted accounts', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
-    const key = site + '|' + model + '|' + p.mode
+    const scope = options.scopeModel || model
+    const key = site + '|' + scope + '|' + p.mode
     if (!d.cursors[key]) d.cursors[key] = { index: 0, current: '', weights: {}, count: 0 }
     const cursor = d.cursors[key]
     const asc = (x, y) => (x === null || x === undefined || !Number.isFinite(x) ? Infinity : x) - (y === null || y === undefined || !Number.isFinite(y) ? Infinity : y)
@@ -222,7 +239,8 @@ async function wbRouteSelect(body, path, tried, turnKey) {
 }
 
 async function wbRouteSpeed(account, model, live, usage, success) {
-  if (!success || !live || !live.stream || !Number.isFinite(live.tFirstByteMs) || !(usage.completion_tokens > 0)) return
+  if (!success || !live || !live.stream || !(usage.completion_tokens > 0)) return
+  if (!(live.tFirstByteMs >= 0) || !(typeof live.tPreparedMs === 'number') || !(typeof live.durationMs === 'number')) return
   return wbRouteAtomic(async (d) => {
     const key = account.id + '|' + model
     const score = Math.max(0, live.tFirstByteMs - (live.tPreparedMs || 0)) + Math.max(0, live.durationMs - live.tFirstByteMs) / usage.completion_tokens

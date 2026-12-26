@@ -82,11 +82,20 @@ async function wbFindAccount(ref) {
   return accounts.find((a) => a.id === wanted) || accounts.find((a) => a.name === wanted) || null
 }
 
+function wbMaskKey(key, label) {
+  const s = String(key || '')
+  if (s.length <= 4) return label + 'API Key'
+  const kind = /^(ck_|pt_)/.test(s) ? s.slice(0, 2) + '…' : ''
+  return label + 'API Key ' + kind + '…' + s.slice(-4)
+}
+
 /** What the panel, tools and notifications may see of an account. No tokens. */
 function wbPublicAccount(a) {
   return {
     id: a.id,
     site: a.site,
+    isKey: wbIsKeyAccount(a),
+    keyKind: wbIsKeyAccount(a) ? (/^(ck_|pt_)/.test(String(a.key || a.access || '')) ? String(a.key || a.access).slice(0, 2) + '…' : 'key') : '',
     identity: wbIdentityOf(a),
     identityRisk: wbIdentityRisk(a),
     identityWarning: wbIdentityRisk(a) ? WB_CN_CLI_RISK : '',
@@ -95,6 +104,7 @@ function wbPublicAccount(a) {
     intl: !!wbSite(a.site).ai,
     name: a.name || a.uid || 'WorkBuddy',
     uidTail: wbTail(a.uid || '', 6),
+    keyTail: wbIsKeyAccount(a) ? String(a.key || a.access || '').slice(-4) : '',
     enterprise: !!a.enterpriseId,
     enterpriseName: a.enterpriseName || '',
     expired: !!a.expired,

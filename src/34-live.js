@@ -33,12 +33,15 @@ function wbLiveSafe(row, accounts) {
   const list = Array.isArray(accounts) ? accounts : []
   const src = row && typeof row === 'object' ? row : {}
   const out = {}
-  for (const key of ['id', 'requestedModel', 'model', 'site', 'accountName', 'uidTail', 'path', 'state', 'stage', 'error', 'creditSource']) {
+  for (const key of ['id', 'requestedModel', 'model', 'site', 'accountName', 'uidTail', 'path', 'state', 'stage', 'error', 'creditSource', 'kind']) {
     const value = wbLiveRedact(src[key], list)
     out[key] = wbMaskRelaySecrets(wbScrubText(value)).slice(0, key === 'error' ? 240 : 100)
   }
   for (const key of ['startedAt', 'endedAt', 'durationMs', 'status', 'messages', 'tools', 'maxTokens', 'credits', 'tPreparedMs', 'tOpenMs', 'tFirstByteMs', 'tEndMs']) {
     if (typeof src[key] === 'number' && Number.isFinite(src[key])) out[key] = src[key]
+  }
+  for (const key of ['outputChars', 'images', 'audioBytes', 'videoSeconds', 'embeddingCount']) {
+    if (typeof src[key] === 'number' && Number.isFinite(src[key]) && src[key] >= 0) out[key] = src[key]
   }
   out.stream = src.stream === true
   out.usage = {}
@@ -151,7 +154,7 @@ function wbCreditRound(value) {
 }
 
 function wbCreditEmpty(day) {
-  return { day: day, total: 0, estimated: 0, count: 0, byAccount: {} }
+  return { day: day, total: 0, estimated: 0, count: 0, byAccount: {}, byKind: {} }
 }
 
 function wbCreditNormalize(raw, day) {
@@ -164,6 +167,12 @@ function wbCreditNormalize(raw, day) {
     for (const key of Object.keys(raw.byAccount)) {
       const value = raw.byAccount[key]
       if (typeof value === 'number' && Number.isFinite(value) && value > 0) out.byAccount[String(key).slice(0, 80)] = wbCreditRound(value)
+    }
+  }
+  if (raw.byKind && typeof raw.byKind === 'object' && !Array.isArray(raw.byKind)) {
+    for (const key of Object.keys(raw.byKind)) {
+      const value = raw.byKind[key]
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) out.byKind[String(key).slice(0, 32)] = wbCreditRound(value)
     }
   }
   return out
@@ -182,6 +191,9 @@ function wbCreditSeed(rows, day) {
     out.count++
     const name = String(row.accountName || '').slice(0, 80)
     if (name) out.byAccount[name] = wbCreditRound((out.byAccount[name] || 0) + value)
+    const kind = String(row.kind || 'chat').slice(0, 32)
+    if (!out.byKind) out.byKind = {}
+    out.byKind[kind] = wbCreditRound((out.byKind[kind] || 0) + value)
   }
   return out
 }
@@ -191,13 +203,19 @@ function wbCreditPublic() {
   const cur = wbCreditDaily && wbCreditDaily.day === day ? wbCreditDaily : wbCreditEmpty(day)
   const byAccount = {}
   for (const key of Object.keys(cur.byAccount || {})) byAccount[key] = cur.byAccount[key]
-  return { day: day, total: cur.total, estimated: cur.estimated, count: cur.count, byAccount: byAccount }
+  const byKind = {}
+  for (const key of Object.keys(cur.byKind || {})) {
+    const v = cur.byKind[key]
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) byKind[String(key).slice(0, 32)] = v
+  }
+  return { day: day, total: cur.total, estimated: cur.estimated, count: cur.count, byAccount: byAccount, byKind: byKind }
 }
 
-function wbCreditAdd(account, credits, estimated) {
+function wbCreditAdd(account, credits, estimated, kind) {
   const value = Number(credits)
   if (!Number.isFinite(value) || value <= 0) return
   const name = String((account && (account.name || account.id)) || '').slice(0, 80)
+  const k = typeof kind === 'string' && kind ? kind : 'chat'
   wbLiveEnqueue(async () => {
     const day = wbDay()
     if (!wbCreditDaily || wbCreditDaily.day !== day) wbCreditDaily = wbCreditEmpty(day)
@@ -205,6 +223,9 @@ function wbCreditAdd(account, credits, estimated) {
     if (estimated) wbCreditDaily.estimated = wbCreditRound(wbCreditDaily.estimated + value)
     wbCreditDaily.count++
     if (name) wbCreditDaily.byAccount[name] = wbCreditRound((wbCreditDaily.byAccount[name] || 0) + value)
+    // Per-kind daily split (chat / messages / image / video / tts / asr / embedding …).
+    wbCreditDaily.byKind = wbCreditDaily.byKind && typeof wbCreditDaily.byKind === 'object' ? wbCreditDaily.byKind : {}
+    wbCreditDaily.byKind[k] = wbCreditRound((wbCreditDaily.byKind[k] || 0) + value)
     await wbStoreSet(WB_CREDIT_DAILY_KEY, wbCreditDaily)
   })
 }
@@ -328,7 +349,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   const endedAt = Date.now()
   const durationMs = Math.max(0, endedAt - row.startedAt)
   const patch = Object.assign({ state: error || status >= 400 ? 'failed' : 'done', status: status, error: error || '', stage: stage, endedAt: endedAt, durationMs: durationMs, tEndMs: durationMs }, facts || {})
-  if (patch.state === 'done' && typeof patch.credits === 'number' && Number.isFinite(patch.credits)) wbCreditAdd(account, patch.credits, patch.creditSource === 'balance-delta')
+  if (patch.state === 'done' && typeof patch.credits === 'number' && Number.isFinite(patch.credits)) wbCreditAdd(account, patch.credits, patch.creditSource === 'balance-delta', patch.kind)
   wbLiveUpdate(row, patch, account)
 }
 

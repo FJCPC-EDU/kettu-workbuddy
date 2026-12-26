@@ -28,6 +28,8 @@ function wbCheckinLabel(rec) {
       return '今日已签到' + (rec.credit ? '，+' + rec.credit + ' 积分' : '')
     case 'inactive':
       return '当前没有签到活动'
+    case 'blocked':
+      return '签到失败（被安全检查拦截，今日不再自动重试）' + (rec.message ? '：' + rec.message : '')
     case 'ineligible':
       return '不可签到' + (rec.message ? '：' + rec.message : '')
     case 'failed':
@@ -154,7 +156,7 @@ async function wbRefreshAccount(account) {
 async function wbRunJobAccount(job, account, settings, state) {
   if (job.kind === 'checkin') {
     const rec = await wbCheckin(account)
-    return { ok: rec.outcome !== 'failed', text: wbCheckinLabel(rec) }
+    return { ok: rec.outcome !== 'failed' && rec.outcome !== 'blocked', text: wbCheckinLabel(rec) }
   }
   if (job.kind === 'refresh') {
     return await wbRefreshAccount(account)
@@ -323,21 +325,33 @@ async function wbUpdateStatus(snapshot) {
 const WB_AUTO_RENEW_WINDOW_MS = 30 * 60 * 1000
 let wbAutoRenewBusy = null
 
-/** Quietly renews tokens nearing expiry for all non-expired accounts (including routing-disabled ones). */
+/** Quietly renews tokens nearing expiry for all non-expired accounts (including routing-disabled ones).
+ *  Long-lived browser sign-ins (>= 20 days) are also renewed ahead: 10 days before the end, or once
+ *  a day old; a failed ahead renewal backs off 1, 2, 4 … 30 minutes (magpie README "Signing in"). */
 async function wbAutoRenewNear(now) {
   if (wbAutoRenewBusy) return wbAutoRenewBusy
   const task = (async () => {
     const accounts = (await wbListAccounts()).filter((a) => !a.expired)
     let renewed = 0
     for (const account of accounts) {
-      if (!wbRefreshable(account)) continue
+      if (wbIsKeyAccount(account) || !wbRefreshable(account)) continue
       const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - WB_AUTO_RENEW_WINDOW_MS)
-      if (!near) continue
+      const ahead = !near && wbAheadDue(account, now)
+      if (!near && !ahead) continue
+      if (ahead && account.aheadRetryAt && now < account.aheadRetryAt) continue
       try {
-        await wbEnsureFresh(account, { force: !wbTokenNear(account, now) })
+        await wbEnsureFresh(account, { force: near && !wbTokenNear(account, now) })
         renewed++
+        if (ahead) await wbLog('已提前续期 ' + (account.name || account.id) + ' 的登录', 'info', account)
       } catch (e) {
-        await wbNoteAccountError(account, e)
+        if (ahead && !wbSignInGone(e)) {
+          const fails = (Number(account.aheadFails) || 0) + 1
+          const latest = (await wbLoadAccount(account.id)) || account
+          latest.aheadFails = fails
+          latest.aheadRetryAt = now + Math.min(30 * 60 * 1000, 60 * 1000 * Math.pow(2, Math.min(5, fails - 1)))
+          await wbStoreSet('account:' + latest.id, latest)
+          await wbLog('提前续期失败，稍后重试：' + wbScrubText(e.message || String(e), account), 'warn', account)
+        } else await wbNoteAccountError(account, e)
       }
     }
     return renewed
@@ -369,6 +383,12 @@ async function wbTick() {
     console.error('provider sync: ' + (e && e.message))
   }
   try {
+    // Polls unfinished video tasks (bounded, >= 10 s apart per task).
+    await wbMediaTick()
+  } catch (e) {
+    console.error('media tick: ' + (e && e.message))
+  }
+  try {
     await wbAutoRenewNear(now)
   } catch (e) {
     console.error('auto renew: ' + (e && e.message))
@@ -391,6 +411,8 @@ async function wbTick() {
   if (settings.autoCheckin) {
     const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
     if (due && !slotDone('checkin', due) && slotTries('checkin') < 3) {
+      // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
+      // not 'failed'); only a "failed" attempt and accounts without a record are retried.
       const pending = accounts.filter((a) => !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed'))
       if (pending.length) {
         const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })

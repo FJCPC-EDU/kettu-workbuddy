@@ -164,6 +164,28 @@ exports.run_tasks = async (args) => {
   return '已开始' + WB_ACTION_LABELS[action] + '（' + accounts.length + ' 个账号）。任务在后台运行，完成后会显示在 WorkBuddy 面板和系统通知里。'
 }
 
+exports.task_list = async (args) => {
+  const sel = args && args.account ? { accountId: String(args.account) } : {}
+  const list = await wbTaskListPublic({ force: args && args.fresh === true, accountId: sel.accountId })
+  if (!list.accounts.length) return '没有可读取的任务列表（请先登录 WorkBuddy 账号；API Key 账号没有成长任务）。'
+  const kindLabel = { restricted: '账号被上游限制', auth: '登录失效', rate: '上游限流', network: '网络错误', upstream: '上游错误' }
+  const statusLabel = { claimable: '可领奖', open: '进行中', claimed: '已领奖', not_accepted: '未接取', locked: '未解锁' }
+  const lines = []
+  for (const acc of list.accounts) {
+    const sum = acc.summary || {}
+    lines.push('## ' + acc.accountName + '（' + acc.siteShort + '）' + (acc.stale ? '（缓存，刷新失败）' : '') + ' · 更新于 ' + wbClock(acc.at) + ' 北京时间')
+    if (acc.skipped === 'key') { lines.push('- API Key 账号没有个人成长任务'); continue }
+    if (acc.error) lines.push('- 读取问题（' + (kindLabel[acc.errorKind] || acc.errorKind) + '）：' + acc.error)
+    if (!acc.tasks.length) { lines.push('- 没有可显示的任务'); continue }
+    lines.push('- 汇总：' + acc.tasks.length + ' 项，可领奖 ' + (sum.claimable || 0) + '，可执行 ' + (sum.open || 0) + '，需手动 ' + (sum.manual || 0) + (typeof sum.energy === 'number' ? '，能量 ' + sum.energy : '') + (typeof sum.streakDays === 'number' ? '，连登 ' + sum.streakDays + ' 天' : '') + (sum.travel ? '，猫猫 ' + sum.travel.state : ''))
+    for (const t of acc.tasks) {
+      const tag = t.category === 'campaign' ? '活动' : t.category === 'miniprogram' ? '小程序' : '成长'
+      lines.push('- [' + tag + '] ' + t.title + '（' + t.code + '）' + t.current + '/' + t.target + ' · ' + (statusLabel[t.status] || t.status) + (t.manual && t.status !== 'claimed' ? ' · 需手动：' + (t.hint || t.manualReason) : t.nightWait ? ' · 等待夜间时段' : '') + (t.rewardCredit ? ' · 奖励 ' + t.rewardCredit + ' 积分' : ''))
+    }
+  }
+  return lines.join('\n')
+}
+
 exports.status = async () => {
   const snap = await wbBuildSnapshot()
   const lines = []
