@@ -14,12 +14,44 @@ async function wbStoreGet(key, fallback) {
   }
 }
 
-async function wbStoreSet(key, value) {
+// Kettu caps one host call's JSON at 1 MiB of characters (PLUGIN_MESSAGE_LIMIT_CHARS).
+// `forward-live` is the one hot-written value that grows with user data, so a failed write
+// backs off exponentially instead of being retried on every live stage (the old 60 ms
+// coalesced write loop turned one too-large value into hundreds of host log lines a minute).
+const WB_STORE_RETRY_BASE_MS = 5000
+const WB_STORE_RETRY_MAX_MS = 5 * 60 * 1000
+// Only the hot-written live list backs off: its writes fire on every forward stage, so a
+// persistent failure there (e.g. a value above the host's 1 MiB call limit) used to log
+// thousands of errors. Other keys keep their old single-attempt behaviour.
+const WB_STORE_RETRY_KEYS = { 'forward-live': true }
+const wbStoreRetry = {}
+
+function wbStoreBackoffActive(key) {
+  const entry = wbStoreRetry[key]
+  return !!(entry && entry.until > Date.now())
+}
+
+/** When a backed-off key may be retried (0 when no backoff is active). */
+function wbStoreBackoffUntil(key) {
+  const entry = wbStoreRetry[key]
+  return entry && entry.until > Date.now() ? entry.until : 0
+}
+
+async function wbStoreSet(key, value, options) {
+  const force = !!(options && options.force)
+  if (!force && WB_STORE_RETRY_KEYS[key] && wbStoreBackoffActive(key)) return false
   try {
     await kettu.call('storage.set', key, value)
+    if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
     console.error('storage.set ' + key + ' failed: ' + (e && e.message))
+    if (WB_STORE_RETRY_KEYS[key]) {
+      const prev = wbStoreRetry[key]
+      const fails = (prev ? prev.fails : 0) + 1
+      const wait = Math.min(WB_STORE_RETRY_MAX_MS, WB_STORE_RETRY_BASE_MS * Math.pow(2, fails - 1))
+      wbStoreRetry[key] = { fails: fails, until: Date.now() + wait }
+    }
     return false
   }
 }

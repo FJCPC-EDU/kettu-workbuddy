@@ -2895,7 +2895,7 @@ function renderAccessSection(snap) {
     card.append(el('div', { class: 'pref-row access-native-row' },
       el('div', { class: 'pref-text' },
         el('div', { class: 'pref-title', text: t('accessNativeLabel') }),
-        el('div', { class: 'pref-desc access-native-state', text: on ? t('accessNativeOn').replace('{v}', String(native.version || '0.5.0')) + (native.hostname ? ' · ' + t('accessNativeHost').replace('{h}', String(native.hostname)) : '') : t('accessNativeOff') })),
+        el('div', { class: 'pref-desc access-native-state', text: on ? t('accessNativeOn').replace('{v}', String(native.version || '0.5.1')) + (native.hostname ? ' · ' + t('accessNativeHost').replace('{h}', String(native.hostname)) : '') : t('accessNativeOff') })),
     ))
   }
   // Editable access key: the key is shown here in the Settings page only.

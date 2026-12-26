@@ -21,7 +21,7 @@ function fakeNative(opts = {}) {
     dropReplies: new Set(), // request types that are never answered (timeout tests)
     running: false,
     info: opts.info || {
-      hostname: 'STUDIO-PC', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.0',
+      hostname: 'STUDIO-PC', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.1',
       lanIps: [{ ip: '192.168.50.8', mask: '255.255.255.0', ifName: 'Wi-Fi', ifIndex: 0 }, { ip: '10.0.0.5', mask: '255.255.255.0', ifName: '以太网', ifIndex: 1 }],
       allIps: [{ ip: '192.168.50.8' }, { ip: '127.0.0.1' }],
     },
@@ -52,7 +52,7 @@ function loadWithNative(opts = {}) {
         if (native.startFail) throw new Error(native.startFail)
         if (native.silent) return null
         native.running = true
-        Promise.resolve().then(() => emitNative({ message: { type: 'hello', version: '0.5.0', pid: 1234 } }))
+        Promise.resolve().then(() => emitNative({ message: { type: 'hello', version: '0.5.1', pid: 1234 } }))
         return null
       },
       async stop() { native.running = false; return null },
@@ -102,7 +102,7 @@ async function boot(opts = {}) {
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.0')
+  assert.equal(manifest.version, '0.5.1')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -121,7 +121,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.0')
+  assert.equal(pkg.version, '0.5.1')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -247,7 +247,7 @@ test('native.exited: clean stop is not restarted; consecutive self-exits restart
   // After a hello, a crashed restart that never says hello again keeps counting: the 4th
   // consecutive self-exit stops the restart loop.
   native.silent = true
-  await emitNative({ message: { type: 'hello', version: '0.5.0', pid: 1235 } })
+  await emitNative({ message: { type: 'hello', version: '0.5.1', pid: 1235 } })
   await emitExited({ outcome: 'ended', exitCode: 1, signal: null }) // count 1 -> restart scheduled
   await p.waitFor(() => native.starts >= before + 1, 3000)
   await emitExited({ outcome: 'ended', exitCode: 1, signal: null }) // count 2 -> restart
@@ -358,7 +358,7 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
   const now = Date.now()
   const access = {
     running: true, enabled: true, hasKey: true, keyTail: 'cdef', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '192.168.50.8', lanIps: ['192.168.50.8', '10.0.0.5'], lanIpSource: 'native', lanOrigin: 'http://192.168.50.8:57675',
-    native: { state: 'running', running: true, version: '0.5.0', hostname: 'STUDIO-PC' },
+    native: { state: 'running', running: true, version: '0.5.1', hostname: 'STUDIO-PC' },
     reverse: { wanted: true, active: true, mode: 'lan', listen: '192.168.50.8:57675', port: 57675, event: 'listening', error: '' },
     key: 'wk-0123456789abcdef0123456789abcdef', authHeader: 'Authorization: Bearer ' + 'wk-0123456789abcdef0123456789abcdef',
     base: { loopback: 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', lan: 'http://192.168.50.8:57675/secret-relay-token/workbuddy/v1' },
@@ -366,12 +366,12 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
     endpoints: { loopback: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }], lan: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://192.168.50.8:57675/secret-relay-token/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }] },
     fixedEndpoints: { loopback: [], lan: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://192.168.50.8:57675/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }] },
   }
-  const snap = { type: 'snapshot', data: { version: '0.5.0', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200, creditUsage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, byAccount: {} }, usage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] }, mcp: { name: 'workbuddy-media', registered: true, error: '' }, access, native: access.native, accounts: [], logins: [], job: null, log: [], providers: { workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' }, 'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' } }, taskList: { accounts: [] }, settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true, routing: { mode: 'smart', accounts: {}, manual: {} } }, relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' }, schedule: { nextCheckin: null, nextTasks: null }, actions: [], sites: [] } }
+  const snap = { type: 'snapshot', data: { version: '0.5.1', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200, creditUsage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, byAccount: {} }, usage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] }, mcp: { name: 'workbuddy-media', registered: true, error: '' }, access, native: access.native, accounts: [], logins: [], job: null, log: [], providers: { workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' }, 'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' } }, taskList: { accounts: [] }, settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true, routing: { mode: 'smart', accounts: {}, manual: {} } }, relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' }, schedule: { nextCheckin: null, nextTasks: null }, actions: [], sites: [] } }
   host.emit(snap); clock.advance(80)
   host.emit({ type: 'access', data: access }); clock.advance(80)
   const settings = doc.getElementById('panel-settings')
   const text = textOf(settings)
-  for (const piece of ['原生伴随程序', '运行中（版本 0.5.0）', '主机 STUDIO-PC', '本机局域网 IP · 自动读取', '重新探测', '192.168.50.8', '10.0.0.5', '固定地址（无随机段）', 'http://192.168.50.8:57675/workbuddy/v1']) assert.ok(text.includes(piece), 'settings shows ' + piece + ' :: ' + text.slice(0, 300))
+  for (const piece of ['原生伴随程序', '运行中（版本 0.5.1）', '主机 STUDIO-PC', '本机局域网 IP · 自动读取', '重新探测', '192.168.50.8', '10.0.0.5', '固定地址（无随机段）', 'http://192.168.50.8:57675/workbuddy/v1']) assert.ok(text.includes(piece), 'settings shows ' + piece + ' :: ' + text.slice(0, 300))
   assert.ok(!text.includes('secret-relay-token') || text.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1'), 'legacy base still listed for compatibility')
   // Clicking an adapter chip saves it as the LAN IP.
   host.clearPosted()

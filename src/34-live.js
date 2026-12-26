@@ -6,6 +6,18 @@ const WB_LIVE_LIMIT_MAX = 2000
 // The first hello snapshot carries only the newest rows; the open live page asks for all rows.
 const WB_LIVE_SNAPSHOT_LIMIT = 50
 const WB_LIVE_PERSIST_DELAY = 60
+// Kettu caps one host call's JSON at 1 MiB (PLUGIN_MESSAGE_LIMIT_CHARS = 1048576) and
+// `storage.set 'forward-live' value` travels in one host call. Keep the persisted value
+// under 900,000 UTF-8 bytes (chars <= bytes), whatever prefs.liveLimit is set to.
+const WB_LIVE_STORE_MAX_BYTES = 900000
+// One persisted row that grows beyond this is compacted (routing detail trimmed, long
+// strings clipped) so a single pathological row cannot crowd out the others.
+const WB_LIVE_ROW_MAX_BYTES = 8000
+// Newest rows sent with one ui.postMessage (host limit 1 MiB; room for creditUsage/usage).
+const WB_LIVE_PAGE_MAX_BYTES = 900000
+// Snapshot messages carry accounts, providers, logs and more beside the live rows: budget them smaller.
+const WB_LIVE_SNAPSHOT_MAX_BYTES = 500000
+const WB_LIVE_USAGE_MAX_BYTES = 600000
 const WB_CREDIT_DAILY_KEY = 'credit-daily'
 // How many Beijing days the daily usage record keeps (for the Usage tab's recent strip).
 const WB_USAGE_DAY_KEEP = 14
@@ -415,7 +427,7 @@ function wbCreditAdd(account, credits, estimated, kind, model, source, tokens, c
     const dayKeys = Object.keys(d.days).sort()
     while (dayKeys.length > WB_USAGE_DAY_KEEP) delete d.days[dayKeys.shift()]
     await wbStoreSet(WB_CREDIT_DAILY_KEY, d)
-    if (creditOnly) await wbBroadcast({ type: 'live', rows: wbLiveRows || [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
+    if (creditOnly) await wbBroadcast({ type: 'live', rows: wbLivePageRows(wbLiveRows || []), creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   })
 }
 
@@ -509,8 +521,8 @@ async function wbLiveApplyLimit(limit) {
   wbLiveLimitValue = next
   wbLiveLimitLoaded = true
   await wbLiveEnqueue(async () => {
-    if (Array.isArray(wbLiveRows) && wbLiveRows.length > next) await wbStoreSet('forward-live', wbLiveRows.slice(0, next))
-    await wbBroadcast({ type: 'live', rows: wbLiveVisibleRows(), creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: next })
+    if (Array.isArray(wbLiveRows) && wbLiveRows.length > next) await wbStoreSet('forward-live', wbLivePersistRows(wbLiveRows.slice(0, next), WB_LIVE_STORE_MAX_BYTES), { force: true })
+    await wbBroadcast({ type: 'live', rows: wbLivePageRows(wbLiveVisibleRows()), creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: next })
   })
 }
 
@@ -581,23 +593,126 @@ function wbLivePersistCancel() {
   }
 }
 
-async function wbLivePersistWrite() {
+// ---- forward-live persistence: always fits the host's 1 MB host-call limit -------------
+// Kettu sends every `kettu.call` as one JSON array to the host and rejects anything above
+// 1 MiB of characters ("The arguments are too large"). `forward-live` is the only value
+// that grows with normal use (a real row is ~1.3 KB, so 790 rows already crossed the
+// limit when liveLimit was raised to 2000), so every write trims it first.
+
+/** UTF-8 bytes of a value's JSON text (never less than its JSON character count). */
+function wbLiveJsonBytes(value) {
+  const text = JSON.stringify(value)
+  if (text === undefined) return 0
+  if (typeof wbForwardBytes === 'function') return wbForwardBytes(text)
+  return text.length * 3 // conservative fallback: any UTF-16 unit is at most 3 UTF-8 bytes
+}
+
+/** Compacts one scrubbed row until its JSON fits `maxBytes`; keeps id/state/times intact. */
+function wbLiveCompactRow(row, maxBytes) {
+  if (!row || typeof row !== 'object') return row
+  const out = Object.assign({}, row)
+  // 1) keep only the first/last few routing trace entries (candidates count is kept).
+  if (out.routing && typeof out.routing === 'object') {
+    const r = out.routing
+    out.routing = Object.assign({}, r, {
+      skips: (Array.isArray(r.skips) ? r.skips : []).slice(0, 5),
+      attempts: (Array.isArray(r.attempts) ? r.attempts : []).slice(-5),
+    })
+  }
+  if (wbLiveJsonBytes(out) <= maxBytes) return out
+  // 2) clip the row's free-text metadata to short lengths.
+  for (const key of ['error', 'requestedModel', 'model', 'accountName', 'path', 'uidTail']) {
+    if (typeof out[key] === 'string' && out[key].length > 60) out[key] = out[key].slice(0, 60)
+  }
+  if (wbLiveJsonBytes(out) <= maxBytes) return out
+  // 3) routing summary only (no per-account trace).
+  if (out.routing && typeof out.routing === 'object') {
+    const r = out.routing
+    const clean = (v, n) => String(v === undefined || v === null ? '' : v).slice(0, n)
+    out.routing = { mode: clean(r.mode, 32), reason: clean(r.reason, 32), note: clean(r.note, 32), candidates: Math.max(0, Math.min(200, Number(r.candidates) || 0)), skips: [], attempts: [] }
+  }
+  if (wbLiveJsonBytes(out) <= maxBytes) return out
+  // 4) last resort: drop the optional detail objects; keep identity, state, timing and usage.
+  delete out.routing
+  delete out.context
+  return out
+}
+
+/**
+ * Rows to persist (newest first) that fit the storage budget: each row is compacted when
+ * oversized (WB_LIVE_ROW_MAX_BYTES) and the oldest rows are dropped until the serialized
+ * array fits `maxBytes`. The input is never mutated.
+ */
+function wbLivePersistRows(rows, maxBytes) {
+  const budget = typeof maxBytes === 'number' && maxBytes > 0 ? maxBytes : WB_LIVE_STORE_MAX_BYTES
+  const list = Array.isArray(rows) ? rows : []
+  const out = []
+  // ["forward-live",[...]] / ["ui.postMessage",...] wrapper: 24 bytes (under the exact 24/25).
+  let total = 24
+  for (const row of list) {
+    let one = row
+    let size = wbLiveJsonBytes(one)
+    if (size > WB_LIVE_ROW_MAX_BYTES) {
+      one = wbLiveCompactRow(row, WB_LIVE_ROW_MAX_BYTES)
+      size = wbLiveJsonBytes(one)
+    }
+    const cost = size + (out.length ? 1 : 0)
+    if (total + cost > budget) break // rows are newest first: this row and all older ones are dropped
+    out.push(one)
+    total += cost
+  }
+  return out
+}
+
+/** Newest rows of a set that fit one ui.postMessage (host limit 1 MiB of JSON). */
+function wbLivePageRows(rows, maxBytes) {
+  return wbLivePersistRows(rows, maxBytes || WB_LIVE_PAGE_MAX_BYTES)
+}
+
+/** The fitted payload for `storage.set 'forward-live'`: visible rows within the byte budget. */
+function wbLivePersistPayload() {
+  return wbLivePersistRows(wbLiveVisibleRows(), WB_LIVE_STORE_MAX_BYTES)
+}
+
+/** Writes the fitted live rows once. A failure starts the store backoff and arms one retry
+ *  for when the backoff ends (never a per-stage retry storm). */
+async function wbLivePersistFlush() {
+  wbLivePersistPending = false
+  const ok = await wbStoreSet('forward-live', wbLivePersistPayload())
+  if (!ok && wbStoreBackoffActive('forward-live')) wbLivePersistLater()
+  return ok
+}
+
+/** Immediate persist (start / end of a request). During a failed-write backoff the write is
+ *  skipped and one retry is armed for when the backoff ends. */
+async function wbLivePersistWrite(force) {
   wbLivePersistCancel()
-  await wbStoreSet('forward-live', wbLiveVisibleRows())
+  if (!force && wbStoreBackoffActive('forward-live')) {
+    wbLivePersistLater()
+    return false
+  }
+  const ok = await wbStoreSet('forward-live', wbLivePersistPayload(), force ? { force: true } : undefined)
+  if (!ok && wbStoreBackoffActive('forward-live')) wbLivePersistLater()
+  return ok
 }
 
 // Intermediate stages (route / open / response) are coalesced into one small write.
 function wbLivePersistLater() {
   wbLivePersistPending = true
   if (wbLivePersistTimer) return
+  const until = wbStoreBackoffUntil('forward-live')
+  // While a failed write is in backoff the retry waits for it to end (no 60 ms retry storm).
+  const wait = until ? Math.max(WB_LIVE_PERSIST_DELAY, until - Date.now()) : WB_LIVE_PERSIST_DELAY
   wbLivePersistTimer = setTimeout(() => {
     wbLivePersistTimer = null
     wbLiveEnqueue(async () => {
+      // Fired before the backoff ended (the real clock cannot do this; compressed test
+      // timers can): let the next live change re-arm the retry instead of spinning.
+      if (wbStoreBackoffActive('forward-live')) return
       if (!wbLivePersistPending) return
-      wbLivePersistPending = false
-      await wbStoreSet('forward-live', wbLiveVisibleRows())
+      await wbLivePersistFlush()
     })
-  }, WB_LIVE_PERSIST_DELAY)
+  }, wait)
 }
 
 function wbLiveUpdate(row, patch, account) {
@@ -616,7 +731,7 @@ function wbLiveUpdate(row, patch, account) {
     else if (patch.stage === 'prepare') wbLiveRows.unshift(safe)
     else return // Cleared while in flight: do not resurrect it.
     wbLiveRows = wbLiveRows.slice(0, Math.max(wbLiveLimit(), WB_LIVE_LIMIT_MAX))
-    await wbBroadcast({ type: 'live', rows: wbLiveVisibleRows(), creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
+    await wbBroadcast({ type: 'live', rows: wbLivePageRows(wbLiveVisibleRows()), creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
     if (safe.state !== 'running' || patch.stage === 'prepare') await wbLivePersistWrite()
     else wbLivePersistLater()
   })
@@ -673,7 +788,7 @@ async function wbLiveClear() {
   await wbLiveEnqueue(async () => {
     wbLivePersistCancel()
     wbLiveRows = []
-    await wbStoreSet('forward-live', [])
+    await wbStoreSet('forward-live', [], { force: true })
     await wbBroadcast({ type: 'live', rows: [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   })
 }

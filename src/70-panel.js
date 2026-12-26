@@ -164,7 +164,7 @@ async function wbSidebarUsage() {
     byKind: Object.keys(byKind).map((k) => byKind[k]).sort((a, b) => b.calls - a.calls),
     hourly: hourly,
     hourlyRows: hourlyRows,
-    rows: rows.slice(0, 60),
+    rows: wbLivePageRows(rows.slice(0, 60), WB_LIVE_USAGE_MAX_BYTES),
     liveLimit: wbLiveLimit(),
   }
 }
@@ -226,7 +226,7 @@ async function wbBuildSnapshot() {
     now: now,
     busy: !!(wbJob && wbJob.state === 'running'),
     forward: wbForwardPublic(),
-    live: live,
+    live: wbLivePageRows(live, WB_LIVE_SNAPSHOT_MAX_BYTES),
     liveLimit: wbLiveLimit(),
     creditUsage: creditUsage,
     usage: wbUsageReport(creditUsage, rawAccounts),
@@ -355,7 +355,7 @@ async function wbHandleUiMessage(message, frame) {
     const accounts = await wbListAccounts()
     const rows = await wbLivePublic(undefined, accounts)
     const credit = wbCreditPublic()
-    return await reply({ type: 'live', rows: rows, creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimit() })
+    return await reply({ type: 'live', rows: wbLivePageRows(rows), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimit() })
   }
   // How many recent live rows to keep: validated (50–2000), saved in prefs and applied at once
   // to the in-memory buffer, storage and every open page.
@@ -370,7 +370,7 @@ async function wbHandleUiMessage(message, frame) {
     const accounts = await wbListAccounts()
     const credit = wbCreditPublic()
     await reply({ type: 'toast', tone: 'ok', message: '实时记录将保留最近 ' + wbLiveLimitOf(n) + ' 条' })
-    return await reply({ type: 'live', rows: await wbLivePublic(undefined, accounts), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimitOf(n) })
+    return await reply({ type: 'live', rows: wbLivePageRows(await wbLivePublic(undefined, accounts)), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimitOf(n) })
   }
   // The session side panel's own view: one read-only summary assembled from the same
   // live rows, daily credit totals and account list, so it never opens the full panel.

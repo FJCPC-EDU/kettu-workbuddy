@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.5.1 — 2026-12-27（未发布）
+
+**修复 0.5.0 合并重载后 Kettu 日志持续刷屏的 `storage.set forward-live failed: The arguments are too large`**：写入 `forward-live` 前按字节预算裁剪，写入失败改为指数退避；其余功能（Tier 3 原生伴随程序、自动局域网 IP、固定地址 `/workbuddy`、本地文件导入、`quota-usage`、任务执行与实时页）全部保持。
+
+- **根因**：Kettu 宿主把每次 `kettu.call` 的参数 JSON 作为一次宿主调用（`hostCall`），超过 `PLUGIN_MESSAGE_LIMIT_CHARS = 1048576` 字符即抛 `The arguments are too large`。`storage.set 'forward-live'` 把整个实时数组（加上 `["forward-live",…]` 包装）放进这一次调用；0.4.24 起 `liveLimit` 可设到 2000，而真实一行约 1.3 KB（`routing` trace 的 `skips`/`attempts` 约 500 B），本机实测 791 行时参数已达 1,048,397 字符、仅剩 179 字符余量，再追加一行即超限（本机 `prefs.liveLimit` 为 2000，约 2000 行 ≈ 2.65 MB）。写入失败后没有任何退避：开始/路由/上游连接/首字节/结束每个阶段都再次全量写盘并失败，`plugin-host.log` 记录 0.5.0 重载后约 15 分钟新增 1029 条（中位间隔 462 ms）。
+- **写前限容（`src/34-live.js`）**：`wbLivePersistPayload()` 先按 `liveLimit` 取可见行，再用 `wbLivePersistRows` 按 UTF-8 字节（`wbForwardBytes`）从最旧行丢弃，直到整个数组（预留 24 字节包装）≤ `WB_LIVE_STORE_MAX_BYTES = 900000`；单行超过 `WB_LIVE_ROW_MAX_BYTES = 8000` 时由 `wbLiveCompactRow` 依次压缩（路由 `skips` 保留前 5、`attempts` 保留后 5 → 截断长文本字段 → 仅留路由摘要 → 去掉 `routing`/`context` 细节），正常行原样写入。页面消息同受宿主 1 MiB 限制：`live` 广播 / `live.poll` / `live.limit` 行数组 ≤ 900 KB，快照 `live` ≤ 500 KB，侧栏用量 `rows` ≤ 600 KB。内存缓冲、`liveLimit` 设置与页面条数逻辑不变。
+- **失败退避（`src/10-store.js`、`src/34-live.js`）**：`wbStoreSet` 对 `forward-live` 失败记录次数并按 5 s → 10 s → 20 s → 40 s → 80 s → 160 s（上限 5 分钟 = `WB_STORE_RETRY_MAX_MS`）退避；退避期间 `wbLivePersistWrite` / `wbLivePersistLater` 跳过写盘，只由 `wbLivePersistLater` 在退避到期时排一次重试，不再每 60 ms 或每个转发阶段重复失败刷日志；写入成功即清除退避。`live.clear` 与 `live.limit` 的显式写入带 `{ force: true }` 不受退避阻挡。
+- **测试**：新增 `test/live-051.test.mjs`（模拟宿主单次调用 1,000,000 字符上限：2000 个大行写前裁剪到 ≤ 900 KB 且旧行被丢弃、最近行保留、单行过大被压缩、小数据写入内容不变、`liveLimit` 仍生效、失败退避 5/10/20 s 且成功后重置、`live.clear` 不被退避阻挡、宿主上限从未触发）。
+- 版本号升到 0.5.1（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、`native/cmd/kettu-workbuddy/main.go`、`sh.kettu/ui/panel.js`、README / CHANGELOG / 测试）；`plugin.json` 中英文 `about` 保持 ≤ 4000 字符。
+
 ## 0.5.0 — 2026-12-27（未发布）
 
 **Tier 3 原生型升级（`native` 高权限 + 自带 Go 伴随程序）**：在保持全部既有功能不变的前提下，随包附带一个 Go 单文件原生程序（`sh.kettu/bin/kettu-workbuddy-win32-x64.exe`，源码 `native/`，MIT，无 cgo，约 7 MB），经 Kettu 原生程序通道（stdin/stdout JSON 行，`native.start/send/stop`、`native.message/exited`）与脚本互通。不可用/启动失败/旧版 Kettu 时全部功能自动降级回 0.4.x 行为。

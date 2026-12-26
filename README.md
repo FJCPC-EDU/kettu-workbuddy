@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.5.0-1f6feb" alt="版本 0.5.0">
+  <img src="https://img.shields.io/badge/version-0.5.1-1f6feb" alt="版本 0.5.1">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.5.0 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.5.1 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -87,6 +87,14 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.5.1 实时记录写盘限容与失败退避（修复 `forward-live` 写盘刷屏）
+
+- **根因**：Kettu 宿主把一次 `kettu.call` 的参数编码为一个 JSON 数组，超过 1 MiB（`PLUGIN_MESSAGE_LIMIT_CHARS = 1048576` 字符）即抛 `The arguments are too large`。`storage.set 'forward-live'` 把整个实时数组塞进这一次调用，0.4.24 起「保留条数」可设到 2000，而一行实际约 1.3 KB（其中路由 trace 的 `skips`/`attempts` 约占 500 B），实测本机 791 行已到 1,048,397 字符、只剩 179 字符余量，再追加一行就超限。写入失败后没有任何退避：每次请求的 route / open / response / 完成都再次全量写盘并失败，日志里每分钟数十到上百条 `storage.set forward-live failed: The arguments are too large`（0.5.0 重载后 15 分钟 1029 条）。
+- **写前限容**（`src/34-live.js`）：写 `forward-live` 前先按 `liveLimit` 截行，再按 UTF-8 字节从最旧行丢弃直到整个值 ≤ 900,000 字节（含 `["forward-live",…]` 包装；保守低于宿主 1 MiB）；单行超过 8,000 字节时依次压缩（路由 `skips`/`attempts` 各保留首/尾 5 条 → 截断长文本字段 → 只留路由摘要 → 去掉 `routing`/`context` 细节对象），正常小行原样落盘。页面推送（`ui.postMessage`，宿主同样限 1 MiB）也用同一预算：`live` 广播 / `live.poll` / `live.limit` ≤ 900 KB，快照里的 `live` ≤ 500 KB，侧栏用量 `rows` ≤ 600 KB；`liveLimit` 设置照常生效（内存与页面条数不变，落盘按预算裁剪）。
+- **失败退避**（`src/10-store.js`、`src/34-live.js`）：`storage.set 'forward-live'` 失败后进入指数退避（5 s → 10 s → 20 s → 40 s → 80 s → 160 s，上限 5 分钟）：退避期间各阶段写盘一律跳过且只排一次到期重试，不随每个阶段重复失败/刷日志；写入成功即清零。`live.clear` 与 `live.limit` 的显式写入不受退避阻挡（`force`）。
+- **兼容**：Tier 3（原生伴随程序、自动局域网 IP、固定地址 `/workbuddy`、本地文件导入）、`quota-usage`、任务执行与实时页字段全部不变；原 2000 行/缓冲/页面行数逻辑与既有测试保持。新增 `test/live-051.test.mjs`（模拟宿主 1,000,000 字符上限：2000 行超限值写前裁剪到 ≤900 KB、旧行丢弃、最近行保留、单行过大被压缩、正常小数据不变、`liveLimit` 生效、失败退避 5/10/20 s 与成功后重置、`live.clear` 不被退避阻挡）。
+- 版本号升到 0.5.1（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、`native/cmd/kettu-workbuddy/main.go`、`sh.kettu/ui/panel.js`、README / CHANGELOG / 测试）；`plugin.json` 中英文 about 保持 ≤ 4000 字符。
 
 ### 0.5.0 Tier 3 原生型升级：自带 Go 伴随程序、自动局域网 IP、固定地址与本地文件导入
 
@@ -403,7 +411,7 @@ flowchart LR
 
 积分优先取 SSE 顶层或 usage 内明确的数值 credit/credits/credits_used/credits_consumed/credit_cost，标为「上游返回」；没有时仅在请求期间账号存储的积分余额确实更新后，显示前后差并标为「余额差估算」。余额差可能包含同时发生的其他请求或任务，不是精确计费。没有可用数据时显示「积分未返回」，不会用 tokens 或目录倍率编造扣费。插件不会为了记录额外请求计费接口。
 
-脚本通过独立队列把受限字段写入 storage 的 forward-live（最多 200 条、字段长度受限），阶段变化时广播 ui.postMessage；无打开页面时 API 返回 0。面板 hello 快照只携带最近 50 条实时记录、账号 / 任务 / 设置 / 供应商等数据并行读取，页面先渲染顶栏、页签与加载占位再等快照到达；打开实时页时 `live.poll` 拉取完整 200 条，此后每 2 秒补齐；脚本不新增周期循环。中间阶段（路由 / 上游连接 / 首字节）的 `forward-live` 写盘合并节流，开始与结束立即写入。进行中记录在插件重新加载后标为已中断。清空不会取消请求，清空时尚在进行中的记录结束后也不会重新出现。存储或推送失败不会导致聊天失败。
+脚本通过独立队列把受限字段写入 storage 的 forward-live（按 `liveLimit` 与 900,000 字节预算写前裁剪，单行过大自动压缩；0.5.1 起写入失败按 5/10/20/40/80/160 秒退避、上限 5 分钟），阶段变化时广播 ui.postMessage；无打开页面时 API 返回 0。面板 hello 快照只携带最近 50 条实时记录、账号 / 任务 / 设置 / 供应商等数据并行读取，页面先渲染顶栏、页签与加载占位再等快照到达；打开实时页时 `live.poll` 拉取完整 200 条，此后每 2 秒补齐；脚本不新增周期循环。中间阶段（路由 / 上游连接 / 首字节）的 `forward-live` 写盘合并节流，开始与结束立即写入。进行中记录在插件重新加载后标为已中断。清空不会取消请求，清空时尚在进行中的记录结束后也不会重新出现。存储或推送失败不会导致聊天失败。
 
 HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调用方断开可能保留 HTTP 200，但记录仍标为失败，并注明 response 阶段。为消除宿主日志里大量刷屏的 `Host call "network.finish" failed: The handle is unknown, or what it stood for has ended`，转发收尾改为「终止帧缓冲 + 末次写入与 `network.finish` 紧邻发出」：读取循环把终止事件（`finish_reason` / `[DONE]`）及其后字节暂存，收尾时把最后一笔 `network.write` 与 `network.finish` 在同一宿主轮次内背靠背发出，宿主会先写完再结束、赶在调用方读完终止事件关闭句柄之前完成，因此正常聊天不再向已被宿主遗忘的句柄发起 `network.finish`；检测到调用方断开（心跳或正文字节写入失败）时直接跳过 `network.finish` 并关闭上游。响应已经完整投递后，收尾残留的 `network.finish` 句柄已结束错误不会改成失败，成功统计与活跃上报继续执行；而最后一笔写入未能投递时仍计为失败，已有上游错误也不会被收尾错误覆盖。usage 仅显示收到的部分；无上游 usage 时不推算 tokens。沙箱不支持 gzip，仍使用原有 4 MB 请求限制、25 秒响应头期限和分块上传；SDK Timeout 1200 是协议头，不代表宿主允许等待 1200 秒。此收尾修复已离线验证，真实客户端重载与宿主日志验证留待父会话完成。
 
