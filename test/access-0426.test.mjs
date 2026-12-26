@@ -99,7 +99,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: '', routingBlocks: [], modelLimits: [] }, extra || {})
   const snap = {
     type: 'snapshot', data: {
-      version: '0.4.26', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200,
+      version: '0.4.27', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200,
       creditUsage: { day: '2026-12-26', total: 0, estimated: 0, count: 0, byAccount: {} },
       usage: { day: '2026-12-26', total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] },
       mcp: { name: 'workbuddy-media', registered: true, error: '' },

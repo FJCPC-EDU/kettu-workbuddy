@@ -22,7 +22,7 @@ const STR = {
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     tabTasks: '任务',
     taskListTitle: '实时任务列表',
-    taskListHint: '打开任务页时每 15 秒向上游读取最新任务与进度（成长任务、小程序任务、运营活动），不发送任何模拟事件；「执行」或「领取」才由插件按所选任务行动。',
+    taskListHint: '打开任务页时每 15 秒向上游读取最新任务与进度（成长任务、小程序任务、运营活动），不发送任何模拟事件；「执行」或「领取」才由插件按所选任务行动：成长任务接取后上报并领奖，活动任务上报活动小程序事件（App 对话需在「选项」开启并确认，会消耗积分），邀请好友等需本人完成的任务保持手动。',
     taskListRefresh: '刷新任务',
     taskListUpdated: '更新于 {time}（北京时间）',
     taskListStale: '刷新失败，显示上次结果：{reason}',
@@ -47,6 +47,10 @@ const STR = {
     taskManualClient: '需在官方客户端内完成',
     taskManualFollow: '需在微信关注公众号后自动计分',
     taskManualApp: '需在手机端 App 完成一次 AI 对话',
+    taskAppConfirm: '活动 App 任务会创建一次 App 云端会话并发送「Hi」，可能消耗少量积分，并在手机 App 里新建一个会话。确定执行？',
+    taskAppConfirmClick: '再点一次确认执行 App 对话',
+    taskCampaignRun: '执行活动任务',
+    taskAppRun: '执行 App 任务',
     taskNeedView: '需在客户端/小程序内完成后可领取',
     taskRunOne: '执行',
     taskClaimOne: '领取',
@@ -96,7 +100,7 @@ const STR = {
     importAccount: '导入账号', importTitle: '导入账号', importHint: '选择导出的账号文件（单个账号 JSON、账号数组，或 {"accounts":[…] } 导出均可；也支持 access=… 形式的凭证文本），或在下方粘贴内容。插件在本地解析并提取身份凭证，自动补全 id、显示名、默认状态等缺失字段后写入本机账号存储；文件只在面板内读取，不会上传或写入日志。', importPick: '选择文件', importPaste: '粘贴凭证或 JSON', importPlaceholder: '粘贴账号 JSON 或 access=… / refresh=… 文本', importSubmit: '导入', importCancel: '取消', importBusy: '正在导入…', importEmpty: '请先选择文件或粘贴账号凭证', importFail: '读取文件失败', importNoFile: '无法读取该文件内容', importParsed: '已导入 {n} 个账号', importUpdated: '，更新 {n} 个',
     modelHintNote: '路由只使用官方 /v3/config 模型目录中的真实数据（倍率、上下文、促销）；不再提供用户自定义价格 / 容量 / 免费到期。', routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重', routeManualNote: '手动模式下按「顺序」依次尝试所选账号，权重仅用于权重模式。', routeNonManualNote: '当前为非手动模式：顺序与权重使用默认值（顺序按账号列表，权重 1），仅在「手动」或「权重」模式下需要调整。', routeModelNote: '价格按目录倍率（rate）比较，免费取目录免费标记或当前免费促销，容量取目录上下文窗口。', routingHint: '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。', routeDefault: '默认', routeModelCtx: '目录上下文',
     refreshSite: '刷新模型目录', refreshSiteBusy: '刷新中…', injectedLabel: '{name} 已注入', notInjectedLabel: '{name} 未注入',
-    optSkillShareDesc: '为 skill_share 任务创建真实分享渠道，会消耗积分或成长能量；默认关闭，可随时单独执行该任务。', optBuddyAutoDesc: '猫猫旅行归来后自动开 Buddy 盲盒，会消耗成长能量；默认关闭，开启后才会在自动任务里执行。', scheduleMergedNote: '自动签到与自动任务的开关和时间在下方「自动任务」中设置。',
+    optSkillShareDesc: '为 skill_share 任务创建真实分享渠道，会消耗积分或成长能量；默认关闭，可随时单独执行该任务。', optBuddyAutoDesc: '猫猫旅行归来后自动开 Buddy 盲盒，会消耗成长能量；默认关闭，开启后才会在自动任务里执行。', optCampaignAppDesc: '执行活动里的 App 对话任务（创建一次云端 App 会话并发「Hi」），会消耗积分；默认关闭，开启后自动任务也会做。', scheduleMergedNote: '自动签到与自动任务的开关和时间在下方「自动任务」中设置。',
     checkinAll: '一键签到',
     refreshAll: '刷新余额',
     accountSection: '账号',
@@ -139,9 +143,10 @@ const STR = {
     neverChecked: '今日未签到',
     privacyNote: '账号令牌只保存在本机插件存储中，不会显示在面板、日志或通知里。',
     tasksTitle: '执行任务',
-    tasksHint: '会向 WorkBuddy 上报模拟客户端事件；分享技能与开盲盒会消耗积分或成长能量，默认关闭，可在本页下方开启。',
+    tasksHint: '会向 WorkBuddy 上报模拟客户端事件；分享技能、开盲盒与活动 App 对话会消耗积分或成长能量，默认关闭，可在本页下方开启。',
     taskAll: '执行全部',
     taskTasks: '成长任务',
+    taskCampaign: '活动任务',
     taskSweep: '补领奖励',
     taskActivity: '连登活跃',
     taskTravel: '猫猫旅行',
@@ -358,7 +363,7 @@ const STR = {
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     tabTasks: 'Tasks',
     taskListTitle: 'Live task list',
-    taskListHint: 'While the Tasks tab is open, the latest tasks and progress (growth, mini program, campaign) are read from upstream every 15 seconds — no simulated events are sent. Only "Run" or "Claim" acts on the selected task.',
+    taskListHint: 'While the Tasks tab is open, the latest tasks and progress (growth, mini program, campaign) are read from upstream every 15 seconds — no simulated events are sent. Only "Run" or "Claim" acts on the selected task: growth tasks are accepted, reported and claimed; campaign tasks report the activity mini-program events (the App chat needs Options → Campaign App chat to be on and a confirmation; it spends credits); invite-a-friend and other person-only tasks stay manual.',
     taskListRefresh: 'Refresh tasks',
     taskListUpdated: 'Updated {time} (Beijing)',
     taskListStale: 'Refresh failed, showing the last result: {reason}',
@@ -383,6 +388,10 @@ const STR = {
     taskManualClient: 'Complete it in the official client',
     taskManualFollow: 'Followed after following the WeChat official account',
     taskManualApp: 'Complete one AI chat in the phone app',
+    taskAppConfirm: 'The campaign App task creates one cloud App conversation and sends "Hi". It may spend a few credits and adds a conversation in the phone app. Run it now?',
+    taskAppConfirmClick: 'Click again to confirm the App chat',
+    taskCampaignRun: 'Run campaign task',
+    taskAppRun: 'Run App task',
     taskNeedView: 'Complete it in the client / mini program, then claim here',
     taskRunOne: 'Run',
     taskClaimOne: 'Claim',
@@ -432,7 +441,7 @@ const STR = {
     importAccount: 'Import accounts', importTitle: 'Import accounts', importHint: 'Choose an exported account file (a single account JSON, an array, or an {"accounts":[…]} export; access=… credential text works too) or paste it below. The plugin parses it locally, extracts the credentials and fills missing fields such as id, display name and defaults before saving to local account storage. The file is read in the panel only — never uploaded or logged.', importPick: 'Choose file', importPaste: 'Paste credentials or JSON', importPlaceholder: 'Paste account JSON or access=… / refresh=… text', importSubmit: 'Import', importCancel: 'Cancel', importBusy: 'Importing…', importEmpty: 'Choose a file or paste credentials first', importFail: 'Could not read the file', importNoFile: 'The file has no readable text', importParsed: 'Imported {n} account(s)', importUpdated: ', updated {n}',
     modelHintNote: 'Routing uses only real /v3/config catalogue data (rate, context, promotions); custom user prices / capacity / free expiry are removed.', routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight', routeManualNote: 'Manual mode tries the selected account first; order and weight apply to order / weight modes.', routeNonManualNote: 'Not in manual mode: order and weight stay at their defaults (list order, weight 1) and are only needed for Manual or Weight mode.', routeModelNote: 'Price compares the catalogue rate, free uses the catalogue free flag or a live free promotion, capacity uses the catalogue context window.', routingHint: 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.', routeDefault: 'Default', routeModelCtx: 'Catalogue context',
     refreshSite: 'Refresh catalogue', refreshSiteBusy: 'Refreshing…', injectedLabel: '{name} injected', notInjectedLabel: '{name} not injected',
-    optSkillShareDesc: 'Creates a real share channel for the skill_share task; spends credits or growth energy; off by default and can still be run alone.', optBuddyAutoDesc: 'Opens Buddy boxes after the cat returns from travel; spends growth energy; off by default and only runs in automatic tasks when on.', scheduleMergedNote: 'Auto check-in and auto tasks switches and times are in "Automatic tasks" below.',
+    optSkillShareDesc: 'Creates a real share channel for the skill_share task; spends credits or growth energy; off by default and can still be run alone.', optBuddyAutoDesc: 'Opens Buddy boxes after the cat returns from travel; spends growth energy; off by default and only runs in automatic tasks when on.', optCampaignAppDesc: 'Runs the campaign App chat task (creates one cloud App conversation and sends "Hi"); spends credits; off by default, also done by automatic tasks when on.', scheduleMergedNote: 'Auto check-in and auto tasks switches and times are in "Automatic tasks" below.',
     checkinAll: 'Check in all',
     refreshAll: 'Refresh balances',
     accountSection: 'Accounts',
@@ -475,9 +484,10 @@ const STR = {
     neverChecked: 'Not checked in today',
     privacyNote: 'Tokens stay in the plugin storage on this computer and never appear in the panel, log or notifications.',
     tasksTitle: 'Run tasks',
-    tasksHint: 'Reports simulated client events to WorkBuddy. Sharing a skill and opening Buddy boxes spend credits or growth energy, so both are off by default and can be enabled below.',
+    tasksHint: 'Reports simulated client events to WorkBuddy. Sharing a skill, opening Buddy boxes and the campaign App chat spend credits or growth energy, so all are off by default and can be enabled below.',
     taskAll: 'Run all',
     taskTasks: 'Growth tasks',
+    taskCampaign: 'Campaign tasks',
     taskSweep: 'Claim only',
     taskActivity: 'Activity streak',
     taskTravel: 'Cat travel',
@@ -835,6 +845,9 @@ const state = {
   taskList: null,
   taskQuery: '',
   taskFilter: { account: '', status: 'all' },
+  // Armed App-chat confirmations: one for the campaign action button, one per task row (key).
+  confirmCampaignApp: false,
+  taskConfirmApp: '',
   taskBusy: {},
   showKeyForm: false,
   keySite: 'workbuddy',
@@ -1051,6 +1064,7 @@ function actionLabel(action) {
   const map = {
     all: 'taskAll',
     tasks: 'taskTasks',
+    campaign: 'taskCampaign',
     sweep: 'taskSweep',
     activity: 'taskActivity',
     travel: 'taskTravel',
@@ -1702,6 +1716,7 @@ function renderAccounts(panel) {
 const TASK_ACTIONS = [
   { id: 'all', icon: 'play', primary: true },
   { id: 'tasks', icon: 'check' },
+  { id: 'campaign', icon: 'layers' },
   { id: 'sweep', icon: 'gift' },
   { id: 'activity', icon: 'flame' },
   { id: 'travel', icon: 'map' },
@@ -1805,20 +1820,44 @@ function renderTaskRow(rec, task, disabled) {
   )
   row.append(el('div', { class: 'tk-progress-row' }, progress, meta))
   if (task.code && task.status !== 'claimed' && (task.claimable || task.runnable)) {
+    const isCampaign = task.category === 'campaign'
+    const isApp = isCampaign && task.taskType === 'app'
+    const appKey = rec.accountId + ':' + task.campaign + ':' + task.code
+    // App chat spends credits: the page cannot use confirm(), so a first click arms the button
+    // with 再点一次确认 and only the second click starts the job.
+    const armed = isApp && state.taskConfirmApp === appKey
+    const label = task.claimable
+      ? t(isCampaign ? 'taskCampaignClaim' : 'taskClaimOne')
+      : isApp ? (armed ? t('taskAppConfirmClick') : t('taskAppRun')) : t(isCampaign ? 'taskCampaignRun' : task.notAccepted ? 'taskAcceptOne' : 'taskRunOne')
     const btn = el('button', {
-      class: 'btn small' + (task.claimable ? ' primary' : ''),
+      class: 'btn small' + (task.claimable ? ' primary' : armed ? ' danger' : ''),
       type: 'button',
       disabled: disabled,
       on: {
         click: () => {
           if (disabled) return
-          if (task.category === 'campaign') post({ type: 'tasks.run', action: 'campaign_claim', campaign: task.campaign, task: task.code, id: rec.accountId })
-          else post({ type: 'tasks.run', action: 'task', task: task.code, id: rec.accountId })
-          showToast(t(task.claimable ? 'taskClaimOne' : 'taskRunOne') + '：' + (task.title || task.code), 'ok')
+          if (isCampaign && task.claimable) {
+            post({ type: 'tasks.run', action: 'campaign_claim', campaign: task.campaign, task: task.code, id: rec.accountId })
+            showToast(t('taskCampaignClaim') + '：' + (task.title || task.code), 'ok')
+          } else if (isCampaign) {
+            if (isApp && !armed) {
+              state.taskConfirmApp = appKey
+              render()
+              return
+            }
+            if (isApp) state.taskConfirmApp = ''
+            state.confirmCampaignApp = false
+            post({ type: 'tasks.run', action: 'task', campaign: task.campaign, task: task.code, id: rec.accountId, includeApp: isApp ? true : undefined })
+            showToast(t(isApp ? 'taskAppRun' : 'taskCampaignRun') + '：' + (task.title || task.code), 'ok')
+          } else {
+            post({ type: 'tasks.run', action: 'task', task: task.code, id: rec.accountId })
+            showToast(t('taskRunOne') + '：' + (task.title || task.code), 'ok')
+          }
         },
       },
-    }, icon(task.claimable ? 'gift' : 'play', 13), el('span', { text: t(task.category === 'campaign' ? (task.claimable ? 'taskCampaignClaim' : 'taskRunOne') : task.claimable ? 'taskClaimOne' : task.notAccepted ? 'taskAcceptOne' : 'taskRunOne') }))
+    }, icon(task.claimable ? 'gift' : 'play', 13), el('span', { text: label }))
     row.append(el('div', { class: 'tk-actions' }, btn))
+    if (armed) row.append(el('p', { class: 'hint tk-app-confirm', text: t('taskAppConfirm') }))
   }
   return row
 }
@@ -1930,15 +1969,30 @@ function renderTasks(panel) {
           type: 'button',
           disabled: disabled,
           on: {
-            click: () => post({ type: 'tasks.run', action: item.id }),
+            click: () => {
+              // Campaign App chat spends credits: when the switch is still off, the first click
+              // arms the button (再点一次确认) and the second click runs with App chat included.
+              if (item.id === 'campaign' && state.snap && state.snap.settings && state.snap.settings.campaignApp !== true) {
+                if (state.confirmCampaignApp !== true) {
+                  state.confirmCampaignApp = true
+                  render()
+                  return
+                }
+                state.confirmCampaignApp = false
+                post({ type: 'tasks.run', action: item.id, includeApp: true })
+                return
+              }
+              post({ type: 'tasks.run', action: item.id })
+            },
           },
         },
         icon(item.icon, 15),
-        el('span', { text: actionLabel(item.id) }),
+        el('span', { text: item.id === 'campaign' && state.confirmCampaignApp === true ? t('taskAppConfirmClick') : actionLabel(item.id) }),
       ),
     )
   }
   kids.push(grid)
+  if (state.confirmCampaignApp === true) kids.push(el('p', { class: 'hint tk-app-confirm', text: t('taskAppConfirm') }))
 
   // Live task list (growth / mini program / campaign) with progress and one-click run / claim.
   kids.push(usable.length ? renderTaskListCard(snap) : renderTaskListCardPlaceholder())
@@ -2589,6 +2643,7 @@ const PREF_DEFAULTS = {
   taskTimes: '09:15,21:15',
   skillShare: false,
   buddyAuto: false,
+  campaignApp: false,
   notify: true,
   registerProviders: true,
   mediaCatalog: true,
@@ -2603,6 +2658,7 @@ function prefsFromSnapshot(snap) {
     taskTimes: String(s.taskTimes || PREF_DEFAULTS.taskTimes),
     skillShare: s.skillShare === true,
     buddyAuto: s.buddyAuto === true,
+    campaignApp: s.campaignApp === true,
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
     mediaCatalog: s.mediaCatalog !== false,
@@ -2710,7 +2766,7 @@ function renderSettings(panel, section = 'general') {
         ),
       )
     }
-    optCard.append(optChip('skillShare', 'setSkillShare', 'optSkillShareDesc', 'star'), optChip('buddyAuto', 'setBuddyAuto', 'optBuddyAutoDesc', 'gift'))
+    optCard.append(optChip('skillShare', 'setSkillShare', 'optSkillShareDesc', 'star'), optChip('buddyAuto', 'setBuddyAuto', 'optBuddyAutoDesc', 'gift'), optChip('campaignApp', 'setCampaignApp', 'optCampaignAppDesc', 'layers'))
     kids.push(optCard)
   }
   // Notifications and models
@@ -2723,7 +2779,7 @@ function renderSettings(panel, section = 'general') {
   }
   if (section !== 'tasks') kids.push(genCard)
 
-  const fields = section === 'tasks' ? ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
+  const fields = section === 'tasks' ? ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto', 'campaignApp'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
   const save = () => {
     const res1 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.checkinTime || '').trim())
     const res2 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.taskTimes || '').trim())
@@ -3842,6 +3898,12 @@ kettu.onMessage((msg) => {
       state.taskList = msg.data
       panelGate.tasksReceived()
       markPanelDirty(['full'])
+      break
+    }
+    case 'tasks.poll': {
+      // The script asks open panels to reread the live task list after a task job changed it:
+      // refresh once when the Tasks tab is visible (leave the polling gate's state untouched).
+      if (!hidden && state.tab === 'tasks') post({ type: 'tasks.list', force: false })
       break
     }
     case 'job': {

@@ -1,5 +1,17 @@
 # 更新日志
 
+## 0.4.27 — 2026-12-26（未发布）
+
+- **运营活动（campaign）任务真正执行**（新 `src/32-campaign.js`，协议重写自 `magpie-workbuddy-plus/campaign.mjs` 与 `workbuddy2api-hub` `wb_tasks.py` `run_campaign_tasks`）：先 `GET /portal/activity/config` 判断 `in_period === true`（`in_period` 非真、HTTP 410、业务码 12331 视为活动结束，跳过不报错）；`/portal/activity/tasks` 同时兼容 `progress` / `current`、`completed_at` / `claimed_at` / `need_view`。未达成时按任务 kind 触发：`chat`（逐条上报 `chat_request_send` 直到达标，带 `pageURL` / `pageName`）、`expert`（`expert_summon_click → expert_summoned → expert_actual_use → chat_request_send` 四事件，固定专家或 `/v2/operation-platform/market/expert/list` 选取、回退「工作台搭建师」）、`skill`（`skill_info + chat_request_send`，带 `skillId` / `skillName`）、`desktop`（桌面通道 `playbook_prompt_send`，产品目录 id `cnb-content-calendar` / 内容发布排期表）、`app`（`copilot.tencent.com /v2/as/conversations/` 创建 App 会话 → 校验 `boxUrl` 仅限官方域名 https → 用 `network.open` + `network.read` 流式跑 `/acp/bootstrap` 一回合、读到 `"stopReason":"end_turn"` 立即 `network.close`；120 秒与 512 KB 上限）；`invite`（邀请好友）保持手动并注明原因。已达成未领：`need_view !== false` 先 `/viewed`，再 `/claim` 并回读 `claimed_at`；`12304` 视为未达标留待下轮，不算失败；429 / 受限 / 丢连接中断整轮由上层暂停。`WB_CAMPAIGN_SPECS` 补齐 `invite` 与页面上下文，新增 `WB_CAMPAIGN_CASES`。
+- **活动任务接入列表与调度**：实时任务列表先读 `in_period` 再列活动行；`chat / expert / skill / desktop` 变为可执行（`runnable`），`app` 仅在「活动 App 对话」开启时可执行，`invite` 与未知 kind 保持手动；汇总「可执行 / 需手动」按真实可执行性计算。任务页每个活动行可点「执行活动任务 / 执行 App 任务 / 领取活动奖励」：App 对话会消耗积分，第一次点击按钮变成「再点一次确认执行 App 对话」并说明后果，第二次才执行；「执行全部 / 成长任务」轮次在成长清单后执行活动任务；新增「活动任务」动作与 `action: 'campaign'`；补领 `sweep` 同时领取已达成的活动奖励（不触发任何判据）；单任务 `task` 支持活动任务码（`ai_chat` / `expert` / `app` / `expert_chat` / `skill_use` / `desktop_same`）与 `<campaign>/<task>`。任务完成或领奖后清该账号 15 秒实时列表缓存并通知已打开的任务页重读。新增偏好 `campaignApp`（默认关，任务页「选项」芯片「活动 App 对话」）。
+- **growth 任务修复与补齐**：
+  - `first_buddy` 改为完整领养链：前置 `chat_request_send`（当日一次）→ `POST /activity/growth/buddy/agreement {agree:true}` → `POST /activity/growth/buddy/first` → 回读并领奖；门槛未过（400 含 not completed / not enough / 未满足 等）保持未达成、不报失败。只走该链，不再当普通对话直接 claim。
+  - `expert_5` / `Expert_team_use_3` 每次上报不同专家/团队 id（补全为 18 个专家、8 个团队，对应 `workbuddy2api-hub` 的 ID 池），修正第 4 个专家 id 的错误末位（`ex_ZTR062oVBOCZ` → `ex_ZTR062oVBOCW`）；固定专家任务（`WorkBuddy_Valorant`、`expert_use_*`、`workstation_expert`、`Expert_lighthouse`）保持自己的 id。
+  - `template_5` 按 `workbuddy2api-hub` 的四事件组上报（`agent_task_created + agent_task_created_with_template + template_used + playbook_prompt_send`），每组不同场景 id；`playbook_prompt` 同时上报 `playbook_cta_click + playbook_prompt_send`（document 类型）；`RichMeow_Chat` 的桌面对话链补上收尾 `agent_task_completed`；新增 `Buddy_APP_Click`（与 `Buddy_App` / `Buddy_App_QQ` 共用 buddyapp 五连事件）与 `school_season`。
+  - 手动判定 `wbTaskNeedsManual`：有已知规格的小程序任务（`Sequential_Tasks_*` 等）不再误标「需手动」；未知任务码仍如实标手动。`first_buddy` 行提示写明领养链。
+- 新增 `test/campaign-0427.test.mjs`（16 项：活动读取/执行/领奖/关闭/受限、App 链路与 boxUrl 白名单、12304、first_buddy 领养链、修正后的成长事件与手动判定、`campaignApp` 偏好、任务行按钮与二次确认）；调整旧断言适配新的可执行活动行、`campaignApp` 芯片与版本号。
+- 版本号升到 0.4.27（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、README / CHANGELOG / 测试）；`plugin.json` 中英文 about 保持 ≤ 4000 字符并说明任务自动执行范围。
+
 ## 0.4.26 — 2026-12-26（未发布）
 
 - **局域网访问：固定 `/workbuddy` 路径与真实局域网 IP**：Kettu `network.listen` 的随机密钥路径仍是 URL 第一段（宿主在脚本前强制校验，脚本无法去掉），其后的路径固定为 `/workbuddy`（`/workbuddy/v1/...` 与 `/workbuddy/mcp`，也支持 `/u/<密钥>/v1/...` 与 `X-API-Key`；旧 `/u/v1/...` 兼容保留），固定路径一律校验用户密钥（无/错 401）。设置页新增「本机局域网 IP」输入（`prefs.access.lanIp`，保存后所有局域网地址、接口表与复制文本显示真实 IP，不再出现 `<LAN-IP>` 占位符；未填写时局域网地址与复制不可用并显示提示）。Kettu 插件 API 不向脚本提供网卡 IP（`network.listen` 只返回 url/handle/name/port，LAN 地址只在插件页展示），所以由用户填一次。

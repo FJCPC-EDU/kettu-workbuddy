@@ -23,6 +23,8 @@ const WB_PREFS_DEFAULT = {
   taskTimes: '09:15,21:15',
   skillShare: false,
   buddyAuto: false,
+  // The campaign App conversation spends credits: opt-in, like magpie-workbuddy-plus campaignApp.
+  campaignApp: false,
   notify: true,
   registerProviders: true,
   statusbarPin: true,
@@ -46,6 +48,7 @@ function wbNormalizePrefs(saved) {
   prefs.autoTasks = src.autoTasks === undefined ? WB_PREFS_DEFAULT.autoTasks : src.autoTasks === true
   prefs.skillShare = src.skillShare === undefined ? WB_PREFS_DEFAULT.skillShare : src.skillShare === true
   prefs.buddyAuto = src.buddyAuto === undefined ? WB_PREFS_DEFAULT.buddyAuto : src.buddyAuto === true
+  prefs.campaignApp = src.campaignApp === undefined ? WB_PREFS_DEFAULT.campaignApp : src.campaignApp === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true

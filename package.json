@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.4.26",
+  "version": "0.4.27",
   "private": true,
   "type": "module",
   "description": "Kettu plugin: WorkBuddy multi-account sign-in, tasks, media/speech relay and model providers",

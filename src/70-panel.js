@@ -244,6 +244,7 @@ async function wbBuildSnapshot() {
       taskTimesList: taskTimesList,
       skillShare: settings.skillShare,
       buddyAuto: settings.buddyAuto,
+      campaignApp: settings.campaignApp === true,
       notify: settings.notify,
       registerProviders: settings.registerProviders,
       statusbarPin: settings.statusbarPin !== false,
@@ -524,32 +525,53 @@ async function wbHandleUiMessage(message, frame) {
 
   if (type === 'tasks.run') {
     const action = String(msg.action || 'all')
-    // A specific task from the live list: action 'task' with the code, or a campaign claim via 'campaign_claim'.
+    // A specific task from the live list: action 'task' (growth code, or campaign task code /
+    // "<campaign>/<task>" with optional campaign + includeApp), 'campaign' (one campaign or
+    // all of them), or 'campaign_claim' (claim a reached campaign task now).
     const taskCode = String(msg.task || '').trim()
     const campaign = msg.campaign ? String(msg.campaign) : ''
     if (action === 'campaign_claim') {
       if (!campaign || !taskCode) return await reply({ type: 'error', message: '缺少活动任务信息' })
-      const accs = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !a.intl && wbCatalogCapable(a))
+      const accs = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !a.intl && !wbIsKeyAccount(a))
       if (!accs.length) return await reply({ type: 'error', message: '没有可领取活动任务的账号' })
       const lines = []
+      let anyClaimed = false
       for (const acc of accs) {
         try {
+          const data = await wbCampaignTasks(acc, campaign).catch(() => null)
+          const plist = ((data && data.progress) || []).find((p) => p && p.task_code === taskCode)
+          if (plist && plist.claimed_at) {
+            lines.push((acc.name || acc.id) + '：已领过')
+            continue
+          }
+          const tdef = ((data && data.tasks) || []).find((t) => t && t.task_code === taskCode)
+          // need_view !== false requires the viewed mark before a claim is accepted.
+          if (data && (!tdef || tdef.need_view !== false)) {
+            try { await wbCampaignViewed(acc, campaign, taskCode) } catch (e) { if (e && (e.restricted || e.limited || e.closed)) throw e }
+          }
           const got = await wbCampaignClaim(acc, campaign, taskCode)
-          lines.push((acc.name || acc.id) + '：' + (got.claimed ? '已领取' : got.said || '未领取'))
-          if (got.claimed) await wbRefreshAfterAction(acc)
+          if (got.claimed) {
+            anyClaimed = true
+            lines.push((acc.name || acc.id) + '：已领取')
+            await wbRefreshAfterAction(acc)
+          } else {
+            lines.push((acc.name || acc.id) + '：' + (got.said || '未领取'))
+          }
         } catch (e) {
           lines.push((acc.name || acc.id) + '：' + wbScrubText(e.said || e.message, acc))
         }
       }
       await wbTaskListRefresh({ force: true }).catch(() => {})
-      await reply({ type: 'toast', tone: 'ok', message: lines.join('；') })
+      await reply({ type: 'toast', tone: anyClaimed || lines.length ? 'ok' : 'error', message: lines.join('；') })
       return await snapReply()
     }
     if (!WB_ACTION_LABELS[action]) return await reply({ type: 'error', message: '未知的任务动作：' + action })
     if (action === 'task' && !taskCode) return await reply({ type: 'error', message: '请填写任务码' })
     const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired)
     if (!accounts.length) return await reply({ type: 'error', message: '没有可用的账号（已过期的账号需要重新登录）' })
-    const started = await wbStartJob({ kind: 'tasks', action: action, task: taskCode, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
+    // The App campaign conversation spends credits, so it only runs when the request says so
+    // (the panel sends includeApp after its explicit confirmation) or the switch is on.
+    const started = await wbStartJob({ kind: 'tasks', action: action, task: taskCode, campaign: campaign, includeApp: msg.includeApp === true ? true : undefined, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
     return await reply({ type: 'job.started', job: started.job })
   }
@@ -648,14 +670,14 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'], live: ['liveLimit'] }
+    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto', 'campaignApp'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'], live: ['liveLimit'] }
     const allowed = scopes[msg.scope]
     if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
       const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
       if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
       patch.liveLimit = wbLiveLimitOf(n)
     }
-    for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'notify', 'registerProviders']) {
+    for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'campaignApp', 'notify', 'registerProviders']) {
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
     if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }

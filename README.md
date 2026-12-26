@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.26-1f6feb" alt="版本 0.4.26">
+  <img src="https://img.shields.io/badge/version-0.4.27-1f6feb" alt="版本 0.4.27">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,11 +13,11 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.26 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.27 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
-- **成长任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后两者默认关闭）。
+- **成长任务、活动任务与福利**（做任务逻辑参考 [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus) 与 [workbuddy2api-hub](https://github.com/workbuddy2api-hub)）：成长任务（接取 → 上报事件 → 核对进度 → 领奖，含国内版小程序顺序任务、`first_buddy` 领养链）、**运营活动任务**（对话 / 专家 / 技能 / 灵感 / App 对话，达标自动领奖；邀请好友保持手动）、补领、连登活跃、夜猫子任务（23:00–08:00）、猫猫旅行、连登福利（补签卡、档位兑换、成长抽奖、新手礼包、官方补偿）、Buddy 盲盒与技能分享（后三者默认关闭）。
 - **模型注入与转发**：插件安装即在本机开一个 OpenAI 兼容监听（`network.listen`，固定端口 57675），把 WorkBuddy 注册为 Kettu 模型供应商（未登录时是占位模型）；登录后自动写入真实的模型目录并每 60 分钟重新读取一次（没有内置模型列表），可在面板里点选要暴露给 Kettu 的模型。用户向该模型发消息时，插件用已登录账号的令牌把请求按 Magpie 官方 WorkBuddy 插件的格式包装后再发到 WorkBuddy，并原样转发回答（细节见下文「模型注入与转发」）。
 - **自己的面板**：左侧栏有 **WorkBuddy** 完整页面（`sidebar.page` 槽位，使用 WorkBuddy 鲸鱼 logo，含「账号 / 用量 / 任务 / 模型 / 设置 / 记录 / 实时」七个页签）；会话右侧边栏的「Plugins → WorkBuddy 实时用量」是**独立设计**的窄栏面板（`live-usage` 视图 `pane: true`），只展示今日已用积分（含按小时柱状图）、调用 / Tokens / 账号 KPI 卡、按模型 / 账号的用量分布（环形图 + 占比条）与带状态查找、自动跟随的最近请求流，不是完整面板的裁窄版本。两处页面共用统一的现代仪表盘设计系统（暖黑分层画布、细边框、10–14px 圆角、蓝色主强调色、等宽数字），浅色 / 深色主题随宿主切换。无法显示自定义页面的客户端会看到原生列表「WorkBuddy 概览」「WorkBuddy 实时用量概览」。插件自己的「设置 → 状态」页自 0.4.15 起改为 **Kettu 原生详情视图**（`status`，`page: true`）：按界面语言显示运行状态徽标、账号 / 可用 / 今日签到 / 积分合计 / 已启用路由账号、模型供应商注入状态（国内版 / 国际版各已注入模型数或未注入 / 待确认）、路由冷却摘要与插件版本；卡片内不再有任何按钮（自 0.4.18 起去掉「打开 WorkBuddy 面板」「刷新状态」），由 Kettu 在卡片下方画顶层的「打开 WorkBuddy 面板」动作、每 30 秒通过 `refreshSeconds` 自动刷新；只读已有快照缓存，不做慢请求。
 - **输入框下方积分条**：WorkBuddy 在 Kettu 输入框下方提供一个状态条条目（`statusbar.item` 槽位 id `credits-summary`，无需额外权限）：显示所有账号的**总剩余积分**与**今日已用积分**（北京时间自然日，与面板「积分合计」「今日已用积分（合计）」同一口径；只读内存 / 缓存数据，不发网络请求，不含百分比或进度条；每 60 秒重问一次）。`text` 放剩余积分（中文 `剩余 11521.68`、英文 `left 11521.68`，不带 WorkBuddy 前缀，未知积分 `—`，按宽字符 2 的单位截断到 ≤18 以适配 Kettu 130px 标签宽度），`value` 放今日已用（中文 `今日已用 365.38`、英文 `used today 365.38`，超长先退 `今用` / `used` 再截断数字，始终 ≤24 字符），`tone: 'success'` 让 Kettu 把 `value` 染绿（图标同色是宿主行为，剩余在 `text` 中保持白色），不使用任何 emoji / 圆点；该条没有重置或充值时间，因此不返回 `detail`，悬停只保留 Kettu 自带的文字与插件名。读取失败兜底为 `text: 读取失败` / `Unavailable`、`value: —`、`tone: 'danger'`。账号页工具栏「添加 API Key」后有一个与同排按钮等大、同圆角同字号的「固定到输入框下方」/ "Pin under composer" 开关（`btn ghost` + 状态圆点，默认开启，保存在插件存储 `prefs`；关闭后 `slot.item` 返回 `null` 并立即用 `ui.setItem` 清空已显示的条目；重新开启时恢复并立即刷新一次条目）。没有登录账号时不占位；点击打开 WorkBuddy 面板。
@@ -39,7 +39,7 @@ flowchart LR
   subgraph P["kettu-workbuddy 插件（QuickJS 沙箱）"]
     STORE["插件存储<br/>账号令牌 · prefs · 任务记录 · forward-live"]
     AUTH["登录与令牌续期<br/>20-auth / 33-identity"]
-    TASKQ["任务引擎与定时<br/>30-events / 50-tasks / 65-jobs"]
+    TASKQ["任务引擎与定时<br/>30-events / 32-campaign / 50-tasks / 65-jobs"]
     RELAY["本机转发监听<br/>127.0.0.1:57675<br/>35-forward"]
   end
 
@@ -87,6 +87,13 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.4.27 运营活动与成长任务真正执行
+
+- **运营活动（campaign）任务执行**（新 `src/32-campaign.js`）：读取 `GET /portal/activity/config?activity_code=…` 判断 `in_period === true`（不处于活动期、HTTP 410、业务码 12331 都按活动结束跳过，不报错、不读任务表）。按任务 kind 上报活动客户端事件并轮询确认：`chat` 逐条 `chat_request_send`（带活动页面 `pageURL` / `pageName`）直到 target；`expert` 四事件组 `expert_summon_click → expert_summoned → expert_actual_use → chat_request_send`（记者节用固定专家 `ex_NaiDbO06Adf3` 媒体工作助理；星巴克没有内置专家时调 `/v2/operation-platform/market/expert/list` 取「16-BackToSchool」分类真实专家，失败回退 `WorkspaceBuilder` 工作台搭建师）；`skill` 上报 `skill_info + chat_request_send`（`skill_2117491159283752960`）；`desktop` 走桌面通道 `playbook_prompt_send`（产品目录 id `cnb-content-calendar` / 名称「内容发布排期表」/ `type: table` / `promptLength: 359`）；`app`（「解锁 App 强大能力」）在 `copilot.tencent.com /v2/as/conversations/` 创建 App 云端会话，`boxUrl` 只接受官方域名（`tencent.com` / `codebuddy.cn` / `workbuddy.cn` / `workbuddy.agentos-worker.net`）的 https 默认端口地址（拒绝 http、端口、用户信息与查询串），用 `network.open` + `network.read` 流式读取 `/acp/bootstrap?includeUserEcho=true` 的 ACP 回合（`initialize` → `session/new` → `session/prompt`，文本「你只需要回复"Hi"」），读到 `"stopReason":"end_turn"` 立即 `network.close`，120 秒 / 512 KB 上限；`invite`（邀请好友）保持手动并说明原因。已达成未领时先 `viewed`（`need_view !== false`）再 `claim` 并回读 `claimed_at`；领奖返回 12304 / 409 视为未达标（待落账，不算失败）；429、账号受限或丢连接中断整轮，由任务层暂停 / 记错。`WB_CAMPAIGN_SPECS` 补齐 `invite` 与页面上下文，新增 `WB_CAMPAIGN_CASES`。
+- **活动任务接入实时列表与调度**：任务列表先读 `in_period` 再列活动行（结束的活动不显示）；`chat / expert / skill / desktop` 显示为可执行，`app` 仅在「活动 App 对话」开启时可执行（关闭时提示原因、无按钮），`invite` 与未知 kind 仍为「需手动」。任务页活动行按钮：执行活动任务 / 执行 App 任务 / 领取活动奖励；App 对话会消耗积分，第一次点击按钮变为「再点一次确认执行 App 对话」并显示后果说明，第二次点击才执行（页面不用 `confirm()`）。「执行全部」「成长任务」轮次在成长清单后执行活动任务；新增「活动任务」动作（`action: 'campaign'`，同样二次确认）；补领 `sweep` 同时领取已达成的活动奖励（不触发判据）；单任务 `task` 接受活动任务码（`ai_chat` / `expert` / `app` / `expert_chat` / `skill_use` / `desktop_same`）或 `<campaign>/<task>`。任务完成 / 领奖后清除该账号的实时列表缓存并通知已打开的任务页重读。新增偏好 `campaignApp`（默认关；任务页「选项」里的「活动 App 对话」芯片）。
+- **成长任务修复与补齐**：`first_buddy` 改为完整领养链（前置 `chat_request_send` 当日一次 → `/activity/growth/buddy/agreement {agree:true}` → `/activity/growth/buddy/first` → 回读并领奖；领养门槛未过保持未达成）；`expert_5` / `Expert_team_use_3` 每次用不同的真实专家 / 团队 id（池扩为 18 专家 / 8 团队，修正第 4 个专家 id 的尾部拼写 `ex_ZTR062oVBOCW`）；`template_5` 按四事件组上报且每组不同场景 id；`playbook_prompt` 同时上报 `playbook_cta_click + playbook_prompt_send`；`RichMeow_Chat` 的桌面对话链以 `agent_task_completed` 收尾；新增 `Buddy_APP_Click`（buddyapp 五连事件）与 `school_season`。小程序任务只要规格已知（`Sequential_Tasks_*`）不再误标「需手动」，未知任务码仍标手动。
+- 版本号升到 0.4.27（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、README / CHANGELOG / 测试）；`plugin.json` 中英文 `about` 保持 ≤ 4000 字符并说明任务执行范围；新增 `test/campaign-0427.test.mjs`。
 
 ### 0.4.26 局域网固定路径、真实局域网 IP、20 积分预留、模型额度持久化与任务状态
 
@@ -203,22 +210,26 @@ flowchart LR
 
 | 动作 | 说明 |
 | --- | --- |
-| 执行全部 | 依次执行：连登活跃 → 成长任务 → 猫猫旅行（仅国内版）→ 连登福利。 |
-| 成长任务 | 接取、上报事件、核对进度并领奖；国内版会额外读取小程序任务列表（`Sequential_Tasks_*` 按真人节奏上报，约 45 秒一次）。 |
-| 补领奖励 | 只接取待接受任务、领取已达标奖励，不上报任何行为。 |
+| 执行全部 | 依次执行：连登活跃 → 成长任务（含活动任务）→ 猫猫旅行（仅国内版）→ 连登福利。 |
+| 成长任务 | 接取、上报事件、核对进度并领奖；国内版会额外读取小程序任务列表（`Sequential_Tasks_*` 按真人节奏上报，约 45 秒一次），并在成长清单之后执行运营活动任务（`src/32-campaign.js`）。 |
+| 活动任务 | 只跑运营活动：先查 `in_period`，按任务 kind 上报并领奖（对话 / 专家 / 技能 / 灵感；App 对话默认关闭，开启或二次确认后才执行；邀请好友保持手动）。 |
+| 补领奖励 | 只接取待接受任务、领取已达标奖励（成长 + 已达成的活动奖励），不上报任何行为。 |
 | 连登活跃 | 上报一次对话活跃并确认连登天数。 |
 | 猫猫旅行 | 猫猫归来领奖，空闲时派出到第一个目的地。 |
 | 连登福利 | 补签卡补签昨日、连登档位兑换、成长抽奖、新手礼包、官方补偿。 |
 | 官方补偿 | 单独查询并领取限时补偿。 |
 | 夜猫子任务 | 仅在 23:00–08:00（北京时间）上报 `black_cat`。 |
-| 执行单任务 | 输入任务码（如 `chat_5`、`black_cat`、`skill_share`）只执行该任务。 |
+| 执行单任务 | 输入任务码（如 `chat_5`、`black_cat`、`skill_share`、活动任务 `ai_chat` / `expert` / `app` / `expert_chat` / `skill_use` / `desktop_same`，或 `<活动>/<任务码>`）只执行该任务。 |
 
 **实时任务列表（0.4.14）**：任务页顶部内嵌「实时任务列表」卡片，打开任务页时每 15 秒向上游只读拉取一次（`tasks.list` 消息，`force:true` 立即刷新，页面隐藏时停止），不发送任何模拟事件。每账号卡片显示更新时间、汇总（可领奖 / 可执行 / 需手动数量、成长能量、连登天数、猫猫状态）与任务行：来源分 **成长 / 小程序 / 活动**（运营活动 `/portal/activity/tasks`，如星巴克协作、记者节福利），进度条 + `当前/目标`、状态徽标（进行中 / 可领奖 / 已领奖 / 未接取 / 未解锁）、**需手动**原因（需本人完成、需在官方客户端、需微信关注公众号、活动需在手机端 App 完成）、奖励积分与每个任务的 **执行 / 领取** 按钮（成长任务走 `tasks.run action=task`，活动已达成任务走 `tasks.run action=campaign_claim`，均只作用于该账号）。读取失败按 `restricted`（账号被上游限制）/ `auth`（登录失效）/ `rate`（限流）/ `network`（网络错误）/ `upstream` 分类显示；临时失败时保留上次任务行并标为过期（`stale`），不显示空列表。卡片内有搜索框（统一叫「查找」）与全部 / 可领奖 / 可执行 / 需手动查找页签、账号下拉。智能体工具 `task_list`（参数 `account`、`fresh`）返回同一份列表的文本版本。API Key 账号没有个人成长任务。
+
+**0.4.27 任务执行**：活动任务行按 `in_period` 列出，`chat / expert / skill / desktop` 可执行（按钮「执行活动任务」），`app` 需开启「活动 App 对话」后才有按钮（按钮「执行 App 任务」，第一次点击变为「再点一次确认执行 App 对话」），`invite` 保持「需手动」；成长任务行按规格判定是否手动（已知规格的小程序任务可执行，未知任务码需手动）。
 
 默认保守，以下操作只有在面板「任务」里打开后才在「执行全部 / 成长任务」中自动进行（单独执行该任务或单任务码仍可手动触发）：
 
 - 「自动分享技能给好友」（`skillShare`）：默认关。会创建真实分享渠道，自动执行时跳过。
 - 「旅行后自动开 Buddy 盲盒」（`buddyAuto`）：默认关，会消耗成长能量。
+- 「活动 App 对话」（`campaignApp`）：默认关。会创建一次 App 云端会话并发「Hi」，可能消耗积分；开启后「活动任务」「执行全部 / 成长任务」与自动任务轮次会做「解锁 App 强大能力」，关闭时该行无执行按钮并在提示里说明；也可在任务行上连点两次确认后单独执行。
 
 国际版账号只做连登活跃、连登福利（无补签卡/礼包/补偿）与成长任务列表读取；不模拟成长任务上报，也不请求猫猫旅行。企业 / 团队账号跳过个人成长任务（仍可签到、查积分）。
 
@@ -401,6 +412,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | 任务 | 任务时段 `taskTimes` | `09:15,21:15` | `HH:MM` 逗号分隔，北京时间 |
 | 任务 | 自动分享技能给好友 `skillShare` | 关 | 允许自动执行 `skill_share` |
 | 任务 | 旅行后自动开 Buddy 盲盒 `buddyAuto` | 关 | 消耗成长能量 |
+| 任务 | 活动 App 对话 `campaignApp` | 关 | 允许自动执行活动里的 App 对话任务（会消耗积分，创建云端 App 会话） |
 | 设置 | 系统通知 `notify` | 开 | 签到 / 任务完成、需要重新登录时通知 |
 | 模型 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
 | 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
@@ -457,6 +469,7 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 - **0.4.15 指纹对齐仅离线验证**：CLI 2.191.9、SDK 7.39.0、国际版桌面 5.13.4、桌面兼容头（X-Agent-Core / X-Client-* / trace-b3 / baggage）与 `cache_retention: "long"` 参考 workbuddy2api-hub v2.8.8 的 wb_identity.py / wb_accounts.py 核对，未用真实账号重新请求上游；请求体 gzip 因沙箱限制未实现；国际版 5.13.4 的 build.commit / releaseDate 仍为旧值。
 - 模型目录只以账号真实返回的 `/v3/config` 为准（没有内置静态模型表或“新模型”硬编码）；上游读取失败时，若此前成功读过目录，面板会继续显示上次的真实目录并标记刷新失败，待下一次 60 分钟周期或手动「同步模型目录」重试。转发请求补发国际版 `growthEvent` / `/v2/report` 时，若当时 `/v3/config` 不可用，模型显示名使用请求中的模型 id。
 - `skill_share`、Buddy 盲盒、官方补偿、动态专家任务、抽奖实物奖等上游协议来自 `magpie-workbuddy-plus` 的实测记录，本插件未用真实账号验证；鉴权失败、风控码与限额逻辑同样只经过离线测试。
+- **0.4.27 活动任务与成长任务新流程仅离线测试（未真号实测）**：活动任务判据事件（starbucks 对话 / 专家、记者节专家 / 技能 / 灵感）、`viewed → claim → claimed_at` 回读、App 云端会话 `/v2/as/conversations/` 与 ACP `/acp/bootstrap` 的 `end_turn` 流（通过 `network.open` + `network.read` 读取），以及 `first_buddy` 的 `agreement + buddy/first` 链、`template_5` 四事件组、`playbook_prompt` 两事件、`Buddy_APP_Click`、专家 / 团队 id 池都按 `magpie-workbuddy-plus` 与 `workbuddy2api-hub` / `workbuddy2api-panel` 的实测记录重写，并用模拟上游做了端到端测试；真实账号效果需真号核验。邀请好友（`invite`）、公益捐赠（`Expert_Philanthropy`）、公众号关注（`wb_wechat_oa_subscribe_task`）仍为手动。
 - 定时与「今天」统一使用北京时间（未提供自定义时区）。
 - Kettu 自定义页面无法用 `confirm()`，移除账号采用按钮二次确认；完整面板适配宽（左侧栏页面）与窄宽度，会话右侧边栏改用独立设计的「实时用量」面板（`live-usage.html`）。右侧实时用量面板只做展示，不提供账号、任务、模型等管理操作（这些仍在左侧完整面板里）。
 
@@ -489,6 +502,7 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  20-auth.js            浏览器登录、令牌续期、带重试与 401 续期的请求层、账单 meter
  30-events.js          任务事件形状、客户端通道（desktop / web / mp）、技能分享、运营活动任务规格
  31-tasks-live.js      实时任务列表（成长 / 小程序 / 活动任务只读拉取、15 秒缓存、失败分类）
+ 32-campaign.js        运营活动任务引擎（in_period 判定、viewed/claim 回读、chat/expert/skill/desktop/app 事件、App ACP 会话）
  33-identity.js        每账号转发身份（desktop / vscode / cli）的站点、版本、请求头与会话 ID
  34-live.js            「实时」页转发记录存储（forward-live，最近 200 条脱敏元数据，按 kind 与用量）
  34-routing.js         同模型账号路由、串行调度、额度阻塞与近期速度元数据
@@ -496,7 +510,7 @@ src/*.js               脚本源码（按文件名排序拼接为 sh.kettu/main.
  36-media.js           图片 / 视频 / 语音 / 嵌入协议纯函数（媒体目录、请求体、响应解析、WAV/PCM、bge-m3）
  37-relay.js           非聊天端点：/v1/messages、/v1/responses、图片、异步视频任务表、TTS/ASR、embeddings
  40-api.js             签到、积分、连登、模型目录（含媒体模型、推理档位、企业 custom: 模型）
- 50-tasks.js           任务引擎（成长任务、补领、旅行、福利等）
+ 50-tasks.js           任务引擎（成长任务含 first_buddy 领养链、活动任务调用、补领、旅行、福利等）
  60-provider.js        偏好 prefs 与模型供应商注入（安装占位 → 登录后目录 → 点选过滤）
  65-jobs.js            后台任务与每分钟调度（含视频任务轮询、提前续期）
  70-panel.js           面板快照与 ui.message 协议（含 tasks.list、key.add、media.tasks）

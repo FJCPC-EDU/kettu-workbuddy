@@ -75,6 +75,10 @@ test('campaign rows: progress / current shapes, completed_at and claimed_at deci
     prefs: { registerProviders: false },
     fetch: async (url) => {
       const path = pathOf(url)
+      if (path === '/portal/activity/config') {
+        const code = new URL(url).searchParams.get('activity_code')
+        return apiResponse({ config: { activity_code: code, in_period: code === 'campaign_starbucks_2026' } })
+      }
       if (path === '/portal/activity/tasks') {
         const code = new URL(url).searchParams.get('activity_code')
         if (code === 'campaign_starbucks_2026') return apiResponse({
@@ -101,6 +105,12 @@ test('campaign rows: progress / current shapes, completed_at and claimed_at deci
   assert.equal(rows.expert.status, 'claimed', 'claimed_at wins')
   assert.equal(rows.app.status, 'open')
   assert.equal(rows.app.claimable, false)
+  // 0.4.27: the App criterion is runnable only when campaignApp is on; off by default.
+  assert.equal(rows.app.taskType, 'app')
+  assert.equal(rows.app.runnable, false)
+  assert.equal(rows.app.manual, false, 'app is a runnable kind whose switch is off, not a person-only task')
+  assert.ok(rows.app.hint.includes('默认关闭'), rows.app.hint)
+  assert.equal(rows.expert.runnable, false, 'a claimed campaign task has no button')
 })
 
 // ---- execution engine --------------------------------------------------------------

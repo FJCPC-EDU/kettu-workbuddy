@@ -129,9 +129,13 @@ test('live task list: growth + mini program + campaign rows, summary and status 
       if (path === '/v2/activity/growth/energy') return apiResponse({ balance: 42 })
       if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 6 } })
       if (path === '/activity/growth/buddy/travel/status') return apiResponse({ state: 'idle' })
+      if (path === '/portal/activity/config') {
+        const code = new URL(url).searchParams.get('activity_code')
+        return apiResponse({ config: { activity_code: code, in_period: code === 'campaign_starbucks_2026' } })
+      }
       if (path === '/portal/activity/tasks') {
         const code = new URL(url).searchParams.get('activity_code')
-        if (code === 'campaign_starbucks_2026') return apiResponse({ tasks: [{ task_code: 'ai_chat', target_count: 3, reward_credit: 100 }, { task_code: 'expert', target_count: 1, reward_credit: 100 }], progress: [{ task_code: 'ai_chat', progress: 3, completed_at: '2026-12-20', claimed_at: null }, { task_code: 'expert', progress: 0, claimed_at: null }] })
+        if (code === 'campaign_starbucks_2026') return apiResponse({ tasks: [{ task_code: 'ai_chat', target_count: 3, reward_credit: 100 }, { task_code: 'expert', target_count: 1, reward_credit: 100 }, { task_code: 'invite', target_count: 1, reward_credit: 0 }], progress: [{ task_code: 'ai_chat', progress: 3, completed_at: '2026-12-20', claimed_at: null }, { task_code: 'expert', progress: 0, claimed_at: null }] })
         return apiResponse({ tasks: [], progress: [] })
       }
       return apiResponse({})
@@ -159,9 +163,16 @@ test('live task list: growth + mini program + campaign rows, summary and status 
   assert.equal(byCode.ai_chat.claimable, true)
   assert.equal(byCode.create_canvas.status, 'claimable')
   assert.equal(byCode.ai_chat.campaign, 'campaign_starbucks_2026')
+  // 0.4.27: campaign criteria the plugin can run (chat / expert / skill / desktop) are runnable;
+  // only invite stays manual, so the summary counts one manual task: the WeChat follow task.
+  assert.equal(byCode.expert.category, 'campaign')
+  assert.equal(byCode.expert.runnable, true)
+  assert.equal(byCode.expert.manual, false)
+  assert.equal(byCode.invite.manual, true)
+  assert.equal(byCode.invite.runnable, false)
   assert.equal(rec.summary.completed, 1)
   assert.equal(rec.summary.claimable, 1)
-  assert.equal(rec.summary.manual, 2) // the WeChat follow task + the unfinished campaign expert task
+  assert.equal(rec.summary.manual, 2) // the WeChat follow task + the invite task
   assert.equal(byCode.Sequential_Tasks_1.status, 'not_accepted')
   assert.equal(byCode.Sequential_Tasks_1.notAccepted, true)
   assert.ok(byCode.Sequential_Tasks_1.hint.includes('尚未接取'))
@@ -208,23 +219,54 @@ test('live task list classifies restricted and network failures and keeps the la
 
 test('campaign claim posts to the activity portal and confirms claimed_at', async () => {
   let claimed = false
+  let viewed = false
   const p = await boot({
     prefs: { registerProviders: false },
     fetch: async (url, init) => {
       const path = pathOf(url)
+      if (path === '/portal/activity/tasks/campaign_starbucks_2026/viewed' || (path.includes('/portal/activity/tasks/') && path.endsWith('/viewed'))) {
+        assert.equal(init.method, 'POST')
+        viewed = true
+        return apiResponse({})
+      }
       if (path === '/portal/activity/tasks/campaign_starbucks_2026/claim' || (path.includes('/portal/activity/tasks/') && path.endsWith('/claim'))) {
         assert.equal(init.method, 'POST')
         claimed = true
         return apiResponse({})
       }
+      if (path === '/portal/activity/config') return apiResponse({ config: { in_period: true } })
       if (path === '/portal/activity/tasks') {
-        return apiResponse({ tasks: [{ task_code: 'ai_chat', target_count: 3, reward_credit: 100 }], progress: [{ task_code: 'ai_chat', progress: 3, completed_at: '2026-12-20', claimed_at: claimed ? '2026-12-21' : null }] })
+        return apiResponse({ tasks: [{ task_code: 'ai_chat', target_count: 3, reward_credit: 100, need_view: true }], progress: [{ task_code: 'ai_chat', progress: 3, completed_at: '2026-12-20', claimed_at: claimed ? '2026-12-21' : null }] })
       }
       return apiResponse({})
     },
   })
   const res = await p.sendFromPanel({ type: 'tasks.run', action: 'campaign_claim', campaign: 'campaign_starbucks_2026', task: 'ai_chat' }, (m) => m.type === 'toast')
   assert.ok(res.message.includes('已领取'), res.message)
+  assert.equal(viewed, true, 'viewed is marked first when need_view is not false')
+})
+
+test('campaign claim: an already claimed task is not claimed again and 12304 is reported as not met', async () => {
+  let claims = 0
+  const p = await boot({
+    prefs: { registerProviders: false },
+    fetch: async (url) => {
+      const path = pathOf(url)
+      if (path === '/portal/activity/config') return apiResponse({ config: { in_period: true } })
+      if (path === '/portal/activity/tasks') {
+        return apiResponse({ tasks: [{ task_code: 'expert', target_count: 1, reward_credit: 100, need_view: false }], progress: [{ task_code: 'expert', progress: 0, claimed_at: null }] })
+      }
+      if (path.endsWith('/claim')) {
+        claims++
+        return apiResponse({}, { code: 12304, msg: '条件不满足' })
+      }
+      return apiResponse({})
+    },
+  })
+  const res = await p.sendFromPanel({ type: 'tasks.run', action: 'campaign_claim', campaign: 'campaign_starbucks_2026', task: 'expert' }, (m) => m.type === 'toast')
+  assert.equal(claims, 1)
+  assert.ok(res.message.includes('条件不满足'), res.message)
+  assert.ok(!p.requests.some((r) => pathOf(r.url).endsWith('/viewed')), 'need_view false skips viewed')
 })
 
 // ---- images -------------------------------------------------------------------

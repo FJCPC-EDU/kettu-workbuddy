@@ -200,7 +200,7 @@ test('tasks tab: no duplicate schedule summary; automatic task rows carry switch
   assert.ok(domTextOf(autoRows[1]).includes('自动执行成长任务'))
   // Options are clickable chips (role=switch), no .switch inside the options card, each with an explanation.
   const chips = byClass(tasks, 'opt-chip')
-  assert.equal(chips.length, 2, 'skill share + buddy box chips')
+  assert.equal(chips.length, 3, 'skill share + buddy box + campaign App chat chips')
   for (const chip of chips) {
     assert.equal(chip.tagName, 'BUTTON')
     assert.equal(chip.getAttribute('role'), 'switch')
@@ -209,6 +209,7 @@ test('tasks tab: no duplicate schedule summary; automatic task rows carry switch
   }
   assert.ok(domTextOf(chips[1]).includes('盲盒'), domTextOf(chips[1]))
   assert.ok(domTextOf(chips[1]).includes('会消耗成长能量'), 'explanation right under the option')
+  assert.ok(domTextOf(chips[2]).includes('App 对话') && domTextOf(chips[2]).includes('会消耗积分'), domTextOf(chips[2]))
   const optCard = chips[0].parentNode
   assert.equal(byClass(optCard, 'switch').length, 0, 'no separate switch on the right in the options card')
   // Clicking the chip toggles it to lit green (is-on), updates aria-checked, and saves through prefs.save.

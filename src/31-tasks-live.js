@@ -68,8 +68,9 @@ function wbTaskNeedsManual(task, intl) {
   if (task.intl) return 'client-only'
   if (WB_UNREACHABLE.indexOf(code) >= 0) return 'person'
   if (code === WB_FINDER_FOLLOW) return 'follow'
-  // A growth task with no executor spec needs a person too (matches the task engine's "manual").
-  if (!task.mp && !wbSpecFor(task) && code !== 'skill_share') return 'person'
+  // A growth task with no executor spec (neither a static spec, a dynamic expert, a mini-program
+  // task with a known spec, nor skill_share) needs a person too (matches the task engine's "manual").
+  if (code !== 'skill_share' && !wbSpecFor(task)) return 'person'
   return ''
 }
 
@@ -104,10 +105,10 @@ function wbTaskListRow(task, category) {
     nightWait: nightWait,
     runnable: status !== 'claimed' && status !== 'locked' && !manual && !nightWait,
     mp: category === 'miniprogram' || !!task.mp,
-    hint: status === 'completed' ? (manual ? '已完成（待领奖）；' + (manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成' : manual === 'follow' ? '需在微信关注公众号' : '') : '已完成，待领取奖励')
-      : status === 'claimable' ? '进度已达成，可领取奖励'
+    hint: status === 'completed' ? (manual ? '已完成（待领奖）；' + (manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成' : manual === 'follow' ? '需在微信关注公众号' : '') : code === 'first_buddy' ? '已完成：执行时完成领养（同意协议并领取 Buddy）' : '已完成，待领取奖励')
+      : status === 'claimable' ? (code === 'first_buddy' ? '进度已满：执行时完成领养（同意协议并领取 Buddy）并领奖' : '进度已达成，可领取奖励')
       : status === 'not_accepted' && task.task_type !== 'auto' ? '尚未接取：执行时会先接取，未接取时上报不计进度'
-      : nightWait ? '等待 23:00–08:00（北京时间）时段' : manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成，插件不代做' : manual === 'follow' ? '需在微信关注公众号后自动计分' : '',
+      : nightWait ? '等待 23:00–08:00（北京时间）时段' : manual === 'client-only' ? '需在官方客户端内完成' : manual === 'person' ? '需本人完成，插件不代做' : manual === 'follow' ? '需在微信关注公众号后自动计分' : code === 'first_buddy' ? '执行时：活跃上报 → 同意协议 → 领取 Buddy（其他任务的前置）' : '',
   }
   if (task.jump_url && typeof task.jump_url === 'string') row.jumpUrl = wbHead(task.jump_url, 200)
   return row
@@ -132,39 +133,63 @@ async function wbCampaignTasks(account, campaign) {
   })
   const env = wbParseEnvelope(res)
   const code = env.code !== undefined && env.code !== null ? Number(env.code) : 0
+  if (wbCampaignEnded(res.status, env)) return null
   if (res.status >= 400 || (code && !Number.isNaN(code))) {
     if (res.status === 404 || res.status === 403) return null
-    throw wbErr('活动任务读取失败（HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + '）', { status: res.status, code: env.code, said: env.msg || env.message })
+    const said = env.msg || env.message
+    if (res.status === 429) throw wbErr('活动任务接口限流（HTTP 429）', { status: 429, limited: true, said: said })
+    if (wbIsRestricted(res.status, env)) throw wbErr('活动任务接口：账号被上游限制（' + (said || 'HTTP ' + res.status) + '）', { status: res.status, code: env.code, restricted: true, said: said })
+    throw wbErr('活动任务读取失败（HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + '）', { status: res.status, code: env.code, said: said })
   }
   return env.data && typeof env.data === 'object' ? env.data : null
 }
 
-/** Posts one campaign action (viewed / claim) on the mini-program host. Returns true on code 0. */
+/** Posts one campaign action (viewed / claim) on the mini-program host. Returns {ok:true} or {ok:false, said, ...}. */
 async function wbCampaignPost(account, path) {
   const res = await wbHttp(WB_CAMPAIGN_BASE + path, { method: 'POST', headers: wbCampaignHeaders(account), body: '{}', timeoutMs: 15000 })
   const env = wbParseEnvelope(res)
+  if (wbCampaignEnded(res.status, env)) throw wbCampaignClosedError(res.status, env.code)
   if (res.status === 429) throw wbErr('活动任务接口限流（HTTP 429）', { status: 429, limited: true, said: env.msg || env.message })
+  if (wbIsRestricted(res.status, env)) throw wbErr('活动任务接口：账号被上游限制（' + (env.msg || env.message || 'HTTP ' + res.status) + '）', { status: res.status, code: env.code, restricted: true, said: env.msg || env.message })
   if (res.status === 401) throw wbErr('活动任务接口拒绝登录（HTTP 401）', { status: 401, said: env.msg || env.message })
-  if (res.status >= 400 || (env.code !== undefined && env.code !== null && Number(env.code) !== 0)) return { ok: false, said: env.msg || env.message || 'HTTP ' + res.status }
+  if (res.status >= 400 || (env.code !== undefined && env.code !== null && Number(env.code) !== 0)) {
+    const code = env.code !== undefined && env.code !== null ? Number(env.code) : 0
+    return { ok: false, code: Number.isNaN(code) ? undefined : code, said: env.msg || env.message || 'HTTP ' + res.status }
+  }
   return { ok: true }
 }
 
 /** Claims a reached campaign task and confirms via the progress list (a bare POST success is not enough). */
-async function wbCampaignClaim(account, campaign, code) {
+async function wbCampaignClaim(account, campaign, code, options) {
+  const opts = options || {}
   const q = '?activity_code=' + encodeURIComponent(campaign)
   const path = '/portal/activity/tasks/' + encodeURIComponent(code)
   const got = await wbCampaignPost(account, path + '/claim' + q)
-  if (!got.ok) return { claimed: false, said: got.said || '领奖失败' }
-  for (let i = 0; i < 3; i++) {
-    if (i) await wbSleep(1500)
-    const data = await wbCampaignTasks(account, campaign).catch(() => null)
+  if (!got.ok) {
+    // 12304 / 409: the criterion is not met yet (an expected branch, not a failure).
+    if (got.code === 12304 || got.code === 409) return { claimed: false, notMet: true, said: got.said || '条件不满足' }
+    return { claimed: false, said: got.said || '领奖失败' }
+  }
+  const sleep = opts.sleep || wbSleep
+  const gap = opts.gap !== undefined ? opts.gap : 1500
+  for (let i = 0; i < (opts.tries || 3); i++) {
+    if (i) await sleep(gap)
+    let data
+    try {
+      data = await wbCampaignTasks(account, campaign)
+    } catch (e) {
+      if (wbCampaignEnded(e.status, e) || wbCampaignIsClosed(e) || wbCampaignFatal(e) || e.restricted) throw e
+      continue
+    }
     const prog = ((data && data.progress) || []).find((p) => p && p.task_code === code)
     if (prog && prog.claimed_at) return { claimed: true }
   }
   return { claimed: false, pending: true, said: '已提交领奖但未回读到 claimed_at，稍后刷新' }
 }
 
-function wbCampaignRows(account, spec, data) {
+function wbCampaignRows(account, spec, data, options) {
+  const opts = options || {}
+  const appEnabled = opts.appEnabled !== false
   const progress = {}
   for (const p of Array.isArray(data && data.progress) ? data.progress : []) if (p && p.task_code) progress[p.task_code] = p
   const rows = []
@@ -181,6 +206,17 @@ function wbCampaignRows(account, spec, data) {
     const completed = completedAt || (target > 0 && current >= target)
     const status = claimed ? 'claimed' : completed ? 'completed' : 'open'
     const meta = (spec.tasks || []).find((x) => x.task === t.task_code) || {}
+    const kind = String(meta.kind || '')
+    // Runnable campaign criteria (chat / expert / skill / desktop / app) run from the panel;
+    // only invite (a friend must really join) and unknown kinds stay manual. The App
+    // conversation spends credits and runs only when its switch is on.
+    const appOff = kind === 'app' && !appEnabled
+    const canRun = WB_CAMPAIGN_ACTION_KINDS.indexOf(kind) >= 0
+    const manualReason = canRun ? '' : 'person'
+    const runnable = !claimed && !completed && canRun && !appOff
+    const hint = status === 'completed' ? '已完成，可领取奖励' : status === 'claimed' ? '已领奖'
+      : kind === 'app' ? (appOff ? 'App 对话会消耗积分，默认关闭；开启「活动 App 对话」后可执行，或在手机端 App 完成一次 AI 对话' : '执行时创建 App 云端会话并发送一条「Hi」，达标后自动领奖（会消耗积分）')
+      : kind === 'invite' ? '邀请好友加入活动后自动计分，需本人邀请' : canRun ? '执行时按活动要求上报对应客户端事件，达标后自动领奖' : '活动判据需在客户端/小程序内完成，达成后可在此领取'
     rows.push({
       code: t.task_code,
       title: String(meta.label || t.title || t.task_code),
@@ -190,20 +226,20 @@ function wbCampaignRows(account, spec, data) {
       status: status,
       current: completed && target > 0 && current < target ? target : current,
       target: target || 1,
-      taskType: String(meta.kind || ''),
+      taskType: kind,
       rewardCredit: Number(t.reward_credit) || Number(meta.credit) || 0,
       rewardEnergy: 0,
       claimable: status === 'completed',
       completed: status === 'completed',
       notAccepted: false,
       progressMet: status === 'completed' || status === 'claimed',
-      manual: status !== 'completed' && status !== 'claimed',
-      manualReason: status === 'claimed' || status === 'completed' ? '' : meta.kind === 'app' ? 'app' : 'person',
+      manual: !claimed && !completed && !canRun,
+      manualReason: claimed || completed ? '' : manualReason,
       night: false,
       nightWait: false,
-      runnable: false,
+      runnable: runnable,
       mp: true,
-      hint: status === 'completed' ? '已完成，可领取奖励' : status === 'claimed' ? '已领奖' : meta.kind === 'app' ? '需在手机端 App 完成一次 AI 对话' : '活动判据需在客户端/小程序内完成，达成后可在此领取',
+      hint: hint,
     })
   }
   return rows
@@ -269,19 +305,32 @@ async function wbTaskListAccount(account) {
       }
     }
   }
-  // Campaign (operational activity) tasks use a separate /portal/activity contract.
+  // Campaign (operational activity) tasks use a separate /portal/activity contract. A campaign
+  // whose config is outside its period (in_period !== true) or has ended (410 / 12331) is left
+  // out, the same way the campaign runner skips it.
   if (!site.ai && !account.enterpriseId) {
+    const prefs = await wbLoadPrefs().catch(() => ({}))
+    const appEnabled = prefs.campaignApp === true
     for (const spec of WB_CAMPAIGN_SPECS) {
       try {
+        const cfg = await wbCampaignConfig(account, spec.code)
+        if (!cfg || !cfg.config || cfg.config.in_period !== true) {
+          rec.campaigns.push({ code: spec.code, label: spec.label, available: false })
+          continue
+        }
         const data = await wbCampaignTasks(account, spec.code)
         if (!data) {
           rec.campaigns.push({ code: spec.code, label: spec.label, available: false })
           continue
         }
-        const rows = wbCampaignRows(account, spec, data)
+        const rows = wbCampaignRows(account, spec, data, { appEnabled: appEnabled })
         rec.campaigns.push({ code: spec.code, label: spec.label, available: true, count: rows.length })
         for (const row of rows) rec.tasks.push(row)
       } catch (e) {
+        if (wbCampaignIsClosed(e)) {
+          rec.campaigns.push({ code: spec.code, label: spec.label, available: false })
+          continue
+        }
         const said = wbScrubText(e.message || String(e), account)
         rec.campaigns.push({ code: spec.code, label: spec.label, available: false, error: said })
         if (!rec.error && wbTaskErrorKind(e) !== 'upstream') {
@@ -392,6 +441,12 @@ async function wbTaskListRefresh(opts) {
   const task = run().finally(() => { if (wbTaskListInflight === task) wbTaskListInflight = null })
   wbTaskListInflight = task
   return task
+}
+
+/** Drops one account's cached live task record (after an action changed its tasks) so the next read is fresh. */
+function wbTaskListInvalidate(accountId) {
+  if (!wbTaskListMemory || !accountId) return
+  wbTaskListMemory = wbTaskListMemory.filter((r) => !r || r.accountId !== accountId)
 }
 
 /** Public task list for the panel: refreshes when the cache is stale (or forced). */

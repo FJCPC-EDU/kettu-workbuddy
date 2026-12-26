@@ -424,7 +424,7 @@ exports.run_tasks = async (args) => {
   const action = String((args && args.action) || 'all')
   if (!WB_ACTION_LABELS[action]) return '未知 action：' + action + '。可用：' + Object.keys(WB_ACTION_LABELS).join('、')
   const task = String((args && args.task) || '').trim()
-  if (action === 'task' && !task) return 'action 为 task 时需要 task 参数（任务码，例如 chat_5）。'
+  if (action === 'task' && !task) return 'action 为 task 时需要 task 参数（任务码，例如 chat_5 或活动任务 ai_chat）。'
   const accounts = (await wbResolveAccounts({ account: args && args.account })).filter((a) => !a.expired)
   if (!accounts.length) return '没有可用的 WorkBuddy 账号。'
   const started = await wbStartJob({ kind: 'tasks', action: action, task: task, accountIds: accounts.map((a) => a.id), trigger: 'manual' })

@@ -10,6 +10,7 @@ let wbJobPromise = null
 const WB_ACTION_LABELS = {
   all: '执行全部任务',
   tasks: '成长任务',
+  campaign: '活动任务',
   sweep: '补领奖励',
   activity: '连登活跃',
   travel: '猫猫旅行',
@@ -46,6 +47,7 @@ function wbPublicJob(job) {
     kind: job.kind,
     action: job.action || '',
     task: job.task || '',
+    campaign: job.campaign || '',
     state: job.state,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt || 0,
@@ -193,6 +195,9 @@ async function wbRefreshAccountOnce(account, opts) {
 /** Refreshes one account after an action that may change its balance (check-in, tasks, claims). */
 async function wbRefreshAfterAction(account) {
   if (!account || account.expired) return null
+  // The live task list changes with tasks/claims; drop the 15 s cache and ask open panels to reread.
+  if (typeof wbTaskListInvalidate === 'function') wbTaskListInvalidate(account.id)
+  wbBroadcast({ type: 'tasks.poll' }).catch(() => {})
   try {
     return await wbRefreshAccount(account, { auto: true })
   } catch (e) {
@@ -332,6 +337,8 @@ async function wbRunJobAccount(job, account, settings, state) {
     salt: state.salt,
     trigger: job.trigger || 'manual',
     task: job.task || '',
+    campaign: job.campaign || '',
+    includeApp: job.includeApp === true ? true : undefined,
     // Atomic: progress state and job record land together in one storage.set.
     checkpoint: async () => {
       await wbSaveTaskCheckpoint(state, job)
@@ -418,6 +425,8 @@ async function wbStartJob(opts) {
     kind: options.kind || 'tasks',
     action: options.action || '',
     task: options.task || '',
+    campaign: options.campaign || '',
+    includeApp: options.includeApp === true ? true : undefined,
     accountIds: accounts.map((a) => a.id),
     state: 'running',
     startedAt: Date.now(),

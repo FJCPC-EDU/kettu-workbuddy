@@ -259,6 +259,7 @@ function wbSlimJob(job) {
     kind: job.kind,
     action: job.action || '',
     task: job.task || '',
+    campaign: job.campaign || '',
     state: job.state,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt || 0,

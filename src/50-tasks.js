@@ -194,6 +194,12 @@ async function wbPerformAction(action, account, ctx) {
   const progress = async (task) => {
     const code = task.task_code
     if (task.accept_status === 'claimed') return 'done'
+    // first_buddy is the auto task whose reward is the Buddy instance other single tasks and
+    // cat travel require: a full progress bar there only means the chat happened. It always
+    // goes through the adoption chain (report → agreement → buddy/first), never a plain claim.
+    if (code === 'first_buddy' && !task.intl && task.locked !== true) {
+      return await firstBuddy(task)
+    }
     // A completed task (or one whose progress reached its target) is claimed first — even a
     // desktop / night task that cannot be reported still settles when upstream already counts it.
     if (wbTaskCompleted(task)) {
@@ -368,12 +374,25 @@ async function wbPerformAction(action, account, ctx) {
         }
       }
     }
+    // Operational campaign tasks run on their own portal contract right after the growth list
+    // (a temporary empty growth list must not stop them; workbuddy2api-hub run_growth_tasks 2c).
+    // A network failure or restriction stops the round; a per-task campaign error is logged.
+    let campaigns = null
+    if (!intl && !onlyNight) {
+      campaigns = await runCampaign({})
+      await note(wbCampaignSummary(campaigns), campaigns.earned ? 'ok' : 'info')
+      for (const line of campaigns.errors || []) await note(line, 'error')
+    }
     await note(
       ['本次领奖 ' + outcome.claimed + ' 项', outcome.open ? outcome.open + ' 项未达成' : '', outcome.manual.length ? outcome.manual.length + ' 项尚未适配：' + outcome.manual.join('、') : '', outcome.stopped ? outcome.stopped + ' 项已暂停' : '']
         .filter(Boolean)
         .join('；'),
       'ok',
     )
+    if (campaigns) {
+      if (campaigns.claimed) outcome.claimed += campaigns.claimed
+      outcome.campaign = campaigns
+    }
     if (failures.length) {
       const err = wbErr('部分任务失败：' + failures.join('；'), {
         partial: true,
@@ -384,9 +403,42 @@ async function wbPerformAction(action, account, ctx) {
     return outcome
   }
 
+  const runCampaign = (opts) => {
+    const sleep = (ms) => (ctx.sleep ? ctx.sleep(ms) : wbSleep(ms))
+    return wbCampaignRun(
+      account,
+      { settings: settings, salt: salt, checkpoint: checkpoint, note: note, sleep: sleep, state: state },
+      Object.assign({ poll: ctx.campaignPoll !== undefined ? ctx.campaignPoll : ctx.pollDelay !== undefined ? ctx.pollDelay : 3000, sleep: sleep }, opts || {}),
+    )
+  }
+
   // One task picked from the task center: the same accept, report and claim path as a full round.
+  // Campaign task codes (ai_chat / expert / app / expert_chat / skill_use / desktop_same / invite)
+  // and "<campaign>/<task>" run through the campaign engine; growth codes through progress().
   const oneTask = async (code) => {
     if (!code) throw wbErr('单任务执行缺少任务码')
+    let campaign = ctx.campaign ? String(ctx.campaign) : ''
+    let taskCode = code
+    const slash = code.indexOf('/')
+    if (!campaign && slash > 0) {
+      campaign = code.slice(0, slash)
+      taskCode = code.slice(slash + 1)
+    }
+    const isCampaign = !!campaign || !!wbCampaignTaskSpec(code)
+    if (isCampaign) {
+      if (intl) throw wbErr('活动任务仅支持国内版账号')
+      const got = await runCampaign({ campaign: campaign, task: taskCode, includeApp: ctx.includeApp === true ? true : undefined })
+      const item = (got.items || []).find((x) => x.task === taskCode)
+      // No item and no claim: either the campaign is not in period / not issued (skip) or the
+      // code is unknown; both mean nothing was run, never "open".
+      const outcome = item
+        ? item.outcome === 'claimed' ? 'claimed' : item.outcome === 'done' ? 'done' : item.outcome === 'pending' ? 'open' : item.outcome === 'manual' ? 'manual' : item.outcome === 'app-skipped' ? 'app-skipped' : 'open'
+        : got.claimed ? 'claimed' : got.errors && got.errors.length ? 'failed' : 'skip'
+      if (got.errors && got.errors.length) await note(got.errors.join('；'), 'error')
+      const label = outcome === 'claimed' ? '已领奖' : outcome === 'done' ? '已经领过' : outcome === 'manual' ? '需本人完成' : outcome === 'app-skipped' ? '未开启活动 App 对话' : outcome === 'skip' ? '活动未进行或任务未下发' : outcome === 'failed' ? '执行失败' : '未达成，未领奖'
+      await note((got.items && got.items[0] ? got.items[0].label : code) + '：' + label, outcome === 'claimed' ? 'ok' : 'info')
+      return { task: code, outcome: outcome, campaign: got }
+    }
     if (code === WB_FINDER_FOLLOW || code === 'wb_wechat_oa_subscribe_task') await verifySubscription()
     let task = (await tasks()).find((t) => t.task_code === code)
     if (!task && !intl) {
@@ -401,6 +453,55 @@ async function wbPerformAction(action, account, ctx) {
     const label = got === 'claimed' ? '已领奖' : got === 'done' ? '已经领过' : got === 'manual' ? '需要手动完成' : got === 'skip' ? '当前不处理（未接取或无可执行步骤）' : '未达成，未领奖'
     await note((task.title || code) + '：' + label, got === 'claimed' ? 'ok' : 'info')
     return { task: code, outcome: got }
+  }
+
+  // first_buddy (auto task): its reward is the Buddy instance every single task and cat travel
+  // require ("prerequisite not met: first_buddy"; reward_buddy). A full progress bar only
+  // means the chat happened, so the chain is: prerequisite chat report → agreement →
+  // buddy/first → claim (workbuddy2api-panel runFirstBuddy + scripts/task_first_buddy.py).
+  const firstBuddy = async (task) => {
+    if (task.accept_status === 'claimed') return 'done'
+    const key = account.id + ':first_buddy:' + today()
+    const reportedToday = !!(state.reports && state.reports[key])
+    const readBackFirst = async () => await readBack('first_buddy', task.mp).catch(() => null)
+    let current = task
+    if (!reportedToday) {
+      await note('领取一只 Buddy：前置活跃上报')
+      await wbReport(account, [await wbBuildEvent(account.uid, { kind: 'chat' }, 0)], '', salt)
+      state.reports = state.reports || {}
+      state.reports[key] = { sent: 1, total: 1, base: 0 }
+      await checkpoint()
+      await wbSleep(ctx.pollDelay !== undefined ? ctx.pollDelay : 1500)
+      const fresh = await readBackFirst()
+      if (fresh) current = Object.assign({}, current, fresh)
+      if (current.accept_status === 'claimed') return 'done'
+    }
+    try {
+      await wbPost(account, '/activity/growth/buddy/agreement', { agree: true })
+    } catch (e) {
+      if (e.restricted || wbDropped(e)) throw e
+      await note('Buddy 协议同意失败：' + wbScrubText(e.said || e.message, account), 'warn')
+    }
+    try {
+      const first = await wbPost(account, '/activity/growth/buddy/first', {})
+      const credit = (first && first.credit) || 0
+      await note('领取一只 Buddy：已领取 Buddy' + (credit ? '（+' + credit + ' 积分）' : ''), 'ok')
+    } catch (e) {
+      if (e.restricted || wbDropped(e)) throw e
+      const said = String(e.said || e.message || '')
+      if (/not completed|not enough|未完成|未满足|prerequisite/i.test(said)) {
+        await note('领取一只 Buddy：领养门槛未满足（' + said + '），已上报前置活跃，稍后重试')
+        return 'open'
+      }
+      throw e
+    }
+    const back = await readBackFirst()
+    if (back && back.accept_status === 'claimed') return 'done'
+    if (back && wbTaskCompleted(back)) {
+      const got = await claim(back)
+      if (got) return 'claimed'
+    }
+    return 'open'
   }
 
   // Claim-only sweep: accept pending tasks and claim reached rewards, without reporting behaviour.
@@ -444,9 +545,26 @@ async function wbPerformAction(action, account, ctx) {
         await note(task.task_code + ' 补领失败：' + (e.said || e.message), 'error')
       }
     }
-    await note(['补领：接取 ' + accepted + ' 项', '领取 ' + claimed + ' 项' + (credit ? ' +' + credit + ' 积分' : '') + (energy ? ' / ' + energy + ' 能量' : ''), failures.length ? failures.length + ' 项失败' : ''].filter(Boolean).join('；'), 'ok')
+    // Claim-only sweep also claims reached campaign rewards (viewed first), without firing any
+    // campaign criterion (magpie-workbuddy-plus engine.mjs sweep → campaign({ execute: false })).
+    let campaignClaimed = 0
+    let campaignCredit = 0
+    try {
+      const got = await runCampaign({ execute: false })
+      campaignClaimed = got.claimed
+      campaignCredit = got.earned
+      for (const line of got.errors || []) {
+        failures.push(line)
+        await note('活动任务补领失败：' + line, 'error')
+      }
+    } catch (e) {
+      if (e.restricted || wbDropped(e) || e.limited) throw e
+      failures.push('活动任务：' + (e.said || e.message || String(e)))
+      await note('活动任务补领失败：' + (e.said || e.message), 'error')
+    }
+    await note(['补领：接取 ' + accepted + ' 项', '领取 ' + (claimed + campaignClaimed) + ' 项' + (credit + campaignCredit ? ' +' + (credit + campaignCredit) + ' 积分' : '') + (energy ? ' / ' + energy + ' 能量' : ''), failures.length ? failures.length + ' 项失败' : ''].filter(Boolean).join('；'), 'ok')
     if (failures.length) throw wbErr('补领有失败：' + failures.join('；'), { partial: true })
-    return { accepted: accepted, claimed: claimed, credit: credit, energy: energy }
+    return { accepted: accepted, claimed: claimed + campaignClaimed, credit: credit + campaignCredit, energy: energy, campaignClaimed: campaignClaimed, campaignCredit: campaignCredit }
   }
 
   // WorkBuddy AI counts a chat to one of its own models.
@@ -649,9 +767,22 @@ async function wbPerformAction(action, account, ctx) {
   if (action === 'task') return await oneTask(ctx.task)
   if (action === 'sweep') return await sweep()
 
+  // Campaign-only round (growth list untouched): used by the panel's "活动任务" action and tools.
+  const campaignAction = async () => {
+    if (intl) {
+      await note('活动任务仅支持国内版账号')
+      return { skipped: true, reason: 'intl' }
+    }
+    const got = await runCampaign({ includeApp: ctx.includeApp === true ? true : undefined, campaign: ctx.campaign || '', task: ctx.task || '' })
+    await note(wbCampaignSummary(got), got.earned ? 'ok' : 'info')
+    for (const line of got.errors || []) await note(line, 'error')
+    return got
+  }
+
   const handlers = {
     activity: activity,
     tasks: () => runTasks(false),
+    campaign: campaignAction,
     travel: travel,
     buddy: () => buddy(undefined),
     bonus: bonus,
@@ -664,7 +795,8 @@ async function wbPerformAction(action, account, ctx) {
     return await run()
   }
 
-  // all: the same order as plus — activity, growth tasks, travel (China only), streak benefits.
+  // all: growth list, campaign tasks (inside runTasks), travel (China only), streak benefits.
+  // Delayed per-task failures no longer hide which parts still succeeded.
   const order = intl ? ['activity', 'tasks', 'bonus'] : ['activity', 'tasks', 'travel', 'bonus']
   const results = {}
   const failures = []
@@ -672,7 +804,14 @@ async function wbPerformAction(action, account, ctx) {
     try {
       results[name] = await handlers[name]()
     } catch (e) {
-      if (e.restricted || wbDropped(e)) throw e
+      if (e.restricted || wbDropped(e) || e.limited) throw e
+      if (e.partial && e.results && typeof e.results === 'object') {
+        // A partially failed round still reports every part's summary.
+        Object.assign(results, e.results)
+        failures.push(name)
+        await note((name === 'activity' ? '连登活跃' : name === 'tasks' ? '成长任务' : name === 'travel' ? '猫猫旅行' : '连登福利') + ' 部分失败：' + (e.said || e.message), 'error')
+        continue
+      }
       results[name] = { error: wbScrubText(e.message || String(e), account) }
       failures.push(name)
       await note((name === 'activity' ? '连登活跃' : name === 'tasks' ? '成长任务' : name === 'travel' ? '猫猫旅行' : '连登福利') + ' 失败：' + (e.said || e.message), 'error')
@@ -689,7 +828,9 @@ async function wbPerformAction(action, account, ctx) {
 function wbActionSummary(action, result) {
   if (!result || typeof result !== 'object') return String(result === undefined ? '完成' : result)
   if (result.error) return '失败：' + result.error
-  if (result.skipped) {
+  // A run that was skipped as a whole (enterprise / intl / cn); campaign results carry a
+  // numeric `skipped` count and fall through to their own summary.
+  if (result.skipped && typeof result.skipped !== 'number') {
     if (result.reason === 'enterprise') return '企业账号跳过'
     if (result.reason === 'intl') return '国际版跳过'
     if (result.reason === 'cn') return '仅国际版'
@@ -699,9 +840,17 @@ function wbActionSummary(action, result) {
     case 'activity':
       return '连登活跃：连续 ' + (Number(result.days) || 0) + ' 天'
     case 'tasks':
-    case 'night':
+    case 'night': {
       if (result.inactive) return '没有夜猫子任务'
-      return '成长任务：检查 ' + (result.checked || 0) + ' 项，领奖 ' + (result.claimed || 0) + ' 项' + (result.manual && result.manual.length ? '，' + result.manual.length + ' 项需手动' : '') + (result.stopped ? '，' + result.stopped + ' 项已暂停' : '')
+      // Campaign claims count towards the round total (growth + campaign), explained separately.
+      const camp = result.campaign
+      const total = Number(result.claimed) || 0
+      const growth = camp && (Number(camp.claimed) || 0) > 0 ? Math.max(0, total - (Number(camp.claimed) || 0)) : total
+      const base = '成长任务：检查 ' + (result.checked || 0) + ' 项，领奖 ' + growth + ' 项' + (result.manual && result.manual.length ? '，' + result.manual.length + ' 项需手动' : '') + (result.stopped ? '，' + result.stopped + ' 项已暂停' : '')
+      return base + (camp && (camp.tasks || camp.claimed || camp.pending || camp.manual || camp.appSkipped || (camp.errors && camp.errors.length)) ? '；' + wbCampaignSummary(camp) : '')
+    }
+    case 'campaign':
+      return wbCampaignSummary(result)
     case 'sweep':
       return '补领：接取 ' + (result.accepted || 0) + ' 项，领取 ' + (result.claimed || 0) + ' 项' + (result.credit ? ' +' + result.credit + ' 积分' : '')
     case 'travel':
@@ -712,8 +861,11 @@ function wbActionSummary(action, result) {
       return '连登福利：连续 ' + (Number(result.days) || 0) + ' 天，抽奖 ' + (result.draws || 0) + ' 次'
     case 'compensation':
       return result.active ? (result.claimed ? '官方补偿：已领取' + (result.credit ? ' ' + result.credit + ' 积分' : '') : '官方补偿：无可领额度') : '官方补偿：当前没有补偿活动'
-    case 'task':
-      return '任务 ' + result.task + '：' + result.outcome
+    case 'task': {
+      const label = { claimed: '已领奖', done: '已经领过', manual: '需手动完成', skip: '当前不处理', open: '未达成，未领奖', failed: '执行失败', 'app-skipped': '未开启活动 App 对话（设置里打开后执行）' }[result.outcome] || result.outcome
+      const earned = result.campaign && result.campaign.earned ? ' +' + result.campaign.earned + ' 积分' : ''
+      return '任务 ' + result.task + '：' + label + earned
+    }
     default:
       if (result.results) return Object.keys(result.results).map((k) => wbActionSummary(k, result.results[k])).join('；')
       return '完成'

@@ -27,6 +27,8 @@ const WB_TASK_SPECS = {
   RichMeow_Chat: { kind: 'deskchat', via: 'desktop', target: 1 },
   Buddy_App: { kind: 'buddyapp', via: 'desktop' },
   Buddy_App_QQ: { kind: 'buddyapp', via: 'desktop' },
+  // Entering any Buddy app from "Discover apps" lights this one as well (same five-step chain).
+  Buddy_APP_Click: { kind: 'buddyapp', via: 'desktop', name: '体验发现应用' },
   Library_read: { kind: 'library', via: 'web', target: 1 },
   skill_share: { kind: 'skillshare' },
   Sequential_Tasks_1: { kind: 'minichat', via: 'mp', target: 1, pace: 45000 },
@@ -36,6 +38,7 @@ const WB_TASK_SPECS = {
   Sequential_Tasks_5: { kind: 'minimodel', via: 'mp', target: 1, pace: 45000 },
   Sequential_Tasks_6: { kind: 'minichat', via: 'mp', target: 10, pace: 45000 },
   Sequential_Tasks_7: { kind: 'deskplaybook', via: 'desktop' },
+  school_season: { kind: 'minichat', via: 'mp', target: 1, pace: 45000, name: '校园日活动' },
 }
 
 // Tasks a person has to do: neither listed nor counted.
@@ -44,17 +47,38 @@ const WB_UNREACHABLE = ['wb_wechat_oa_subscribe_task', 'Expert_Philanthropy']
 const WB_MINI_PROGRAM = { 'X-Client-Platform': 'miniprogram' }
 const WB_EXPERT_ID = /^ex_[A-Za-z0-9]{6,64}$/
 
+// Experts and teams are de-duplicated by (eventCode, id): every unit of expert_5 / team use
+// needs a different real id or the upstream never moves progress (workbuddy2api-hub
+// EXPERT_ID_POOL / TEAM_ID_POOL; the 4th expert's id had a wrong last letter before 0.4.27).
 const WB_EXPERTS = [
   ['ex_PZw8Gu81HfN4', '运维工程师'],
   ['ex_ROsDtJbzADFV', '产品经理'],
   ['ex_SMUnl0nJbPix', 'UI设计师'],
-  ['ex_ZTR062oVBOCZ', '数据分析师'],
+  ['ex_ZTR062oVBOCW', '数据分析师'],
   ['ex_a3sSSFBy8qaC', '后端架构师'],
+  ['ex_aG1kvKbq8lPx', '文案策划'],
+  ['ex_al1vxtUOYQ10', '测试专家'],
+  ['ex_cZfiyuET9UQP', '安全顾问'],
+  ['ex_eggOvQuVP0hq', '算法工程师'],
+  ['ex_hSwsQjkSKnkX', '前端工程师'],
+  ['ex_mMbwwmFA9n9P', '项目管理专家'],
+  ['ex_uAQE5POfk7Zh', '增长运营专家'],
+  ['ex_uZzSAScSy7FZ', '行业研究员'],
+  ['ex_LHywGrZOtG7G', '数据分析师'],
+  ['ex_NX5C8GBciVed', '测试架构师'],
+  ['ex_DdCsaoq4AtcO', '云端运维专家'],
+  ['ex_KzqKQguubrNQ', '内容创作专家'],
+  ['ex_2cvvUZQhDyeJ', '腾讯轻量云专家'],
 ]
 const WB_TEAMS = [
   ['CloudOpsTeam', '运维专家团队'],
   ['CloudContentTeam', '内容专家团队'],
   ['CloudDevTeam', '研发专家团队'],
+  ['ProductStrategyTeam', '产品战略团队'],
+  ['MarketingCampaignTeam', '营销活动团队'],
+  ['SalesBattleTeam', '销售作战团队'],
+  ['DesignEngineTeam', '设计引擎团队'],
+  ['HrOperationsTeam', '人力运营团队'],
 ]
 
 /** Reads an expert id from a task's jump_url or expert_use_<slug> code. */
@@ -279,16 +303,13 @@ async function wbBuildEvent(uid, spec, index) {
         schedule: { type: 'recurring', rrule: 'FREQ=WEEKLY;BYDAY=FR;BYHOUR=9;BYMINUTE=0' },
         prompt: '每周五自动整理本周工作',
       })
-    case 'playbook':
-      return Object.assign({}, chat, {
-        eventCode: 'playbook_prompt_send',
-        id: 'worker-ledger-freedom-dashboard',
-        name: '打工人小账本',
-        type: 'other',
-        promptLength: 10,
-        isOfficial: 1,
-        source: 'discover',
-      })
+    case 'playbook': {
+      // playbook_prompt_send alone is not the criterion: the dialog's CTA click is reported
+      // together with it (workbuddy2api-hub build_event("playbook")).
+      const cta = Object.assign({}, chat, { eventCode: 'playbook_cta_click', timestamp: timestamp, reportDelay: 0, id: 'worker-ledger-freedom-dashboard', name: '打工人小账本', type: 'document', categoryId: '', categoryName: '', source: 'discover', position: 0, messageId: requestId })
+      const send = Object.assign({}, chat, { eventCode: 'playbook_prompt_send', timestamp: timestamp + 50, reportDelay: 0, id: 'worker-ledger-freedom-dashboard', name: '打工人小账本', type: 'document', categoryId: '', categoryName: '', promptLength: 30, isOfficial: 1, source: 'discover', messageId: requestId, skills: '', skillNames: '' })
+      return [cta, send]
+    }
     case 'skin':
       return Object.assign({}, base, {
         eventCode: 'appearance_skin_apply',
@@ -353,15 +374,45 @@ async function wbBuildEvents(account, spec, index) {
     Object.assign({ eventCode: 'chat_request_response', mode: 'craft', toolCallCount: 0 }, tokens, { rootRequestId: requestId, parentConversationId: conversationId }),
   ]
   switch (spec.kind) {
+    case 'expert':
+    case 'team':
+      // A fixed expert (WorkBuddy_Valorant / expert_use_* / workstation_expert) is one unit;
+      // expert_5 / Expert_team_use_3 report one unit per call, cycling the real-id pools so
+      // every unit uses a different expert/team id (upstream de-duplicates by id).
+      if (spec.expert) return [await wbBuildEvent(uid, spec, idx)]
+      {
+        const pool = spec.kind === 'team' ? WB_TEAMS : WB_EXPERTS
+        const picked = pool[idx % pool.length]
+        return [{
+          timestamp: Date.now(), reportDelay: 0, userId: uid, conversationId: conversationId, requestId: requestId,
+          eventCode: 'expert_actual_use', mode: 'CLOUD', id: picked[0], name: picked[1], expertTitle: picked[1],
+          type: '02-Engineering', expertType: spec.kind === 'team' ? 'team' : 'agent', source: 'builtin', version: '1.0.2',
+          cost: 0, characterCount: 12, messageId: requestId, requestModelId: 'deepseek-v4-flash', requestModelName: 'DeepSeek V4 Flash',
+        }]
+      }
     case 'deskchat':
-      return desktopChat()
-    case 'deskplaybook': {
-      const base = { id: '01-ProductDesign', name: '产品设计', type: 'document', categoryId: '', categoryName: '' }
+      // A desktop chat as a finished desktop client reports it: the six-event chain closing
+      // with agent_task_completed (workbuddy2api-hub build_desktop_chat_events).
       return desktopChat().concat([
-        Object.assign({}, base, { eventCode: 'playbook_cta_click', source: 'discover', position: 0, conversationId: conversationId, requestId: requestId, messageId: messageId }),
-        Object.assign({}, base, { eventCode: 'playbook_prompt_send', source: 'discover', promptLength: 30, isOfficial: 1, conversationId: conversationId, requestId: requestId, messageId: messageId, skills: '', skillNames: '' }),
+        Object.assign({ eventCode: 'agent_task_completed', conversationId: conversationId, messageId: messageId, status: 'success' }),
       ])
+    case 'template': {
+      // One real template creation group advances template_5 by one (hub _template_events):
+      // agent_task_created + agent_task_created_with_template + template_used + playbook_prompt_send.
+      const sceneId = String(idx)
+      const sceneName = '幻灯片'
+      return [
+        { eventCode: 'agent_task_created', source: 'CLOUD', name: '', mode: 'craft', requestModelId: 'default', action: sceneId, has_template: true, template_id: sceneId, template_name: sceneName, requestId: requestId, conversationId: conversationId },
+        { eventCode: 'agent_task_created_with_template', templateId: sceneId, templateName: sceneName, template_id: sceneId, mode: 'working', isCustomModel: true, id: sceneId, name: sceneName, requestId: requestId, conversationId: conversationId },
+        { eventCode: 'template_used', template_id: sceneId, templateId: sceneId, templateName: sceneName, task_mode: 'working', id: sceneId, name: sceneName, source: 'growth-center', conversationId: conversationId },
+        { eventCode: 'playbook_prompt_send', ext1: await wbUuid(), requestId: requestId, id: sceneId, name: sceneName, type: 'other', promptLength: 30, isOfficial: 1, source: 'growth-center', conversationId: conversationId },
+      ]
     }
+    case 'deskplaybook':
+      return desktopChat().concat([
+        Object.assign({}, { id: '01-ProductDesign', name: '产品设计', type: 'document', categoryId: '', categoryName: '' }, { eventCode: 'playbook_cta_click', source: 'discover', position: 0, conversationId: conversationId, requestId: requestId, messageId: messageId }),
+        Object.assign({}, { id: '01-ProductDesign', name: '产品设计', type: 'document', categoryId: '', categoryName: '' }, { eventCode: 'playbook_prompt_send', source: 'discover', promptLength: 30, isOfficial: 1, conversationId: conversationId, requestId: requestId, messageId: messageId, skills: '', skillNames: '' }),
+      ])
     case 'buddyapp': {
       const app = { mode: 'LOCAL', buddyId: 'cb_y5Dy46tPQGGWtueMxXbe', buddyName: '企鹅教师助手' }
       const element = { elementId: app.buddyId, elementName: app.buddyName }
@@ -387,8 +438,11 @@ async function wbBuildEvents(account, spec, index) {
       const picked = WB_EXPERTS[idx % WB_EXPERTS.length]
       return [{ eventCode: 'expert_actual_use', reportDelay: 0, extVersion: '2.2.8', source: 'mini_program', id: picked[0], name: picked[0], expertTitle: picked[1], type: 'send_message', characterCount: 12, expertType: 'agent' }]
     }
-    default:
-      return [await wbBuildEvent(uid, spec, idx)]
+    default: {
+      // Kinds that report a group (playbook = cta click + prompt send) return an array here.
+      const single = await wbBuildEvent(uid, spec, idx)
+      return Array.isArray(single) ? single : [single]
+    }
   }
 }
 
@@ -441,28 +495,39 @@ async function wbCreateSkillShare(account, salt) {
 }
 
 // Operational activity ("campaign") tasks use their own /portal/activity/* contract on the
-// mini-program host and are not part of the growth list (workbuddy2api-hub backend/wb_tasks.py).
-// Only the reading and claiming paths are used here; event is reported as needing a person.
+// mini-program host and are not part of the growth list (workbuddy2api-hub backend/wb_tasks.py
+// CAMPAIGN_SPECS). Each task is reached through the mini-program's own page context (page.url /
+// page.name); the App conversation task goes through copilot.tencent.com's cloud App session
+// (magpie-workbuddy-plus campaign.mjs). Invite only counts when a friend really joins: manual.
 const WB_CAMPAIGN_SPECS = [
   {
     code: 'campaign_starbucks_2026',
     label: '星巴克协作',
+    page: { url: 'subpackages/secondary/starbucks-activity-428/index', name: 'starbucks_activity' },
     tasks: [
       { task: 'ai_chat', label: '与 AI 对话3次', kind: 'chat', times: 3, credit: 100 },
       { task: 'expert', label: '召唤专家并对话', kind: 'expert', credit: 100 },
       { task: 'app', label: '解锁 App 强大能力', kind: 'app', credit: 100 },
+      { task: 'invite', label: '邀请好友', kind: 'invite', credit: 0 },
     ],
   },
   {
     code: 'campaign_reporter_2026',
     label: '记者节福利活动',
+    page: { url: 'subpackages/journalist-benefit/index', name: 'journalist_benefit' },
     tasks: [
       { task: 'expert_chat', label: '体验「媒体工作助理」专家', kind: 'expert', expert_id: 'ex_NaiDbO06Adf3', expert_name: '媒体工作助理', credit: 50 },
       { task: 'skill_use', label: '体验「采访素材整理」技能', kind: 'skill', skill_id: 'skill_2117491159283752960', skill_name: 'interview-material-organizer', credit: 50 },
+      // The criterion is the playbook's product-directory id, not a registry slug (hub CAMPAIGN_CASES).
       { task: 'desktop_same', label: '体验「内容发布排期」灵感', kind: 'desktop', case_id: 'content-calendar', credit: 100 },
     ],
   },
 ]
+
+// What a desktop campaign criterion names: product id, display name, type, prompt length.
+const WB_CAMPAIGN_CASES = {
+  'content-calendar': { event_id: 'cnb-content-calendar', name: '内容发布排期表', type: 'table', prompt_length: 359 },
+}
 
 function wbSkillShareEvents(share) {
   return [

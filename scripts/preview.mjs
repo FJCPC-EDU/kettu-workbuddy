@@ -40,6 +40,8 @@ const demoTaskList = {
         { code: 'Sequential_Tasks_1', title: '小程序对话', category: 'miniprogram', status: 'not_accepted', current: 0, target: 1, claimable: false, manual: false, runnable: true, mp: true, rewardCredit: 100, hint: '' },
         { code: 'wb_wechat_oa_subscribe_task', title: '关注官方公众号', category: 'growth', status: 'open', current: 0, target: 1, claimable: false, manual: true, manualReason: 'follow', runnable: false, rewardCredit: 100, hint: '需在微信关注公众号后自动计分' },
         { code: 'ai_chat', title: '与 AI 对话3次', category: 'campaign', campaign: 'campaign_starbucks_2026', campaignLabel: '星巴克协作', status: 'claimable', current: 3, target: 3, claimable: true, manual: false, runnable: false, mp: true, rewardCredit: 100, hint: '已达成，可领取' },
+        { code: 'expert', title: '召唤专家并对话', category: 'campaign', campaign: 'campaign_starbucks_2026', campaignLabel: '星巴克协作', status: 'open', taskType: 'expert', current: 0, target: 1, claimable: false, manual: false, runnable: true, mp: true, rewardCredit: 100, hint: '执行时按活动要求上报对应客户端事件，达标后自动领奖' },
+        { code: 'invite', title: '邀请好友', category: 'campaign', campaign: 'campaign_starbucks_2026', campaignLabel: '星巴克协作', status: 'open', taskType: 'invite', current: 0, target: 1, claimable: false, manual: true, manualReason: 'person', runnable: false, mp: true, rewardCredit: 0, hint: '邀请好友加入活动后自动计分，需本人邀请' },
       ],
     },
     {
@@ -77,7 +79,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.4.26',
+  version: '0.4.27',
   now,
   busy: false,
   liveLimit: 200,
@@ -135,7 +137,7 @@ const snapshot = {
   logins: [],
   job: {
     id: 'job_demo', kind: 'tasks', action: 'all', task: '', state: 'done', startedAt: now - 3600000, finishedAt: now - 3540000,
-    message: '执行全部任务：1 个成功。示例账号 · 演示团队：连登活跃：连续 12 天；成长任务：检查 9 项，领奖 2 项；猫猫旅行：traveling；连登福利：连续 12 天，抽奖 1 次',
+    message: '执行全部任务：1 个成功。示例账号 · 演示团队：连登活跃：连续 12 天；成长任务：检查 9 项，领奖 2 项；活动任务：领奖 1 项 +100 积分，1 项需本人完成；猫猫旅行：traveling；连登福利：连续 12 天，抽奖 1 次',
     progress: { done: 2, total: 2 },
     results: [
       { accountId: 'wb_demo1', accountName: '示例账号 · 演示团队', siteShort: '国内版', ok: true, text: '连登活跃：连续 12 天；成长任务：检查 9 项，领奖 2 项；猫猫旅行：traveling；连登福利：连续 12 天，抽奖 1 次', at: now - 3540000 },
