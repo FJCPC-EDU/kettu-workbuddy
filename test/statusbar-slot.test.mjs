@@ -39,8 +39,8 @@ function assertSlotShape(item, lang) {
   assert.ok(item.value.length <= 24, lang + ' value fits Kettu\'s 24-char value cap: ' + item.value.length)
 }
 
-test('0.4.24 manifest declares the statusbar.item credits slot; permissions only gain extensions.register', () => {
-  assert.equal(manifest.version, '0.4.24')
+test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds system.clipboard for LAN access copies', () => {
+  assert.equal(manifest.version, '0.4.25')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -71,6 +71,7 @@ test('0.4.24 manifest declares the statusbar.item credits slot; permissions only
     'providers.register',
     'system.open',
     'system.notify',
+    'system.clipboard',
     'tools',
     'extensions.register',
   ])

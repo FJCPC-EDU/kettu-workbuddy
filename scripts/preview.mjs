@@ -77,7 +77,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.4.24',
+  version: '0.4.25',
   now,
   busy: false,
   liveLimit: 200,
@@ -148,6 +148,7 @@ const snapshot = {
     { at: now - 36000000, level: 'error', accountId: 'wb_demo3', accountName: '旧账号', text: 'WorkBuddy 拒绝了续期令牌，请重新登录' },
   ],
   relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
+  access: { running: true, enabled: false, hasKey: true, keyTail: 'demo', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanOrigin: 'http://<LAN-IP>:57675', listenerName: 'WorkBuddy models' },
   forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, reports: 12, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
   providers: {
     workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, media: demoMedia, services: demoServices, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
@@ -340,6 +341,33 @@ const stub = `
       } else if (message.type === 'provider.sync') {
         emit({ type: 'toast', tone: 'ok', message: '已重新同步模型供应商与模型目录' });
         emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'access.get' || message.type === 'access.save' || message.type === 'access.regenerate') {
+        if (message.type === 'access.save' && typeof message.lan === 'boolean') { snapshot.access.enabled = message.lan; snapshot.settings.accessLan = message.lan; }
+        if (message.type === 'access.save' && typeof message.key === 'string' && /^[A-Za-z0-9._-]{8,64}$/.test(message.key)) { snapshot.access.keyTail = message.key.slice(-4); emit({ type: 'toast', tone: 'ok', message: '设置已保存' }); }
+        if (message.type === 'access.regenerate') { snapshot.access.keyTail = '9f3a'; emit({ type: 'toast', tone: 'ok', message: '已重新生成密钥，旧密钥已失效' }); }
+        const key = 'wk-' + 'demo0key0demo0key0demo0key0demo';
+        const root = 'http://127.0.0.1:57675/secret-relay-token';
+        const lanRoot = 'http://<LAN-IP>:57675/secret-relay-token';
+        const eps = (r) => [
+          { id: 'chat', method: 'POST', path: '/u/v1/chat/completions', url: r + '/u/v1/chat/completions', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
+          { id: 'models', method: 'GET', path: '/u/v1/models', url: r + '/u/v1/models', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
+          { id: 'responses', method: 'POST', path: '/u/v1/responses', url: r + '/u/v1/responses', zh: 'Responses 桥接', en: 'Responses bridge' },
+          { id: 'messages', method: 'POST', path: '/u/v1/messages', url: r + '/u/v1/messages', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
+          { id: 'images', method: 'POST', path: '/u/v1/images/generations', url: r + '/u/v1/images/generations', zh: '图片生成', en: 'Image generation' },
+          { id: 'edits', method: 'POST', path: '/u/v1/images/edits', url: r + '/u/v1/images/edits', zh: '图片编辑', en: 'Image edits' },
+          { id: 'videos', method: 'POST', path: '/u/v1/videos', url: r + '/u/v1/videos', zh: '视频提交（异步）', en: 'Video submit (async)' },
+          { id: 'videoGet', method: 'GET', path: '/u/v1/videos/{id}', url: r + '/u/v1/videos/{id}', zh: '视频查询', en: 'Video status' },
+          { id: 'videoCancel', method: 'POST', path: '/u/v1/videos/{id}/cancel', url: r + '/u/v1/videos/{id}/cancel', zh: '视频取消', en: 'Video cancel' },
+          { id: 'tts', method: 'POST', path: '/u/v1/audio/speech', url: r + '/u/v1/audio/speech', zh: '语音合成（TTS）', en: 'Text to speech (TTS)' },
+          { id: 'asr', method: 'POST', path: '/u/v1/audio/transcriptions', url: r + '/u/v1/audio/transcriptions', zh: '语音转写（ASR）', en: 'Speech to text (ASR)' },
+          { id: 'embeddings', method: 'POST', path: '/u/v1/embeddings', url: r + '/u/v1/embeddings', zh: '文本嵌入（Embeddings）', en: 'Embeddings' },
+          { id: 'media', method: 'GET', path: '/u/v1/media/models', url: r + '/u/v1/media/models', zh: '媒体模型列表', en: 'Media model list' },
+          { id: 'mcp', method: 'POST', path: '/u/mcp', url: r + '/u/mcp', zh: 'MCP 端点（给智能体用，非 OpenAI 协议）', en: 'MCP endpoint (for agents; not OpenAI protocol)' },
+        ];
+        emit({ type: 'access', data: { running: true, enabled: snapshot.access.enabled, hasKey: true, keyTail: snapshot.access.keyTail, key: key, keyValid: true, port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanOrigin: 'http://<LAN-IP>:57675', base: { loopback: root + '/u/v1', lan: lanRoot + '/u/v1' }, authHeader: 'Authorization: Bearer ' + key, endpoints: { loopback: eps(root), lan: eps(lanRoot) }, keyPath: '/u/' + key + '/v1' } });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'access.copy') {
+        emit({ type: 'toast', tone: 'ok', message: '已复制到剪贴板' });
       } else if (message.type === 'prefs.save') {
         Object.assign(snapshot.settings, message.prefs || {});
         emit({ type: 'toast', tone: 'ok', message: '设置已保存' });

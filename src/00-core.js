@@ -4,7 +4,9 @@
 
 'use strict'
 
-const WB_VERSION = '0.4.24'
+// User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
+let wbAccessKeyCache = ''
+const WB_VERSION = '0.4.25'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
@@ -208,6 +210,9 @@ function wbScrubText(text, account) {
   }
   s = s.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, '[token]')
   s = s.replace(/\b(bearer)\s+[^\s"',;]+/gi, '$1 [token]')
+  // The user's LAN relay key (39-access.js) and any /u/<key> path never appear in logs or errors.
+  if (wbAccessKeyCache && s.indexOf(wbAccessKeyCache) >= 0) s = s.split(wbAccessKeyCache).join('[key]')
+  s = s.replace(/\/u\/[A-Za-z0-9._-]{8,64}\//g, '/u/[key]/')
   s = s.replace(/\s+/g, ' ').trim()
   if (s.length > 260) s = s.slice(0, 257) + '...'
   return s

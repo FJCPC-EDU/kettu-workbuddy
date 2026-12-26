@@ -25,7 +25,7 @@ function wbMcpUrl() {
   return base ? base + WB_MCP_PATH : ''
 }
 
-/** Error text with the listener's secret path masked. */
+/** Error text with the listener's secret path and the user relay key masked. */
 function wbMcpScrub(text) {
   let s = String(text === undefined || text === null ? '' : text)
   const full = String(wbForwardUrl || '')
@@ -35,6 +35,7 @@ function wbMcpScrub(text) {
     if (m && m[2]) s = s.split(m[1] + m[2]).join('<relay>')
     if (m && m[2]) s = s.split(m[2]).join('<relay>')
   }
+  if (typeof wbAccessScrub === 'function') s = wbAccessScrub(s)
   return wbHead(wbScrubText(s, null), 200)
 }
 

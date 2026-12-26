@@ -5,7 +5,7 @@
 <h1 align="center">kettu-workbuddy</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.24-1f6feb" alt="版本 0.4.24">
+  <img src="https://img.shields.io/badge/version-0.4.25-1f6feb" alt="版本 0.4.25">
   <img src="https://img.shields.io/badge/license-MIT-3da639" alt="MIT 许可">
   <img src="https://img.shields.io/badge/Kettu-plugin-ff7a1a" alt="Kettu 插件">
   <img src="https://img.shields.io/badge/Kettu-%E2%89%A50.1.98-555555" alt="要求 Kettu 0.1.98 及以上">
@@ -13,7 +13,7 @@
 
 <p align="center">把 <b>WorkBuddy</b>（腾讯 WorkBuddy 国内版，<code>copilot.tencent.com</code>）与 <b>WorkBuddy AI</b>（国际版，<code>www.workbuddy.ai</code>）接入 Kettu 的插件。</p>
 
-<p align="center">版本 0.4.24 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
+<p align="center">版本 0.4.25 · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy">仓库</a> · <a href="https://github.com/FJCPC-EDU/kettu-workbuddy/issues/new">反馈问题</a></p>
 
 - **多账号登录、启停与自动续签**：在面板里选择国内版 / 国际版添加账号，浏览器完成官方登录页后自动收取令牌；支持同时登录多个账号（个人、团队 / 企业、双版本），令牌临期自动静默续签。每个账号可随时切换「启用 / 未启用」状态：未启用路由的账号绝不接收会话转发，但照常执行每日签到、成长任务与临期自动续签。
 - **每日签到**：读取签到活动状态，未签到且活动开启时领取每日积分；支持单个账号签到、一键全部签到和每天定时自动签到。
@@ -87,6 +87,17 @@ flowchart LR
 </p>
 
 <p align="center"><sub>手机 / 窄栏宽度：完整面板适配宽（左侧栏页面）与窄宽度，表格自动折行并收起次要列；会话右侧边栏使用独立的「实时用量」面板（见下）。</sub></p>
+
+### 0.4.25 局域网访问与 OpenAI 兼容媒体模型
+
+- **设置页「局域网访问 / LAN access」区块**（默认关闭，偏好存在 `prefs.access.lan`；开关只是偏好提示，局域网设备要真正连上还需在 Kettu 插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」，脚本读不到也改不了这个宿主开关，面板有明确说明）。区块列出：
+  - **访问密钥**（`prefs.access.key`，首次启动随机生成 `wk-` + 32 位 hex，可手动修改为 8–64 位字母 / 数字 / `. _ -`，也可一键重新生成；修改或重新生成后旧密钥立即返回 401，新密钥立即生效，地址保持不变）。
+  - **本机 / 局域网 OpenAI 兼容 Base URL**：`http://127.0.0.1:<端口>/<监听器路径>/u/v1` 与 `http://<LAN-IP>:<端口>/<监听器路径>/u/v1`（把 `<LAN-IP>` 换成这台电脑的局域网 IP；插件不读取网卡 IP、不新增高权限，Kettu 插件页「接收请求 / Receives requests」会显示局域网地址）。
+  - **认证请求头** `Authorization: Bearer <密钥>`，以及**同一端口上的全部接口完整地址**：聊天 `/u/v1/chat/completions`、模型 `/u/v1/models`、Responses `/u/v1/responses`、Messages `/u/v1/messages`、图片 `/u/v1/images/generations` 与 `/u/v1/images/edits`、视频 `/u/v1/videos`（提交 / `GET /u/v1/videos/{id}` 查询 / `POST /u/v1/videos/{id}/cancel` 取消，异步）、语音 `/u/v1/audio/speech`、转写 `/u/v1/audio/transcriptions`、嵌入 `/u/v1/embeddings`、媒体列表 `/u/v1/media/models`，以及 MCP 端点 `/u/mcp`（给智能体用，非 OpenAI 协议）。面板可切换「本机 127.0.0.1 / 局域网 <LAN-IP>」并逐个复制（复制由脚本按最新密钥与服务端地址生成，经 `system.clipboard.write` 写入宿主剪贴板；manifest 新增 `system.clipboard` 权限并同步 `scripts/validate.mjs` 白名单）。
+  - **鉴权与兼容**：Kettu 的 `network.listen` 随机路径仍是 URL 第一段（Kettu 宿主在脚本收到请求前先校验它；同一 listener 名称跨重启保留端口与路径，所以地址稳定）。外部统一走 `http://<host>:<端口>/<监听器路径>/u/v1/...` + `Authorization: Bearer <密钥>`（面板列出 `<监听器路径>/u/v1/chat/completions` 等完整地址）（也支持 `/u/<密钥>/v1/...` 路径密钥、`X-API-Key: <密钥>` 与 `/u/mcp`），对所有 `/v1` 端点生效；无密钥 / 错密钥 / 旧密钥返回 OpenAI 风格 401（`error.type: "authentication_error"`、`error.code: "invalid_api_key"`、`WWW-Authenticate: Bearer`）。`/health` 免鉴权。本机回环（Kettu 注入的供应商 baseUrl、自动注册的 MCP `<监听器路径>/mcp`、现有本机 `/v1` 客户端）保持原样无需用户密钥；**非回环来源访问原始 `/v1/...` 与 `/mcp` 也一律要用户密钥**，知道监听器路径不能绕过。含密钥的 `/u` 请求在实时记录里以去掉前缀的 `/v1/...` 路径落盘，用量统计与用量页照常入账。完整密钥与地址只在设置页按需请求的 `access` 消息（`access.get` / `access.save` / `access.regenerate`）里下发；快照只带 `access: { running, enabled, hasKey, keyTail, port, loopbackOrigin, lanOrigin, listenerName }`，日志、实时行、状态输出、工具返回与存储（除 `prefs.access.key`）都不含用户密钥或含密钥 URL（`wbScrubText` / `wbMcpScrub` / `wbMaskRelaySecrets` 同步脱敏）。`prefs.access.lan` 与 `prefs.access.key` 保存在插件存储 `prefs`。
+- **OpenAI 兼容 `/v1/models` 包含媒体 / 语音 / 嵌入模型**：`prefs.media.models`（面板模型页「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」，默认开）打开时，`GET /v1/models` 返回聊天模型 + `/v3/config` 目录里的图片 / 改图 / 视频模型 + 固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`；每项为 `{ id, object: "model", created: 0, owned_by: "workbuddy", display_name, type, capabilities }`，`type` 为 `chat` / `image` / `video` / `tts` / `asr` / `embedding`，`capabilities` 对应 `["chat"]` / `["image"]` / `["video"]` / `["tts"]` / `["asr"]` / `["embedding"]`（`/v1/models` 用 `workbuddy:<id>` / `workbuddy-ai:<id>` 前缀）。关闭开关时只列聊天模型（旧行为）；`GET /v1/media/models` 保持兼容。没有可用账号时列表为空；目录读取失败不编造聊天 / 媒体模型，但已登录账号的固定服务仍会列出。
+- **“获取模型”拿到媒体 / 语音 / 嵌入模型**：Kettu 的「获取模型 / 测试连接」会读取注入供应商的 `<baseUrl>/models`。供应商 `baseUrl` 为 OpenAI 兼容的 `<监听器路径>/v1/cn` 或 `/v1/intl`（`protocol: "chat"`），因此新增 `GET /v1/cn/models` 与 `GET /v1/intl/models`：返回该构建的聊天模型 + 媒体模型 + 固定服务模型（开关开启时），使用与 `providers.register` 一致的裸模型 id（`glm-5.3`、`hunyuan-image-alpha`、`kling-video-v3`、`workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`）并带 `type` / `capabilities`；返回项还带 `context_window` / `max_output_tokens` 方便 Kettu 读取上下文。Kettu 自身的 `agentModelsOf` 会按它的非聊天模型规则筛选发现的模型。`providers.register` 仍只写聊天模型（与 0.4.24 设计兼容；Kettu 供应商模型结构无模态字段），媒体模型继续通过同一监听端口的 OpenAI 兼容端点与 MCP 使用；面板模型页的非聊天模型卡片补上 `/v1/models` 中的 `<build>:<id>` 形式、`type` 标签、是否包含在列表中的状态提示，供应商卡片注明获取模型读取的范围。
+- 版本号升到 0.4.25；`plugin.json` 中英文 `about` 保持 ≤ 4000 字符并补充局域网访问、可改密钥与 OpenAI 兼容媒体模型说明；`system.clipboard` 为新增权限（仅用于设置页复制密钥 / 地址，不读取剪贴板）。
 
 ### 0.4.24 面板与 MCP 更新
 
@@ -241,8 +252,9 @@ flowchart LR
 
 | 端点 | 上游 | 说明 |
 | --- | --- | --- |
-| `GET /v1/models` | `/v3/config` | 只列聊天模型（`workbuddy:` / `workbuddy-ai:` 前缀、`display_name`）；读取失败不回退内置列表。图片 / 视频 / 语音 / 嵌入模型不混入（避免聊天客户端误选），见 `/v1/media/models`。 |
-| `GET /v1/media/models` | `/v3/config` | 列图片 / 改图 / 视频模型（按 `tags`：`text-to-image` / `image-to-image` / `text-to-video` / `image-to-video`，带 `videoGeneration` 约束）与固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`。 |
+| `GET /v1/models` | `/v3/config` | OpenAI 兼容模型列表：`object: "list"`、`data[]` 每项带 `id`、`object: "model"`、`owned_by: "workbuddy"`、`display_name`、`type`（`chat` / `image` / `video` / `tts` / `asr` / `embedding`）与 `capabilities`。默认（`prefs.media.models` 开）列聊天模型（`workbuddy:` / `workbuddy-ai:` 前缀）+ 目录里的图片 / 改图 / 视频模型 + 固定服务 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`；关闭时只列聊天模型。读取失败不回退内置列表（无假模型）。构建级 `GET /v1/cn/models`、`GET /v1/intl/models`（Kettu「获取模型 / 测试连接」读取）返回同一构建的同类列表，用裸模型 id。 |
+| `GET /v1/media/models` | `/v3/config` | 兼容保留：列图片 / 改图 / 视频模型（按 `tags`：`text-to-image` / `image-to-image` / `text-to-video` / `image-to-video`，带 `videoGeneration` 约束）与固定服务模型 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`，`object: "media_model"`。 |
+| `/u/v1/...`（及 `/u/<密钥>/v1/...`） | 同上各端点 | 0.4.25 局域网访问的稳定对外路径：与 `/v1/...` 相同的全部端点，但必须带用户访问密钥（`Authorization: Bearer <密钥>`、`X-API-Key: <密钥>` 或路径密钥）；无密钥 / 错密钥 / 旧密钥返回 OpenAI 风格 401。`/u/mcp` 为带用户密钥的 MCP 端点。`/health` 免鉴权。 |
 | `POST /v1/messages`（`/v1/cn/messages`） | `<endpoint>/v1/messages` | Anthropic Messages 原生直通：仅国内版 `claude-*` 模型（按 Magpie 实测结论）；请求体原样转发（仅去掉历史里无签名的 `thinking` 块；11159 签名拒绝时去掉全部 thinking 重试一次），流式 SSE 透传，`stream:false` 聚合成 Anthropic JSON；非 Claude 或国际版返回 400 并提示改走 `/v1/chat/completions`；`/v1/messages/count_tokens` 返回 404。 |
 | `POST /v1/responses` | 聊天管线 | **基础桥接**：`instructions` + `input`（字符串或消息数组，支持 `input_text` / `input_image`）转为 chat messages 走完整聊天管线（路由、包装、账号续期）；非流式返回 `response` JSON（`output[].content[].output_text`、`output_text`、`usage`），`stream:true` 在完成后输出 `response.created` / `response.output_text.delta` / `response.completed` 三个 SSE 事件；不实现工具调用与 `/v1/responses/compact`。 |
 | `POST /v1/images/generations` | `<endpoint>/v2/images/generations` | 文生图：`model` 必须是目录里 `text-to-image` 的模型（缺省取第一个）；`size` 默认 `1024x1024`，总像素 ≤ 4 MP（`2048x2048` 限内，`2560x2560` 本地拒绝）；`n` 只能为 1；按模型前缀拼请求体（`hunyuan-*` 带 `n:1`、`gemini-*` 不加、其它带 `response_format: b64_json`）。响应 `{created, model, data:[{url|b64_json}], credit?}`；`response_format: b64_json` 时若上游只给 URL，会用 `network.open` 下载并转 base64（≤1 MiB）。 |
@@ -258,7 +270,7 @@ flowchart LR
 
 所有非聊天端点与聊天共用：多账号路由（`ignoreCatalog`，媒体/语音/嵌入不查聊天目录）、限流/余额/模型额度避让（账号级 403/风控绝不换号）、`invalid_token` 401 续期一次、统一 OpenAI 错误形状、实时脱敏记录（`kind` = `messages` / `responses` / `image` / `video` / `tts` / `asr` / `embedding`）与当日积分累计。上游较慢的端点（图片 / 视频 / TTS / 嵌入）超过 20 秒仍未完成时先以 HTTP 200 + `more:true` 应答再补写正文，避免超过 `network.request` 30 秒期限。**Kettu 的 `providers.register` 模型结构只有 `id / name / contextWindow / maxOutputTokens / reasoning`，没有模态字段**，因此图片 / 视频 / 语音 / 嵌入模型不写入 Kettu 聊天供应商，只在模型页「图片 / 视频 / 语音 / 嵌入模型」卡片展示（可由「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开关控制仅影响 `/v1/models` 展示）。**0.4.24 起这些模型自动注册为 MCP 服务器 `workbuddy-media`**（`<本机监听地址>/mcp`，`extensions.addMcpServer`），安装插件后新开的智能体会话即可直接用 `workbuddy_*` 工具生成图片 / 改图 / 生视频 / 语音 / 转写 / 嵌入，无需自己发 HTTP 请求；上述 HTTP 端点仍然保留给手写脚本或其它客户端使用。
 
-**无需 API Key**：供应商不带密钥，插件用已登录账号的 OAuth 令牌鉴权。
+**无需 API Key**：Kettu 注入的本机供应商不带密钥（走回环监听器路径），插件用已登录账号的 OAuth 令牌鉴权。外部 / 局域网客户端走 0.4.25 的 `/u/v1/...` + `Authorization: Bearer <用户访问密钥>`，密钥在面板「设置 → 局域网访问」查看、修改与重新生成。
 
 ### API Key 账号（0.4.14）
 
@@ -383,7 +395,11 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | 设置 | 系统通知 `notify` | 开 | 签到 / 任务完成、需要重新登录时通知 |
 | 模型 | 注入 WorkBuddy 模型供应商 `registerProviders` | 开 | 关闭即从 Kettu 移除供应商，重新打开恢复注入 |
 | 模型 | 每个版本的模型选择 `models[site]` | 全部（`null`） | 只把点选的模型写入 Kettu；`[]` 表示一个都不选（用占位模型） |
-| 模型 | 在 `/v1/models` 中列出媒体 / 语音 / 嵌入模型 `media.models` | 开 | 关闭后 `/v1/models` 只列聊天模型；`/v1/media/models` 与各端点不受影响 |
+| 模型 | 在 `/v1/models` 中列出媒体 / 语音 / 嵌入模型 `media.models` | 开 | 关闭后 `/v1/models`（与 `/v1/cn/models`、`/v1/intl/models`）只列聊天模型；`/v1/media/models` 与各端点不受影响 |
+| 设置 | 局域网访问 `access.lan` | 关 | 偏好开关（提示并显示局域网地址）；还需在插件页打开宿主开关「允许局域网访问 / Allow from your local network」 |
+| 设置 | 访问密钥 `access.key` | 首次随机生成 | 8–64 位字母 / 数字 / `. _ -`，可改可重新生成；旧密钥立即 401；外部客户端 `Authorization: Bearer <密钥>` 调用 `/u/v1/...` |
+
+> 0.4.25 的局域网访问设置（开关、可改密钥、地址与接口列表）在面板「设置 → 局域网访问」里，存在插件存储 `prefs`；Kettu 插件页仍需用户手动打开「允许局域网访问 / Allow from your local network」，插件无法读取或修改它。
 
 插件页只剩一个设置：**本机模型转发地址** `relay_origin`（url，默认已帮你填好 `http://127.0.0.1:57675`）。它供 Kettu 的 `network.custom` 放行本机回环供应商地址；Kettu 要你亲手改一次本机地址才放行（在末尾加个 `/` 再点一下别处，没有保存按钮；脚本与助手无权修改 url 设置），改完模型就会自动注入，端口固定所以地址不会变。
 
@@ -401,15 +417,16 @@ HTTP 与最终结果分别展示：响应未完成时的 EOF、SSE 错误或调�
 | `network:www.codebuddy.cn` | 国内版小程序任务、账单（补偿 / 礼包）、技能市场 |
 | `network:open.workbuddy.cn` | 技能分享渠道 |
 | `network:*` | 让 Kettu 宿主放行官方 VSCode 身份带下划线的监控请求头（`monitor_promptPrepareStartTime` / `monitor_httpSendTime`）；插件代码实际仍只向上面列出的 WorkBuddy 官方域名发请求 |
-| `network.listen` | 本机 OpenAI 兼容模型转发监听 |
+| `network.listen` | 本机 OpenAI 兼容模型转发监听（0.4.25 起也可通过用户密钥路径 `/u/v1/...` 在局域网访问；需用户在插件页打开 Allow from your local network） |
 | `network.custom` | 允许 Kettu 供应商访问本机转发地址（`relay_origin` 设置） |
 | `background` | 每分钟唤醒一次：轮询未完成的登录、执行定时签到 / 任务、按 60 分钟周期更新模型目录；同时让脚本在 Kettu 启动时常驻 |
 | `providers.register` | 注册 / 更新 / 注销 WorkBuddy 模型供应商 |
 | `system.open` | 只在面板点击后打开浏览器登录页 |
 | `system.notify` | 任务 / 签到完成与需要重新登录的通知 |
+| `system.clipboard` | 0.4.25 起：设置页「局域网访问」的复制按钮把密钥 / 地址写入宿主剪贴板（仅 `system.clipboard.write`，不读取剪贴板） |
 | `tools` | 5 个智能体工具：`accounts`、`checkin`、`run_tasks`、`task_list`、`status` |
 
-- **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。
+- **令牌存储**：`access` / `refresh` 令牌只保存在插件自己的 `storage`（账号对象）里；面板快照、运行记录、工具返回和通知都不包含令牌。日志与错误信息写入前会遮盖 JWT、`Bearer ...` 形态文本以及该账号的令牌原值。0.4.25 的用户访问密钥保存在 `prefs.access.key`，只在设置页按需请求的 `access` 消息里下发供展示 / 复制；快照只带 `keyTail`，日志、实时行、状态输出与工具返回都不含密钥或含密钥地址（实时行路径去掉 `/u` 前缀）。
 - **不发送给第三方**：所有请求只发往上表列出的 WorkBuddy 域名；不使用任何中转或统计服务。
 - **不主动读文件、不调用 shell、不读取 Kettu 会话内容**。
 - **账号同步 / 备份说明**：续期令牌是一次性轮换的；不要把插件存储复制到多台机器同时使用，否则会互相把对方挤下线。

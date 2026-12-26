@@ -498,6 +498,7 @@ wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + 
 // against the server the user typed in `relay_origin`, so start it first and then inject.
 wbForwardStart()
   .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
+  .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))
   .catch((e) => {
     console.error('boot forwarder: ' + (e && e.message))
     return wbEnsureProviders(false)

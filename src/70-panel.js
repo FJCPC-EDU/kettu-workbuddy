@@ -31,12 +31,15 @@ function wbNextAt(times, now) {
 function wbMaskRelaySecrets(value) {
   if (value === null || value === undefined) return value
   if (typeof value === 'string') {
-    if (!wbForwardUrl) return value
+    // The LAN relay key never appears in panel snapshots; the full keyed addresses are sent
+    // only in the `access` reply that the Settings page asked for.
+    let s = typeof wbAccessScrub === 'function' ? wbAccessScrub(value) : value
+    if (!wbForwardUrl) return s
     // The listener's whole address (with its secret) must not appear in a panel message.
-    if (value.indexOf(wbForwardUrl) >= 0) return value.split(wbForwardUrl).join('<relay>')
+    if (s.indexOf(wbForwardUrl) >= 0) s = s.split(wbForwardUrl).join('<relay>')
     const m = /^https?:\/\/([^/]+)(\/.*)$/.exec(wbForwardUrl)
-    if (m && value.indexOf(m[1] + m[2]) >= 0) return value.split(m[1] + m[2]).join('<relay>')
-    return value
+    if (m && s.indexOf(m[1] + m[2]) >= 0) s = s.split(m[1] + m[2]).join('<relay>')
+    return s
   }
   if (Array.isArray(value)) return value.map(wbMaskRelaySecrets)
   if (typeof value === 'object') {
@@ -168,6 +171,8 @@ async function wbSidebarUsage() {
 
 async function wbBuildSnapshot() {
   const now = Date.now()
+  // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
+  await wbEnsureAccessKey().catch(() => {})
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
@@ -254,6 +259,9 @@ async function wbBuildSnapshot() {
       origin: wbForwardOrigin(),
       defaultOrigin: 'http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT,
     },
+    // LAN access summary without the key or the listener secret (the Settings page asks for the
+    // full addresses + key with `access.get`, which returns them in an `access` message only).
+    access: wbAccessSummary(settings),
     schedule: {
       nextCheckin: settings.autoCheckin ? wbNextAt(checkinTimes, now) : null,
       nextTasks: settings.autoTasks ? wbNextAt(taskTimesList, now) : null,
@@ -558,6 +566,59 @@ async function wbHandleUiMessage(message, frame) {
     return
   }
 
+  // ---- LAN access (0.4.25) --------------------------------------------------------------
+  // The full key and the keyed addresses go only in the `access` reply to the Settings page
+  // that asked for them; snapshots carry only the secret-free summary (wbAccessSummary).
+  if (type === 'access.get') {
+    await wbEnsureAccessKey().catch(() => {})
+    return await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+  }
+  if (type === 'access.save') {
+    const patch = {}
+    let changed = false
+    if (msg.lan !== undefined) {
+      patch.lan = msg.lan === true
+      changed = true
+    }
+    if (msg.key !== undefined) {
+      const key = wbAccessKeyClean(msg.key)
+      if (!key) return await reply({ type: 'error', message: '密钥需为 ' + WB_ACCESS_KEY_MIN + '–' + WB_ACCESS_KEY_MAX + ' 位，只能包含字母、数字和 . _ -' })
+      patch.key = key
+      changed = true
+    }
+    if (!changed) return await reply({ type: 'error', message: '没有要保存的局域网访问设置' })
+    const prev = await wbLoadPrefs()
+    await wbSaveAccess(patch)
+    if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
+    if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    return
+  }
+  if (type === 'access.regenerate') {
+    const key = await wbAccessKeyGenerate()
+    await wbSaveAccess({ key: key })
+    await wbLog('已重新生成局域网访问密钥（旧密钥立即失效）', 'info')
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({ type: 'toast', tone: 'ok', message: '已重新生成密钥，旧密钥已失效' })
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    return
+  }
+  if (type === 'access.copy') {
+    // Copy is built server-side from the live key and listener path; the page never sends a secret back.
+    const text = wbAccessCopyText(wbAccessInfo(await wbReadSettings()), msg)
+    if (!text) return await reply({ type: 'error', message: '没有可复制的地址或密钥' })
+    try {
+      await kettu.call('system.clipboard.write', text)
+      return await reply({ type: 'toast', tone: 'ok', message: '已复制到剪贴板' })
+    } catch (e) {
+      return await reply({ type: 'error', message: '无法写入剪贴板：' + wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+  }
   if (type === 'provider.refresh') {
     const siteId = String(msg.site || '')
     if (siteId && !WB_SITES[siteId]) return await reply({ type: 'error', message: '未知的版本：' + siteId })

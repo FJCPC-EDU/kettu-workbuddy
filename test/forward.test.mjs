@@ -265,7 +265,7 @@ test('GET /v1/models lists the signed-in build\'s catalogue and /health is publi
   assert.ok(list.data.some((m) => m.id === 'workbuddy:glm-5.2'))
 })
 
-test('GET /v1/models lists only the real /v3/config catalogue and stays empty when it fails', async () => {
+test('GET /v1/models lists only the real /v3/config catalogue (never a fake chat list) and adds fixed services when signed in', async () => {
   const account = makeAccount()
   let fail = true
   const plugin = await boot({
@@ -278,11 +278,15 @@ test('GET /v1/models lists only the real /v3/config catalogue and stays empty wh
       return apiResponse({})
     },
   })
+  // Failed catalogue: no chat or media model is invented; the fixed speech / embedding services stay listed.
   const failed = JSON.parse((await plugin.emit('network.request', { id: 'm-fail', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
   assert.equal(failed.object, 'list')
-  assert.deepEqual(failed.data, [])
+  assert.deepEqual(failed.data.filter((m) => m.type === 'chat'), [], 'no chat models when the catalogue read fails')
+  assert.deepEqual(failed.data.map((m) => m.id), ['workbuddy:workbuddy-tts', 'workbuddy:workbuddy-transcribe', 'workbuddy:bge-m3'])
   fail = false
   const ok = JSON.parse((await plugin.emit('network.request', { id: 'm-ok', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
-  assert.deepEqual(ok.data.map((m) => m.id), ['workbuddy:glm-5.2'])
+  assert.deepEqual(ok.data.map((m) => m.id), ['workbuddy:glm-5.2', 'workbuddy:workbuddy-tts', 'workbuddy:workbuddy-transcribe', 'workbuddy:bge-m3'])
   assert.equal(ok.data[0].display_name, 'GLM-5.2')
+  assert.equal(ok.data[0].type, 'chat')
+  assert.equal(ok.data[0].owned_by, 'workbuddy')
 })

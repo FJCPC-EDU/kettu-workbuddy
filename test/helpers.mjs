@@ -38,6 +38,7 @@ export function loadPlugin(options = {}) {
   const providerMap = new Map()
   const notifications = []
   const opened = []
+  const clipboard = []
   const toasts = []
   const writes = []
   const finishes = []
@@ -166,6 +167,10 @@ export function loadPlugin(options = {}) {
           return { shown: true }
         case 'system.open':
           opened.push(args[0])
+          return null
+        case 'system.clipboard.write':
+          if (options.clipboardFail) throw new Error('clipboard refused')
+          clipboard.push(args[0])
           return null
         case 'views.refresh':
           refreshed.push(args[0])
@@ -296,6 +301,7 @@ export function loadPlugin(options = {}) {
     providers: providerMap,
     notifications,
     opened,
+    clipboard,
     toasts,
     statuses,
     refreshed,

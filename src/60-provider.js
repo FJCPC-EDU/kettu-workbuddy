@@ -30,6 +30,9 @@ const WB_PREFS_DEFAULT = {
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
   media: { models: true },
+  // LAN access (0.4.25): `lan` is the user's switch; `key` is the editable OpenAI-compatible
+  // relay key (default generated once, see wbEnsureAccessKey).
+  access: { lan: false, key: '' },
 }
 
 function wbNormalizePrefs(saved) {
@@ -37,6 +40,7 @@ function wbNormalizePrefs(saved) {
   const prefs = Object.assign({}, WB_PREFS_DEFAULT, {
     models: Object.assign({}, WB_PREFS_DEFAULT.models),
     media: Object.assign({}, WB_PREFS_DEFAULT.media),
+    access: wbAccessPrefs(src.access),
   })
   prefs.autoCheckin = src.autoCheckin === undefined ? WB_PREFS_DEFAULT.autoCheckin : src.autoCheckin === true
   prefs.autoTasks = src.autoTasks === undefined ? WB_PREFS_DEFAULT.autoTasks : src.autoTasks === true
@@ -63,7 +67,34 @@ function wbNormalizePrefs(saved) {
 
 async function wbLoadPrefs() {
   const saved = await wbStoreGet(WB_PREFS_KEY, null)
-  return wbNormalizePrefs(saved)
+  const prefs = wbNormalizePrefs(saved)
+  if (prefs.access.key) wbAccessKeyCache = prefs.access.key
+  return prefs
+}
+
+/** Generates the default user relay key once when none is stored (persisted in prefs.access.key). */
+let wbAccessKeyTask = null
+function wbEnsureAccessKey() {
+  if (wbAccessKeyTask) return wbAccessKeyTask
+  wbAccessKeyTask = (async () => {
+    const saved = await wbStoreGet(WB_PREFS_KEY, null)
+    const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
+    const current = wbAccessPrefs(raw.access)
+    if (current.key) {
+      wbAccessKeyCache = current.key
+      return current.key
+    }
+    const key = await wbAccessKeyGenerate()
+    // Keep the stored prefs object as it is apart from the new access key (no default rewrite).
+    raw.access = Object.assign({}, current, { key: key })
+    await wbStoreSet(WB_PREFS_KEY, raw)
+    wbAccessKeyCache = key
+    return key
+  })().catch((e) => {
+    wbAccessKeyTask = null
+    throw e
+  })
+  return wbAccessKeyTask
 }
 
 let wbPrefsQueue = Promise.resolve()
@@ -79,6 +110,14 @@ async function wbSavePrefsInner(patch) {
     models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
   await wbStoreSet(WB_PREFS_KEY, next)
+  wbAccessKeyCache = next.access.key || ''
+  return next
+}
+
+/** Saves the LAN access block ({ lan, key }) and clears the generation cache so the new key applies at once. */
+async function wbSaveAccess(patch) {
+  const next = await wbSavePrefs((current) => ({ access: Object.assign({}, current.access, patch || {}) }))
+  wbAccessKeyTask = Promise.resolve(next.access.key)
   return next
 }
 

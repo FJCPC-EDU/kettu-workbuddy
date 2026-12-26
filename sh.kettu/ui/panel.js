@@ -184,14 +184,17 @@ const STR = {
     providerLimit: '转发方式：插件在本机开一个 OpenAI 兼容接口，Kettu 的模型供应商指向它。你向这个模型发消息时，插件用已登录账号的令牌把请求包装成官方客户端的请求再发到 WorkBuddy，并原样转发回答。',
     providerModelsNote: '模型列表只来自已登录账号读取的 /v3/config 模型目录，每 60 分钟自动重新读取一次；没有内置模型列表。读取失败时不会写入假模型，会显示错误并可在下方重试。',
     providerNonChatTitle: '图片 / 视频 / 语音 / 嵌入模型',
-    providerNonChatHint: '这些模型来自同一份 /v3/config 目录（按 tags 识别图片、改图、视频）以及插件固定的服务模型；Kettu 的模型供应商只接受聊天模型，所以它们不会写进聊天模型列表（智能体也不会拿它们当聊天模型），而是通过本机监听的独立端点提供：图片 /v1/images/generations 与 /v1/images/edits，视频 /v1/videos（异步任务，GET /v1/videos/{id} 查询，/cancel 取消），语音 /v1/audio/speech 与 /v1/audio/transcriptions，嵌入 /v1/embeddings；完整清单见 GET /v1/media/models。',
+    providerNonChatHint: '这些模型来自同一份 /v3/config 目录（按 tags 识别图片、改图、视频）以及插件固定的服务模型；Kettu 的模型供应商只接受聊天模型，所以它们不会写进聊天模型列表（智能体也不会拿它们当聊天模型）。它们与聊天共用同一个 OpenAI 兼容端口（/v1），设置里的「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开启时（默认开启）也会出现在 GET /v1/models 与 Kettu「获取模型 / 测试连接」读取的模型列表里，并按类型标注（type / capabilities）；端点：图片 /v1/images/generations 与 /v1/images/edits，视频 /v1/videos（异步任务，GET /v1/videos/{id} 查询，/cancel 取消），语音 /v1/audio/speech 与 /v1/audio/transcriptions，嵌入 /v1/embeddings；完整清单见 GET /v1/media/models。',
     providerMediaImage: '图片 / 改图',
     providerMediaVideo: '视频',
     providerServices: '语音 / 嵌入服务',
     providerMediaNone: '该版本的 /v3/config 目录里还没有图片或视频模型（登录并同步模型目录后显示）。',
-    providerMediaOff: '媒体模型清单开关已关闭；端点仍可使用，但 /v1/models 不列出它们。',
+    providerMediaOff: '媒体模型清单开关已关闭；端点仍可使用，但 /v1/models 只列出聊天模型。',
     providerMediaToggle: '在 /v1/models 中列出媒体 / 语音 / 嵌入模型',
-    providerMediaToggleDesc: '关闭后 /v1/models 只列出聊天模型；/v1/media/models 与各端点不受影响。',
+    providerMediaToggleDesc: '关闭后 /v1/models 只列出聊天模型；/v1/media/models 与各端点不受影响。开启时这些模型以 type / capabilities 标注类型，并随 Kettu「获取模型」一起出现。',
+    providerMediaInList: '包含在 /v1/models 与「获取模型」结果中',
+    providerMediaNotListed: '未包含在 /v1/models（媒体模型开关已关闭）',
+    providerFetchModelsHint: 'Kettu 的「获取模型 / 测试连接」读取本供应商的 /v1/{build}/models：同时列出聊天模型与媒体 / 语音 / 嵌入模型（受 /v1/models 开关控制）。',
     providerEfforts: '推理档位',
     providerImages: '支持图片输入',
     providerEffortsNone: '未声明推理档位',
@@ -270,6 +273,37 @@ const STR = {
     setBuddyAutoDesc: '会消耗成长能量；默认关闭。',
     setNotify: '系统通知',
     setNotifyDesc: '签到 / 任务完成、需要重新登录时发送通知。',
+    secAccess: '局域网访问',
+    accessEnable: '允许局域网设备访问（偏好开关）',
+    accessEnableDesc: '默认关闭。打开后设置页会提示局域网地址；局域网设备要真正连上，还需要在 Kettu 插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」——这个宿主开关脚本读不到也改不了，请两处都打开。',
+    accessHostHint: '把地址里的 <LAN-IP> 换成这台电脑的局域网 IP（可在 Kettu 插件页「接收请求 / Receives requests」看到局域网地址；本插件不读取网卡 IP，也不新增高权限）。',
+    accessKeyLabel: '访问密钥（可修改）',
+    accessKeyDesc: '外部客户端用 Authorization: Bearer <密钥> 调用；密钥保存在本插件设置中，修改或重新生成后旧密钥立即失效（401），地址保持不变。',
+    accessKeyPh: '至少 8 位，字母 / 数字 / . _ -',
+    accessKeySave: '保存密钥',
+    accessKeyRegenerate: '重新生成',
+    accessKeySaved: '已保存访问密钥，旧密钥已失效',
+    accessKeyInvalid: '密钥需为 8–64 位，只能包含字母、数字和 . _ -',
+    accessKeyShow: '显示密钥',
+    accessKeyHide: '隐藏密钥',
+    accessKeyHint: '完整密钥只需在本页查看与复制；在 Kettu 设置 → 模型供应商等客户端里填写下面任一 Base URL，并带上 Authorization 请求头。',
+    accessPortLabel: '端口',
+    accessPortDesc: '聊天与图片 / 视频 / 语音 / 嵌入共用同一个本机监听端口，在 Kettu 插件页「接收请求」里能看到同一个地址。',
+    accessLoopbackBase: '本机 OpenAI 兼容地址（Base URL）',
+    accessLanBase: '局域网 OpenAI 兼容地址（Base URL）',
+    accessAuthHeader: '认证请求头',
+    accessCopy: '复制',
+    accessCopied: '已复制到剪贴板',
+    accessHostLoopback: '本机 127.0.0.1',
+    accessHostLan: '局域网 <LAN-IP>',
+    accessEndpoint: '接口',
+    accessEndpointPath: '路径 / 地址',
+    accessEndpointMethod: '方法',
+    accessEndpointsTitle: '全部接口（媒体与聊天同一端口）',
+    accessMcpNote: 'MCP 端点给智能体用（插件已自动注册到 Kettu）；外部访问同样需要 Bearer 密钥。',
+    accessNotRunning: '本机转发监听尚未启动，地址会在启动后显示。',
+    accessKeyMissing: '还没有生成密钥，点击「重新生成」创建。',
+    accessListedNote: '地址中的随机路径是 Kettu 监听器的内部路径（跨重启不变），只在设置页这里展示与复制，不写入日志或快照。',
     setRegisterProviders: '向 Kettu 注入 WorkBuddy 模型供应商',
     setRegisterProvidersDesc: '关闭后会从 Kettu 移除 WorkBuddy 供应商，重新打开即恢复注入。',
     saveSettings: '保存设置',
@@ -467,14 +501,17 @@ const STR = {
     providerLimit: 'How it works: the plugin runs an OpenAI-compatible loopback relay and Kettu\'s WorkBuddy provider points at it. Chats to that model are wrapped as the official desktop client\'s request and relayed to WorkBuddy.',
     providerModelsNote: 'The model list comes only from the /v3/config catalogue read with a signed-in account; it is re-read every 60 minutes. There is no built-in model list. A failed read never writes made-up models; the error is shown and can be retried below.',
     providerNonChatTitle: 'Image / video / speech / embedding models',
-    providerNonChatHint: 'These come from the same /v3/config catalogue (image, edit and video models by their tags) plus the plugin\'s fixed service models. Kettu model providers only take chat models, so they are never written into the chat list — they are served on the loopback relay\'s own endpoints: images /v1/images/generations and /v1/images/edits, videos /v1/videos (async task; GET /v1/videos/{id}, POST /v1/videos/{id}/cancel), speech /v1/audio/speech and /v1/audio/transcriptions, embeddings /v1/embeddings; GET /v1/media/models lists them all.',
+    providerNonChatHint: 'These come from the same /v3/config catalogue (image, edit and video models by their tags) plus the plugin\'s fixed service models. Kettu model providers only take chat models, so they are never written into the chat list — they share the same OpenAI-compatible relay port (/v1) with chat. With "List media / speech / embedding models in /v1/models" on (the default) they are listed by GET /v1/models and by the model list Kettu\'s "fetch models / test connection" reads, tagged with `type` / `capabilities`; endpoints: images /v1/images/generations and /v1/images/edits, videos /v1/videos (async task; GET /v1/videos/{id}, POST /v1/videos/{id}/cancel), speech /v1/audio/speech and /v1/audio/transcriptions, embeddings /v1/embeddings; GET /v1/media/models lists them all.',
     providerMediaImage: 'Image / edit',
     providerMediaVideo: 'Video',
     providerServices: 'Speech / embedding services',
     providerMediaNone: 'No image or video model in this build\'s /v3/config catalogue yet (shown after sign-in and a catalogue sync).',
-    providerMediaOff: 'The media model listing switch is off; endpoints still work, but /v1/models does not list them.',
+    providerMediaOff: 'The media model listing switch is off; endpoints still work, but /v1/models lists chat models only.',
     providerMediaToggle: 'List media / speech / embedding models in /v1/models',
-    providerMediaToggleDesc: 'When off, /v1/models lists chat models only; /v1/media/models and the endpoints keep working.',
+    providerMediaToggleDesc: 'When off, /v1/models lists chat models only; /v1/media/models and the endpoints keep working. When on, these models carry type / capabilities tags and come back with Kettu\'s "fetch models".',
+    providerMediaInList: 'Listed by /v1/models and "fetch models"',
+    providerMediaNotListed: 'Not listed by /v1/models (media listing switch is off)',
+    providerFetchModelsHint: 'Kettu\'s "fetch models / test connection" reads this provider\'s /v1/{build}/models: chat models plus media / speech / embedding models (controlled by the /v1/models switch).',
     providerEfforts: 'Reasoning levels',
     providerImages: 'Takes images',
     providerEffortsNone: 'No reasoning levels declared',
@@ -553,6 +590,37 @@ const STR = {
     setBuddyAutoDesc: 'Spends growth energy; off by default.',
     setNotify: 'System notifications',
     setNotifyDesc: 'Tell when check-in or tasks finished, or an account needs signing in again.',
+    secAccess: 'LAN access',
+    accessEnable: 'Allow devices on the local network (preference switch)',
+    accessEnableDesc: 'Off by default. Turning it on shows the LAN addresses here. For LAN devices to connect, also turn on "Allow from your local network" on this plugin\'s page (What it may do on its own) — the plugin can neither read nor change that host switch, so turn on both.',
+    accessHostHint: 'Replace <LAN-IP> with this computer\'s LAN IP (the plugin page shows the LAN address under "Receives requests"; the plugin does not read NIC addresses and adds no high permissions).',
+    accessKeyLabel: 'Access key (editable)',
+    accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
+    accessKeyPh: 'At least 8 chars: letters, digits, . _ -',
+    accessKeySave: 'Save key',
+    accessKeyRegenerate: 'Regenerate',
+    accessKeySaved: 'Access key saved; the old key no longer works',
+    accessKeyInvalid: 'The key must be 8–64 characters of letters, digits and . _ -',
+    accessKeyShow: 'Show key',
+    accessKeyHide: 'Hide key',
+    accessKeyHint: 'The full key is only shown and copied here; in Kettu Settings → Model providers and other clients, enter one of the base URLs below with the Authorization header.',
+    accessPortLabel: 'Port',
+    accessPortDesc: 'Chat and image / video / speech / embedding share the same local listener port; the plugin page ("Receives requests") shows the same address.',
+    accessLoopbackBase: 'Loopback OpenAI-compatible base URL',
+    accessLanBase: 'LAN OpenAI-compatible base URL',
+    accessAuthHeader: 'Auth header',
+    accessCopy: 'Copy',
+    accessCopied: 'Copied to the clipboard',
+    accessHostLoopback: 'Loopback 127.0.0.1',
+    accessHostLan: 'LAN <LAN-IP>',
+    accessEndpoint: 'Endpoint',
+    accessEndpointPath: 'Path / URL',
+    accessEndpointMethod: 'Method',
+    accessEndpointsTitle: 'All endpoints (media and chat share one port)',
+    accessMcpNote: 'The MCP endpoint is for agents (already registered in Kettu automatically); external access still needs the Bearer key.',
+    accessNotRunning: 'The local relay listener is not running yet; addresses appear once it starts.',
+    accessKeyMissing: 'No key yet — click "Regenerate" to create one.',
+    accessListedNote: 'The random path in the address is Kettu\'s listener path (stable across restarts). It is shown and copied here only, never written to logs or snapshots.',
     setRegisterProviders: 'Inject WorkBuddy model providers into Kettu',
     setRegisterProvidersDesc: 'Turning it off removes the WorkBuddy providers from Kettu; turning it on injects them again.',
     saveSettings: 'Save settings',
@@ -743,6 +811,15 @@ const state = {
   prefsDraft: null,
   prefsDirty: false,
   prefsDirtyKeys: new Set(),
+  // LAN access (0.4.25): full key + addresses arrive in the `access` reply to `access.get`.
+  access: null,
+  accessKeyTail: '',
+  accessHost: 'loopback',
+  accessKeyDraft: '',
+  accessKeyDirty: false,
+  accessShowKey: false,
+  accessRequested: false,
+  accessBusy: false,
   routingDraft: null,
   routingDirty: false,
   savingPrefs: false,
@@ -2271,16 +2348,21 @@ function renderNonChatModels(p) {
     el('h3', { class: 'section-title', text: t('providerNonChatTitle') }),
     el('span', { class: 'badge ' + (siteKey === 'workbuddy-ai' ? 'info' : 'accent'), 'data-site': siteKey, text: siteKey === 'workbuddy-ai' ? t('nonChatIntl') : t('nonChatChina') }),
   ))
+  const mediaOn = !state.snap || !state.snap.settings || state.snap.settings.mediaCatalog !== false
   const list = el('div', { class: 'nc-list' })
+  const sitePrefix = (p.site === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy') + ':'
   const group = (title, rows) => {
     if (!rows.length) return
     const g = el('div', { class: 'nc-group' }, el('div', { class: 'nc-group-title', text: title }))
     const pills = el('div', { class: 'nc-pills' })
     for (const row of rows) {
       const labels = (row.kinds || row.tags || []).map(String)
-      pills.append(el('span', { class: 'nc-pill', title: (row.desc || '') + (row.videoGeneration ? '\n' + JSON.stringify(row.videoGeneration) : '') },
+      const typeTag = Array.isArray(row.tags) && (row.tags.indexOf('text-to-video') >= 0 || row.tags.indexOf('image-to-video') >= 0) ? 'video' : Array.isArray(row.tags) && (row.tags.indexOf('text-to-image') >= 0 || row.tags.indexOf('image-to-image') >= 0) ? 'image' : String(row.kind || '')
+      pills.append(el('span', { class: 'nc-pill', 'data-type': typeTag, title: (row.desc || '') + (row.videoGeneration ? '\n' + JSON.stringify(row.videoGeneration) : '') },
         el('span', { class: 'nc-name', text: row.title || row.name || row.id }),
         el('span', { class: 'nc-id', text: row.id }),
+        el('span', { class: 'nc-model-id', text: sitePrefix + row.id, title: '/v1/models' }),
+        ...(typeTag ? [el('span', { class: 'nc-tag', text: typeTag })] : []),
         ...labels.map((label) => el('span', { class: 'nc-tag', text: label })),
       ))
     }
@@ -2291,7 +2373,7 @@ function renderNonChatModels(p) {
   group(t('providerMediaVideo'), videos)
   group(t('providerServices'), services)
   if (!media.length) list.append(el('p', { class: 'hint', text: t('providerMediaNone') }))
-  card.append(list, el('p', { class: 'hint', text: t('providerNonChatHint') }))
+  card.append(list, el('p', { class: 'hint nc-list-state', text: mediaOn ? t('providerMediaInList') : t('providerMediaNotListed') }), el('p', { class: 'hint', text: t('providerNonChatHint') }))
   return card
 }
 
@@ -2394,6 +2476,7 @@ function renderProvider(panel) {
       )
     } else if (p.lastError) card.append(el('div', { class: 'account-error', text: t('failReason', { reason: p.lastError }) }))
 
+    if (p.available && p.available.length) card.append(el('p', { class: 'hint provider-fetch hint', text: t('providerFetchModelsHint') }))
     if (!p.enabled) {
       // Nothing to pick while provider injection is off.
     } else if (!p.hasAccounts) {
@@ -2609,7 +2692,115 @@ function renderSettings(panel, section = 'general') {
     el('button', { class: 'btn ghost', type: 'button', disabled: state.savingPrefs, on: { click: reset } }, el('span', { text: t('resetDefaults') })),
   )
   kids.push(actions)
+  if (section === 'general') kids.push(...renderAccessSection(snap))
   panel.replaceChildren.apply(panel, kids)
+}
+
+// ---- LAN access settings block (0.4.25) -------------------------------------
+
+function renderAccessSection(snap) {
+  const summary = (snap && snap.access) || {}
+  const info = state.access
+  const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
+  const host = state.accessHost === 'lan' ? 'lan' : 'loopback'
+  const zh = lang() === 'zh'
+  const kids = [el('h2', { class: 'section-title', text: t('secAccess') })]
+  const card = el('div', { class: 'card pref-card access-card' })
+  const sw = el('button', {
+    class: 'switch',
+    type: 'button',
+    role: 'switch',
+    'aria-checked': String(enabled),
+    'aria-label': t('accessEnable'),
+    on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.save', lan: !enabled }) } },
+  })
+  card.append(
+    el('div', { class: 'pref-row' },
+      el('div', { class: 'pref-text' },
+        el('div', { class: 'pref-title', text: t('accessEnable') }),
+        el('div', { class: 'pref-desc', text: t('accessEnableDesc') })),
+      sw),
+  )
+  // Editable access key: the key is shown here in the Settings page only.
+  const shownKey = state.accessKeyDirty ? state.accessKeyDraft : (info && info.key ? info.key : '')
+  const keyInput = el('input', {
+    class: 'input access-key-input',
+    type: state.accessShowKey ? 'text' : 'password',
+    value: shownKey,
+    placeholder: t('accessKeyPh'),
+    'aria-label': t('accessKeyLabel'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+  })
+  keyInput.addEventListener('input', () => { state.accessKeyDraft = keyInput.value; state.accessKeyDirty = true })
+  const saveKey = () => {
+    if (state.accessBusy) return
+    const value = String(state.accessKeyDirty ? state.accessKeyDraft : (info && info.key) || '').trim()
+    if (!/^[A-Za-z0-9._-]{8,64}$/.test(value)) { showToast(t('accessKeyInvalid'), 'error'); return }
+    state.accessBusy = true
+    state.accessKeyDirty = false
+    state.accessKeyDraft = ''
+    post({ type: 'access.save', key: value })
+  }
+  card.append(
+    el('div', { class: 'access-block' },
+      el('div', { class: 'pref-title', text: t('accessKeyLabel') }),
+      el('div', { class: 'pref-desc', text: t('accessKeyDesc') }),
+      el('div', { class: 'access-key-row' },
+        keyInput,
+        el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessKeyDirty) state.accessKeyDraft = keyInput.value; state.accessShowKey = !state.accessShowKey; render() } } }, el('span', { text: state.accessShowKey ? t('accessKeyHide') : t('accessKeyShow') })),
+        el('button', { class: 'btn small primary', type: 'button', on: { click: saveKey } }, el('span', { text: t('accessKeySave') })),
+        el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
+      )),
+  )
+  if (!info) {
+    card.append(el('p', { class: 'hint access-hint', text: summary.running === false ? t('accessNotRunning') : t('bootLoading') }))
+    kids.push(card)
+    return kids
+  }
+  if (!info.running) card.append(el('p', { class: 'hint access-hint', text: t('accessNotRunning') }))
+  if (!info.key) card.append(el('p', { class: 'hint access-hint', text: t('accessKeyMissing') }))
+  const copyBtn = (kind, hostName, id, aria) => el('button', {
+    class: 'btn small ghost access-copy',
+    type: 'button',
+    'data-copy': kind + (id ? ':' + id : '') + ':' + (hostName || host),
+    'aria-label': aria || t('accessCopy'),
+    title: t('accessCopy'),
+    on: { click: () => post({ type: 'access.copy', kind: kind, host: hostName || host, id: id || '' }) },
+  }, el('span', { text: t('accessCopy') }))
+  const kvRows = []
+  kvRows.push(el('dt', { text: t('accessPortLabel') }), el('dd', {},
+    el('span', { class: 'mono', text: String(info.port) }), el('span', { class: 'access-row-note', text: t('accessPortDesc') })))
+  kvRows.push(el('dt', { text: t('accessLoopbackBase') }), el('dd', {},
+    el('span', { class: 'mono access-url', text: info.base.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'))))
+  kvRows.push(el('dt', { text: t('accessLanBase') }), el('dd', {},
+    el('span', { class: 'mono access-url', text: info.base.lan }), copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'))))
+  kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
+    el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
+  card.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
+  card.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
+  card.append(el('p', { class: 'hint access-hint', text: t('accessHostHint') }))
+  // Host switch + every endpoint URL on one shared port.
+  const hostRow = el('div', { class: 'access-host-row' },
+    el('div', { class: 'pref-title', text: t('accessEndpointsTitle') }),
+    el('div', { class: 'access-host-switch' },
+      el('button', { class: 'btn small' + (host === 'loopback' ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; render() } } }, el('span', { text: t('accessHostLoopback') })),
+      el('button', { class: 'btn small' + (host === 'lan' ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'lan'; render() } } }, el('span', { text: t('accessHostLan') })),
+    ))
+  const rows = (info.endpoints && info.endpoints[host]) || []
+  const table = el('div', { class: 'access-endpoints', role: 'table' })
+  for (const row of rows) {
+    table.append(el('div', { class: 'access-ep' + (row.id === 'mcp' ? ' is-mcp' : ''), role: 'row', 'data-endpoint': row.id },
+      el('span', { class: 'access-ep-method', text: row.method }),
+      el('span', { class: 'access-ep-body' },
+        el('span', { class: 'access-ep-label', text: zh ? row.zh : row.en }),
+        el('span', { class: 'mono access-ep-url', text: row.url || row.path })),
+      copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en))))
+  }
+  card.append(hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') }))
+  card.append(el('p', { class: 'hint access-hint', text: t('accessListedNote') }))
+  kids.push(card)
+  return kids
 }
 
 // ---- render: log -----------------------------------------------------------
@@ -3507,6 +3698,7 @@ kettu.onMessage((msg) => {
       state.clearingLog = false
       state.savingPrefs = false
       state.savingModels = false
+      state.accessBusy = false
       const fresh = prefsFromSnapshot(msg.data)
       if (!state.prefsDraft) state.prefsDraft = fresh
       else for (const key of Object.keys(fresh)) if (!state.prefsDirtyKeys.has(key)) state.prefsDraft[key] = fresh[key]
@@ -3521,6 +3713,27 @@ kettu.onMessage((msg) => {
       }
       syncPolling()
       if (msg.data && msg.data.taskList) state.taskList = msg.data.taskList
+      // The snapshot only carries the secret-free LAN summary; fetch the full key + addresses
+      // for the Settings page when the key tail changed (or on first open).
+      const acc = msg.data && msg.data.access
+      if (acc) {
+        const tail = String(acc.keyTail || '')
+        const mismatch = !state.access || !state.access.key || (!!tail && !String(state.access.key).endsWith(tail))
+        if (mismatch || state.accessKeyTail !== tail) {
+          state.accessKeyTail = tail
+          state.accessRequested = true
+          post({ type: 'access.get' })
+        }
+      }
+      markPanelDirty(['full'])
+      break
+    }
+    case 'access': {
+      state.access = msg.data
+      state.accessKeyTail = String((msg.data && msg.data.keyTail) || '')
+      state.accessKeyDirty = false
+      state.accessKeyDraft = ''
+      state.accessBusy = false
       markPanelDirty(['full'])
       break
     }
@@ -3563,6 +3776,7 @@ kettu.onMessage((msg) => {
       break
     }
     case 'toast': {
+      state.accessBusy = false
       if (!hidden) showToast(msg.message, msg.tone === 'ok' ? 'ok' : msg.tone === 'error' ? 'error' : '')
       break
     }
@@ -3575,6 +3789,7 @@ kettu.onMessage((msg) => {
       state.clearingLog = false
       state.savingPrefs = false
       state.savingModels = false
+      state.accessBusy = false
       if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
       markPanelDirty(['full'])
       break

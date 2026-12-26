@@ -1783,56 +1783,110 @@ function wbDropUnsignedThinking(chat) {
   return dropped ? JSON.stringify(chat) : null
 }
 
-async function wbForwardModels() {
-  // Chat models only: the real /v3/config catalogue. Non-chat models (image / video / TTS / ASR /
-  // embedding) are intentionally kept out of /v1/models so chat clients never try to chat with
-  // them; they are listed by GET /v1/media/models and the panel instead (see docs/upgrade-plan.md).
+/** OpenAI `/v1/models` entry for one catalogue row (chat) or media / fixed-service model. */
+function wbModelListRow(id, name, kind, extra) {
+  const row = { id: id, object: 'model', created: 0, owned_by: 'workbuddy', type: kind || 'chat', capabilities: [kind || 'chat'] }
+  if (name) row.display_name = name
+  if (extra && extra.contextWindow > 0) row.context_window = extra.contextWindow
+  if (extra && extra.maxOutputTokens > 0) row.max_output_tokens = extra.maxOutputTokens
+  return row
+}
+
+/** Media kind of a catalogue media row: 'image' (text-to-image / image-to-image) or 'video'. */
+function wbMediaKindOf(row) {
+  const tags = Array.isArray(row && row.tags) ? row.tags : []
+  if (tags.indexOf('text-to-video') >= 0 || tags.indexOf('image-to-video') >= 0) return 'video'
+  return 'image'
+}
+
+/**
+ * GET /v1/models (and the build-scoped /v1/cn/models, /v1/intl/models that Kettu's "fetch models"
+ * probe reads for each injected provider).
+ * - site: '' (all builds, prefixed ids `workbuddy:<id>` as before), 'workbuddy' or 'workbuddy-ai'
+ *   (that build only, bare ids so they line up with the provider's injected model ids).
+ * - Chat models come only from the real /v3/config catalogue (no static fallback list).
+ * - With the "list media / speech / embedding models in /v1/models" preference on (default), the
+ *   list also carries the catalogue's image / edit / video models and the fixed services
+ *   (workbuddy-tts, workbuddy-transcribe, bge-m3), each tagged with `type` + `capabilities`.
+ *   With it off, only chat models are listed (the old behaviour).
+ */
+async function wbForwardModels(siteOnly) {
+  const settings = await wbReadSettings()
+  const withMedia = !(settings.media && settings.media.models === false)
+  const sites = siteOnly === 'workbuddy' || siteOnly === 'workbuddy-ai' ? [siteOnly] : WB_SITE_IDS
   const accounts = (await wbListAccounts()).filter((a) => !a.expired)
   const out = []
-  for (const account of accounts) {
-    if (!wbCatalogCapable(account)) continue
-    const site = wbSite(account.site)
-    let rows = []
-    try {
-      const full = await wbModelCatalogAll(account)
-      rows = full.rows
-    } catch (e) {
-      // No static fallback: a failed catalogue read lists no models for this build.
+  const push = (row) => {
+    if (!out.some((x) => x.id === row.id)) out.push(row)
+  }
+  for (const siteId of sites) {
+    const site = wbSite(siteId)
+    const prefix = siteOnly ? '' : site.id + ':'
+    const catalogAccounts = accounts.filter((a) => a.site === siteId && wbCatalogCapable(a))
+    const media = []
+    const seenMedia = {}
+    const addMedia = (list) => {
+      for (const m of Array.isArray(list) ? list : []) {
+        if (!m || !m.id || seenMedia[m.id]) continue
+        seenMedia[m.id] = true
+        media.push(m)
+      }
     }
-    for (const m of rows) {
-      if (out.some((x) => x.id === site.id + ':' + m.id)) continue
-      out.push({ id: site.id + ':' + m.id, object: 'model', created: 0, owned_by: 'workbuddy', ...(m.name ? { display_name: m.name } : {}) })
+    for (const account of catalogAccounts) {
+      try {
+        const full = await wbModelCatalogAll(account)
+        for (const m of full.rows) push(wbModelListRow(prefix + m.id, m.name, 'chat', { contextWindow: m.contextWindow, maxOutputTokens: m.maxOutputTokens }))
+        addMedia(full.media)
+      } catch (e) {
+        // No static fallback: a failed catalogue read lists no models for this build.
+      }
+    }
+    if (withMedia && catalogAccounts.length) {
+      for (const m of media) push(wbModelListRow(prefix + m.id, m.name || m.title || m.id, wbMediaKindOf(m)))
+      for (const s of wbSpeechCatalogRows(siteId)) {
+        const kind = s.kind === 'embedding' ? 'embedding' : s.kind
+        push(wbModelListRow(prefix + s.id, s.title, kind))
+      }
     }
   }
   return { object: 'list', data: out }
 }
 
 async function wbForwardRequest(event) {
-  const path = String(event.path || '/')
   const method = String(event.method || 'GET').toUpperCase()
   if (method === 'OPTIONS') return { status: 204, headers: { 'access-control-allow-origin': 'null' } }
+  // LAN access (0.4.25): public /health, the user-key route /u[/<key>]/v1/... and /u[/<key>]/mcp,
+  // and a user-key requirement for non-loopback callers on raw /v1/... and /mcp.
+  const rawPath = String(event.path || '/')
+  const access = await wbAccessResolve(event, rawPath)
+  if (!access.ok) return access.answer
+  const path = access.path
+  const reqEvent = path === rawPath ? event : Object.assign({}, event, { path: path })
   // MCP Streamable HTTP endpoint on the same secret listener (non-chat models as agent tools).
-  if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(event)
-  if (path === '/health' || path === '/v1/health') {
+  if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
+  if (path === '/health' || path === '/health/' || path === '/v1/health') {
     const accounts = await wbListAccounts()
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true, accounts: accounts.length, version: WB_VERSION }) }
   }
-  if (path === '/v1/models' || path === '/v1/models/') {
-    if (method !== 'GET') return wbErrorResponse(405, 'Use GET for /v1/models')
+  const modelSite = /^\/v1\/(cn|intl)\/models\/?$/.exec(path)
+  if (path === '/v1/models' || path === '/v1/models/' || modelSite) {
+    if (method !== 'GET') return wbErrorResponse(405, modelSite ? 'Use GET for /v1/' + modelSite[1] + '/models' : 'Use GET for /v1/models')
+    const wanted = modelSite ? (modelSite[1] === 'intl' ? 'workbuddy-ai' : 'workbuddy') : (reqEvent.query && reqEvent.query.site === 'workbuddy-ai' ? 'workbuddy-ai' : reqEvent.query && reqEvent.query.site === 'workbuddy' ? 'workbuddy' : '')
     try {
-      return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(await wbForwardModels()) }
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(await wbForwardModels(wanted)) }
     } catch (e) {
       return wbErrorResponse(502, e.message || String(e))
     }
   }
+  event = reqEvent
   if (!/^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)) {
     // Non-chat relay endpoints (messages / responses / images / videos / speech / embeddings / media lists)
     // share the same live record, routing and error shape as chat.
     const extra = /^\/v1\/(messages|responses|images\/|videos|media\/|audio\/|embeddings)/.test(path)
     if (!extra) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
-    const liveExtra = wbLiveStart(event)
+    const liveExtra = wbLiveStart(reqEvent)
     try {
-      const relayed = await wbRelayDispatch(event, path, method, { cancel: false, handle: '', live: liveExtra })
+      const relayed = await wbRelayDispatch(reqEvent, path, method, { cancel: false, handle: '', live: liveExtra })
       if (!relayed) { wbLiveEnd(liveExtra, 404, 'not found', 'prepare'); return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models') }
       // Streaming / deferred answers end their own live record when the body finishes.
       if (relayed.__deferred) return relayed
@@ -1853,7 +1907,7 @@ async function wbForwardRequest(event) {
     }
   }
   if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/chat/completions')
-  const live = wbLiveStart(event)
+  const live = wbLiveStart(reqEvent)
   const rejected = (status, reason) => {
     wbLiveEnd(live, status, reason, 'prepare')
     return wbErrorResponse(status, reason)

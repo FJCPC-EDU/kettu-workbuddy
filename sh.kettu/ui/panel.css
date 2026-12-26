@@ -4170,3 +4170,151 @@ main {
     max-width: none;
   }
 }
+
+/* ---- 0.4.25: LAN access settings + media model ids in /v1/models ---- */
+
+.nc-model-id {
+  padding: 1px 6px;
+  border: 1px dashed var(--wb-border-strong, var(--wb-border));
+  border-radius: 6px;
+  color: var(--wb-fg-3);
+  font-family: var(--wb-mono);
+  font-size: var(--fs-micro);
+}
+
+.nc-list-state {
+  margin-top: 8px;
+}
+
+.access-card {
+  gap: 0;
+}
+
+.access-block {
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--border-subtle, var(--wb-border));
+}
+
+.access-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.access-key-input {
+  flex: 1 1 240px;
+  font-family: var(--wb-mono);
+  font-size: var(--fs-sm);
+}
+
+.access-kv {
+  margin-top: 4px;
+}
+
+.access-kv dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.access-url {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.access-row-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--wb-fg-3);
+  font-size: var(--fs-sm);
+}
+
+.access-hint {
+  margin-top: 8px;
+}
+
+.access-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle, var(--wb-border));
+}
+
+.access-host-switch {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.access-endpoints {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 11px;
+  overflow: hidden;
+}
+
+.access-ep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 11px;
+  font-size: var(--fs-sm);
+}
+
+.access-ep + .access-ep {
+  border-top: 1px solid var(--border-subtle, var(--wb-border));
+}
+
+.access-ep.is-mcp {
+  background: var(--wb-sunken);
+}
+
+.access-ep-method {
+  flex: none;
+  min-width: 42px;
+  color: var(--wb-fg-3);
+  font-family: var(--wb-mono);
+  font-size: var(--fs-micro);
+  text-transform: uppercase;
+}
+
+.access-ep-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.access-ep-label {
+  color: var(--wb-fg-2);
+}
+
+.access-ep-url {
+  color: var(--wb-fg-3);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.access-copy {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .access-ep {
+    flex-wrap: wrap;
+  }
+
+  .access-ep-url {
+    flex-basis: 100%;
+  }
+}

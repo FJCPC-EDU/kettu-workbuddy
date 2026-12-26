@@ -36,7 +36,7 @@ const shots = [
   { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 860 },
   { file: 'tasks.png', query: 'tab=tasks', width: 1080, height: 1600 },
   { file: 'models.png', query: 'tab=provider', width: 1080, height: 1550 },
-  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 860 },
+  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 1600 },
   { file: 'dark.png', query: 'tab=provider&theme=dark', width: 1080, height: 1550 },
   { file: 'mobile.png', query: 'tab=provider', width: 390, height: 844, mobile: true },
 ]
