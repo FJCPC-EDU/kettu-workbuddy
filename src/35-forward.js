@@ -147,6 +147,10 @@ function wbUpstreamError(status, headers, text, account) {
   const parsed = wbJsonParse(text || '')
   const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
   const why = env.msg || env.message || (env.error && env.error.message) || wbScrubText(text, account) || 'HTTP ' + status
+  const now = Date.now()
+  // Keep the upstream reset instant (top-level, error/data/extra, or 6004 wall-clock text)
+  // on the rewritten error body so routing still parses it after the message is scrubbed.
+  const reset = env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt || wbRoutePickReset(env, now) || wbRouteResetFromText(text || '', now)
   return {
     status: status >= 400 && status <= 599 ? status : 502,
     headers: { 'content-type': 'application/json', ...(wbRouteHeader(headers, 'www-authenticate') ? { 'www-authenticate': wbRouteHeader(headers, 'www-authenticate') } : {}), ...(wbRouteHeader(headers, 'retry-after') ? { 'retry-after': wbRouteHeader(headers, 'retry-after') } : {}) },
@@ -155,7 +159,7 @@ function wbUpstreamError(status, headers, text, account) {
         message: wbScrubText(why, account),
         type: status === 401 ? 'authentication_error' : 'upstream_error',
         code: wbResponseCode(env) || (env.code !== undefined ? env.code : status),
-        ...(env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt ? { reset_at: env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt } : {}),
+        ...(reset ? { reset_at: reset } : {}),
         ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
       },
     }),
@@ -1550,7 +1554,7 @@ async function wbForwardChat(event, body, control) {
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
       return answer
@@ -1618,7 +1622,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   try {
     const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true })
     const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
-    await wbRouteCatalog(target.account, rows)
+    await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))
     const cli = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
     if (cli && Array.isArray(cli.models) && !cli.models.includes(target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
     const row = rows.find((m) => m.id === target.model)

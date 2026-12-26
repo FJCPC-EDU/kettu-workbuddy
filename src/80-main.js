@@ -50,6 +50,7 @@ const WB_STATUS_REASON_EN = {
   'balance-exhausted': 'credits exhausted',
   'balance-empty': 'no credits left',
   'model-quota': 'model quota reached',
+  'model-quota-reserve': 'model quota reserve (5% kept)',
   'model-offline': 'model offline',
   authentication: 'sign-in expired',
   revoked: 'session revoked',

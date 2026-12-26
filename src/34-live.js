@@ -33,7 +33,7 @@ function wbLiveSafe(row, accounts) {
   const list = Array.isArray(accounts) ? accounts : []
   const src = row && typeof row === 'object' ? row : {}
   const out = {}
-  for (const key of ['id', 'requestedModel', 'model', 'site', 'accountName', 'uidTail', 'path', 'state', 'stage', 'error', 'creditSource', 'kind']) {
+  for (const key of ['id', 'accountId', 'requestedModel', 'model', 'site', 'accountName', 'uidTail', 'path', 'state', 'stage', 'error', 'creditSource', 'kind']) {
     const value = wbLiveRedact(src[key], list)
     out[key] = wbMaskRelaySecrets(wbScrubText(value)).slice(0, key === 'error' ? 240 : 100)
   }
@@ -338,6 +338,7 @@ function wbLiveUpdate(row, patch, account) {
   Object.assign(row, patch)
   const copy = Object.assign({}, row)
   if (account) {
+    if (account.id) { row.accountId = account.id; copy.accountId = account.id }
     for (const key of ['accountName', 'error', 'model', 'requestedModel']) copy[key] = wbLiveRedact(copy[key], [account])
   }
   wbLiveEnqueue(async () => {

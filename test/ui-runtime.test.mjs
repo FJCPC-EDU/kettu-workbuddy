@@ -353,6 +353,44 @@ test('panel accounts auto refresh: a hidden boot waits until the page becomes vi
   assert.equal(host.requests('accounts.autoRefresh').length, 1, 'becoming visible asks once')
 })
 
+function domTextOf(node) {
+  if (!node) return ''
+  let out = String(node._text || '')
+  for (const child of node.children || []) out += ' ' + domTextOf(child)
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+test('panel accounts card: limited-model list appears under the account and hides without data', () => {
+  const { doc, clock, host } = bootPanel()
+  const empty = panelSnapshot()
+  empty.data.accounts[0].modelLimits = []
+  host.emit(empty)
+  clock.advance(80)
+  assert.equal(doc.querySelector('.account-model-limits'), null, 'no list when the account has no limited-model data')
+
+  const withData = panelSnapshot()
+  withData.data.accounts[0].modelLimits = [
+    { model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', quota: 200000000, used: 86800574, estimated: true, spanMs: 86400000, resetAt: withData.data.now + 3600000, resetSource: 'window', blocked: true, blockReason: 'model-quota-reserve', upstreamLimited: false },
+  ]
+  host.emit(withData)
+  clock.advance(80)
+  const list = doc.querySelector('.account-model-limits')
+  assert.ok(list, 'list rendered inside the account card')
+  const text = domTextOf(list)
+  for (const piece of ['有限额模型', 'DeepSeek V4.1 Flash', '估算', '日额度 200M', '已用 86.8M', '已暂停路由（保留 5%）']) {
+    assert.ok(text.includes(piece), 'card list contains ' + piece + ': ' + text)
+  }
+  // Persistent across snapshot pushes while data exists, hidden again when it clears.
+  host.emit(withData)
+  clock.advance(80)
+  assert.ok(doc.querySelector('.account-model-limits'), 'list stays after another snapshot push')
+  const cleared = panelSnapshot()
+  cleared.data.accounts[0].modelLimits = []
+  host.emit(cleared)
+  clock.advance(80)
+  assert.equal(doc.querySelector('.account-model-limits'), null)
+})
+
 // Extracts the real panel gate from panel.js so it runs without the full panel DOM.
 function panelGateFactory() {
   const start = panelCode.indexOf('function createPanelGate(')

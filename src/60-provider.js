@@ -170,7 +170,7 @@ async function wbSyncProviders(opts) {
         try {
           const full = await wbModelCatalogAll(acc)
           if (full.rows.length || full.media.length) {
-            got = { models: full.rows, media: full.media, at: now }
+            got = { models: full.rows, media: full.media, capAliases: full.capAliases || [], at: now }
             break
           }
         } catch (e) {

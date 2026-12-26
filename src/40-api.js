@@ -538,6 +538,29 @@ function wbCatalogFromConfig(cfg, opts) {
   return wbFinishCatalog(rows)
 }
 
+/**
+ * Product-config quota alias pairs: productFeaturesConfig.ModelRateLimitCap.lines names a
+ * freeId and its paidId (e.g. deepseek-v4.1-flash / -sg) that share one quota window. Upstream
+ * sends no numeric per-model cap there; only the pairing is real data.
+ */
+function wbModelCapAliasGroups(cfg) {
+  const pfc = cfg && typeof cfg === 'object' ? cfg.productFeaturesConfig : null
+  if (!pfc || typeof pfc !== 'object') return []
+  const cap = pfc.ModelRateLimitCap || pfc.modelRateLimitCap || pfc.model_rate_limit_cap
+  const lines = Array.isArray(cap) ? cap : cap && Array.isArray(cap.lines) ? cap.lines : []
+  const out = []
+  for (const line of lines.slice(0, 100)) {
+    if (!line || typeof line !== 'object') continue
+    const ids = []
+    const add = (v) => { if (typeof v === 'string' && v && ids.indexOf(v) < 0) ids.push(v) }
+    add(line.freeId)
+    add(line.paidId)
+    if (Array.isArray(line.aliases)) for (const a of line.aliases.slice(0, 8)) add(a)
+    if (ids.length >= 2) out.push(ids)
+  }
+  return out
+}
+
 /** Media models (image / video) from the same /v3/config payload. */
 
 
@@ -601,8 +624,9 @@ async function wbModelCatalogAll(account) {
   let custom = null
   if (account.enterpriseId) custom = await wbEnterpriseCustomModels(account)
   const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id, custom: custom })
-  await wbRouteCatalog(account, rows)
-  return { rows: rows, media: wbMediaModelsFromConfig(cfg), raw: cfg }
+  const capAliases = wbModelCapAliasGroups(cfg)
+  await wbRouteCatalog(account, rows, capAliases)
+  return { rows: rows, media: wbMediaModelsFromConfig(cfg), raw: cfg, capAliases: capAliases }
 }
 
 async function wbModelCatalog(account) {

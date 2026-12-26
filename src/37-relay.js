@@ -174,7 +174,7 @@ async function wbRelayLoop(event, routeBody, control, opts) {
     pinAccount = ''
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503, target.error)
+      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       return lastAnswer
     }
@@ -258,7 +258,7 @@ async function wbRelayMessages(event, method, control) {
     const target = await wbRouteSelect({ model: 'workbuddy:' + picked.model }, event.path || '', tried, '', { ignoreCatalog: false })
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota'].includes(a.reason)) ? 429 : 503
+      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503
       wbForwardCountFailure(control.live)
       return lastAnswer || wbAnthropicError(st, target.error)
     }

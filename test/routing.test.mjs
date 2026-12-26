@@ -88,10 +88,18 @@ test('429 selects the next account once and a later request skips its persisted 
 
 for (const code of [14018, 6004]) test('quota ' + code + ' has correct scope and unknown recovery is persistent, not a short frequency timer', async () => {
   let opens = 0
-  const p = await boot('order', { open: async () => ++opens === 1 ? { status: 429, headers: { 'retry-after': '2' }, handle: 'quota' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'quota' ? JSON.stringify({ code, msg: 'quota' }) : sse({}), done: true }) })
+  // Deterministic Beijing morning clock for the 6004 daily-window fallback (not near midnight).
+  const bjDay = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  const morning = Date.parse(bjDay + 'T10:00:00+08:00')
+  const p = await boot('order', { ...(code === 6004 ? { now: morning } : {}), open: async () => ++opens === 1 ? { status: 429, headers: { 'retry-after': '2' }, handle: 'quota' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'quota' ? JSON.stringify({ code, msg: 'quota' }) : sse({}), done: true }) })
   await send(p, 'quota')
   const key = 'a0|' + (code === 14018 ? '*' : 'model')
-  assert.equal(p.store.get('routing-state').blocks[key].until, 0)
+  if (code === 14018) assert.equal(p.store.get('routing-state').blocks[key].until, 0)
+  else {
+    const nextMidnight = Date.parse(bjDay + 'T00:00:00+08:00') + 86400000
+    assert.equal(p.store.get('routing-state').blocks[key].until, nextMidnight, '6004 without a body reset uses the next Beijing daily window, not Retry-After')
+    assert.equal(p.store.get('routing-state').blocks[key].resetSource, 'window')
+  }
   p.clock.now += 3600000
   await send(p, 'after-hour')
   assert.equal(users(p).at(-1), 'u1')

@@ -170,7 +170,7 @@ async function wbBuildSnapshot() {
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, taskList, mediaTasks, routingState] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, taskList, mediaTasks, routingState, quotaRows] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -181,8 +181,17 @@ async function wbBuildSnapshot() {
     wbTaskListSnapshot(),
     wbMediaTasksListPublic(),
     wbStoreGet('routing-state', {}),
+    wbQuotaUsageRows(),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const quotaNames = {}
+  for (const siteId of WB_SITE_IDS) {
+    const rec = providerState && providerState[siteId]
+    const rows = rec && rec.catalog && Array.isArray(rec.catalog.models) ? rec.catalog.models : []
+    const map = {}
+    for (const row of rows) if (row && row.id) map[row.id] = row.title || row.name || row.id
+    quotaNames[siteId] = map
+  }
   const accounts = rawAccounts.map((a) => {
     const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
     return Object.assign(wbPublicAccount(a), {
@@ -190,6 +199,7 @@ async function wbBuildSnapshot() {
       routingBlocks: blocksByAccount[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
+      modelLimits: wbQuotaModelLimits(a, quotaRows, routingState || {}, now, quotaNames[a.site] || {}),
     })
   })
   const logins = (rawLogins || [])

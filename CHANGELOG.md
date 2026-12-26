@@ -4,6 +4,14 @@
 
 （下个版本）
 
+## 0.4.17 — 2026-12-26（未发布）
+
+- **账号页自动刷新与「积分卡在 0」修复**：后台每分钟唤醒时，对距上次刷新满 60 分钟的可用账号依次刷新积分、签到状态与连登（`account.lastRefreshAt` 持久化，旧账号回退积分 / 连登 / 签到读取时间；同账号单飞、串行、跳过已过期与 API Key 账号；任务运行时跳过本轮、下一分钟再试；失败保留上次有效余额并记录错误；成功调用 `wbRouteRecover` 解除已到期冷却 / 未知限制；全程静默无通知）。打开账号页（就绪 / 切回页签 / 页面重新可见，60 秒节流，隐藏不发）发送 `accounts.autoRefresh`：先用缓存快照立即回复，再后台刷新并广播新快照、更新状态行与原生视图，任务运行中记为待办并在结束后补刷。签到（手动 / 自动 / `checkin` 工具）、任务与领奖、登录、切换转发身份、账号启停（启用时先 `wbRouteRecover` 再刷新）、单账号刷新与 `refresh.run` 后都会刷新对应账号；`wbFetchCredits` 遇到无法解析的套餐数据改为报错而非当作 0，明确空套餐列表才保留真实 0；未知积分在状态视图 / 输入框下方状态条显示 `—`。
+- **模型额度按「账号 × 模型」隔离并自动恢复**：6004（`model-quota`）只阻塞该账号该模型，不封账号；阻塞键在同一额度窗口的别名间共享（`-sg` 与 `/v3/config` `productFeaturesConfig.ModelRateLimitCap.lines` 的 `freeId`/`paidId` 配对，配对持久化在 `routing-state.capAliases`）。6004 重置时刻优先解析响应 JSON（顶层 / error / data / extra 的 `reset_at` / `resetAt`）与正文墙钟（英文 `reset at … UTC±N`、中文 `将在 … UTC±N 重置`，支持 JSON `\uXXXX` 转义）；解析不到或已过期时使用北京时间次日零点（忽略 Retry-After），不再长期避让或阻塞整号。`wbUpstreamError` 改写错误正文时保留重置时刻。阻塞跨重启生效，到期自动删除并恢复路由，`quotaResets` 记录上游重置起点避免重置前用量被再次计入。
+- **模型窗口 5% 预留与本地估算**：真实账号只读探测确认 `/billing/meter/get-user-resource`（及 summary / free-packages）、企业用量端点与 `/v3/config` 均无逐模型日额度数字（`ModelRateLimitCap` 只有别名配对）。按 Magpie 实测上限本地估算并在数据中标为估算：国内 `deepseek-v4.1-flash`（含 `-sg`）2e8 tokens/24h，国际 `deepseek-v4.1-flash` 5e7/24h、`kimi-k3.2-flash` 25e6/5h。路由判定前用本机 `forward-live` 成功行的 `prompt_tokens + completion_tokens`（`prompt_tokens` 已含 `cached_tokens`，不重复计数）按账号 × 模型窗口汇总；无上游重置按北京时间自然日（kimi 按北京 5 小时块），有上游重置以其为界。已用达到窗口额度 95% 时提前写入持久化 `model-quota-reserve` 软排除（只跳过该账号该模型、保留最后 5%，不覆盖其他已有模型阻塞），窗口重置（次日 / 5 小时块 / 上游重置）后自动恢复。`forward-live` 行新增 `accountId` 便于按账号统计（旧行回退 `accountName + uidTail`）。
+- **账号卡片「有限额模型」列表**：`renderAccountCard` 底部常驻列出该账号有数据的限额模型（无数据隐藏）：模型名、估算标记、日额度 / 5 小时额度、本机已用、重置时间（上游重置或窗口重置）与暂停状态；中英双语，全部文本节点渲染，只含数字与模型名。原生状态页与输入框下方 `credits-summary` 保持现状。
+- 测试与文档：新增 `test/model-quota.test.mjs`（账号 × 模型隔离与别名、6004 重置解析与降级、重启持久化与到期恢复、95% 阈值与窗口重置恢复、重启恢复、AI 窗口、上游重置起点、快照 `modelLimits` 与令牌脱敏、面板卡片中英渲染数据）和 `test/ui-runtime.test.mjs` 卡片列表集成测试；`README.md`、`plugin.json` 中英文 `about`（英文压缩至 ≤ 4000 字符）与 `CHANGELOG.md` 同步。版本 0.4.16 → 0.4.17（`src/00-core.js`、`plugin.json`、`package.json`、`scripts/preview.mjs`、重新生成的 `sh.kettu/main.js`）。
+
 ## 0.4.16 — 2026-12-26（未发布）
 
 - **输入框下方积分条**：新增 `statusbar.item` 槽位条目 `credits-summary`（沿用 `./sh.kettu/icon.svg`，不新增权限）与 `slot.item` 监听：显示所有账号**总剩余积分**（与面板「积分合计」同口径：有限 `credits.total` 求和、缺失按 0、两位取整）与**今日已用积分**（与侧栏用量 / 面板「今日已用积分（合计）」同口径：`credit-daily` 优先，缺失时按 `wbCreditSeed` 从当日 live 行汇总，北京时间自然日），中英双语，只有数值，不含百分比或进度条；`tone: 'neutral'`、`open: { view: 'panel' }`（点击打开 WorkBuddy 面板）、`refreshSeconds: 60`。没有登录账号时返回 `null` 不占位；读取失败被捕获并返回简短兜底（`WorkBuddy 积分` / `读取失败`，`tone: 'danger'`），不会让 `slot.item` 抛错。新增轻量 `wbCreditTodayLight()`（`src/34-live.js`）：只读内存 / 已存 `credit-daily`，必要时才读 `forward-live` 种子，不触发 `wbLiveInit`、不发请求、不写存储；`slot.item` 仅读 `wbListAccounts()` 与 `wbCreditTodayLight()`。

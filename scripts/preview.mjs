@@ -71,6 +71,13 @@ const snapshot = {
       expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
       credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
       streak: { days: 12, nextTier: '14d', remaining: 2, makeup: 1, active: true, at: now }, lastError: '', lastErrorAt: 0, tasksAt: now,
+      modelLimits: [{
+        model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', aliases: ['deepseek-v4.1-flash-sg'],
+        quota: 200000000, used: 86800574, calls: 152, percent: 43.4, estimated: true, quotaSource: 'estimated', usedSource: 'local',
+        spanMs: 86400000, windowStart: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000,
+        resetAt: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + 86400000,
+        resetSource: 'window', reservePercent: 5, reserveAt: 190000000, blocked: false, blockReason: '', upstreamLimited: false,
+      }],
     },
     {
       id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
@@ -79,6 +86,14 @@ const snapshot = {
       expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
       credits: { total: 42, soonest: 0, at: now }, checkin: null,
       streak: { days: 3, nextTier: '14d', remaining: 11, makeup: 0, active: false, at: now }, lastError: '', lastErrorAt: 0, tasksAt: now,
+      modelLimits: [{
+        model: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', aliases: [],
+        quota: 25000000, used: 5000000, calls: 4, percent: 20, estimated: true, quotaSource: 'estimated', usedSource: 'local',
+        spanMs: 18000000,
+        windowStart: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + Math.floor(((now + 8 * 3600000) % 86400000) / 18000000) * 18000000,
+        resetAt: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + Math.floor(((now + 8 * 3600000) % 86400000) / 18000000) * 18000000 + 18000000,
+        resetSource: 'window', reservePercent: 5, reserveAt: 23750000, blocked: false, blockReason: '', upstreamLimited: false,
+      }],
     },
     {
       id: 'wb_demo3', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,

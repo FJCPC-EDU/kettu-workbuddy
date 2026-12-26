@@ -994,6 +994,72 @@ main {
   overflow-wrap: anywhere;
 }
 
+.account-model-limits {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: 10px;
+  background: var(--wb-sunken);
+  color: var(--wb-fg-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.account-model-limits-title {
+  margin-bottom: 4px;
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+  font-weight: 650;
+}
+
+.account-model-limit + .account-model-limit {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--wb-border);
+}
+
+.account-model-limit.is-limited {
+  color: var(--wb-warn);
+}
+
+.account-model-limit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.account-model-limit-name {
+  font-weight: 600;
+  color: var(--wb-fg);
+  overflow-wrap: anywhere;
+}
+
+.account-model-limit.is-limited .account-model-limit-name {
+  color: var(--wb-warn);
+}
+
+.account-model-limit-tag {
+  padding: 0 5px;
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+  color: var(--wb-fg-3);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+.account-model-limit-state {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.account-model-limit-values,
+.account-model-limit-reset {
+  color: var(--wb-fg-2);
+  font-size: var(--fs-micro);
+  overflow-wrap: anywhere;
+}
+
 .account-error span:first-child {
   flex: 1 1 auto;
 }
