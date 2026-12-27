@@ -471,8 +471,8 @@ function wbRelayStreamRespond(event, opts, account, live) {
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
 }
 
-/** Writes the final answer of a relay call that finished after the listener deadline returned `more: true`. */
-async function wbRelayLate(event, answer, live) {
+/** Writes a continuation after the listener has committed its status and headers. */
+async function wbRelayLate(event, answer, live, status = 200) {
   if (!answer) answer = wbErrorResponse(502, 'empty relay answer')
   // A `more: true` answer (stream or Message-Aggregate pump) already writes its own handle and live row.
   if (answer.more) return
@@ -484,11 +484,11 @@ async function wbRelayLate(event, answer, live) {
         if (await kettu.call('network.write', event.id, body.base64.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' }) === false) throw wbErr('Audio write refused')
       }
     } catch (e) {
-      return await wbRelayFailSpeech(event, live, 'Audio delivery failed')
+      return await wbRelayFailSpeech(event, live, 'Audio delivery failed', status)
     }
     const finished = await kettu.call('network.finish', event.id).catch(() => false)
-    if (finished === false) wbLiveEnd(live, 200, 'Audio delivery failed', 'response')
-    else wbLiveEnd(live, 200, '', 'complete')
+    if (finished === false) wbLiveEnd(live, status, 'Audio delivery failed', 'response')
+    else wbLiveEnd(live, status, '', 'complete')
     return
   }
   if (typeof body !== 'string') body = body === undefined || body === null ? '' : JSON.stringify(body)
@@ -499,24 +499,21 @@ async function wbRelayLate(event, answer, live) {
   } catch (e) {
     if (!body || !wbForwardHandleGone(e?.message || String(e))) failure = 'Response delivery failed'
   }
-  if (!failure && answer.status >= 400) {
-    const err = wbJsonParse(body).value?.error
-    failure = (typeof err === 'object' ? err?.message : typeof err === 'string' ? err : '') || 'Request failed'
-  }
-  // The deferred headers already committed HTTP 200; only the delivery outcome can change.
-  wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete')
+  if (!failure && answer.status >= 400) failure = wbRelayAnswerError(answer)
+  // The wire status is already committed; only the delivery outcome can change.
+  wbLiveEnd(live, status, failure, failure ? 'response' : 'complete')
 }
 
-async function wbRelayFailSpeech(event, live, message) {
+function wbRelayAnswerError(answer) {
+  if (wbRouteHeader(answer.headers, 'content-type').startsWith('text/plain')) return answer.body || 'Request failed'
+  const err = wbJsonParse(answer.body).value?.error
+  return (typeof err === 'object' ? err?.message : typeof err === 'string' ? err : '') || 'Request failed'
+}
+
+async function wbRelayFailSpeech(event, live, message, status = 200) {
   // Headers already promise audio; never append a JSON error to the binary body.
-  wbLiveEnd(live, 200, message, 'response')
+  wbLiveEnd(live, status, message, 'response')
   await kettu.call('network.finish', event.id).catch(() => {})
-}
-
-async function wbRelayLateError(event, error, live) {
-  const status = error && error.status ? error.status : 502
-  const message = wbScrubText(error && error.message ? error.message : String(error), null)
-  await wbRelayLate(event, wbErrorResponse(status, message), live)
 }
 
 // ---- Images ------------------------------------------------------------------
@@ -1174,6 +1171,9 @@ async function wbRelayTranscribe(event, method, control) {
     return wbErrorResponse(e.status || 400, '无法读取请求体：' + wbScrubText(e.message || String(e), null))
   }
   if (parsedIn.error) return wbErrorResponse(parsedIn.status || 400, parsedIn.error)
+  if (control.cancelled) return wbErrorResponse(504, 'Transcription request body timed out')
+  const headers = control.transcribeHeaders = parsedIn.responseFormat === 'text'
+    ? { 'content-type': 'text/plain; charset=utf-8' } : { 'content-type': 'application/json' }
   const built = wbAsrMultipartBase64(parsedIn)
   if (!built) return wbErrorResponse(413, '音频超过沙盒单次上传上限（约 1 MB）')
   const { siteId } = await wbForwardPick(parsedIn, event.path || '')
@@ -1201,7 +1201,7 @@ async function wbRelayTranscribe(event, method, control) {
         const env = wbJsonParse(res.text || '')
         const got = wbParseAsrResponse(env.ok ? env.value : null)
         if (got.error) return { refusal: null, answer: wbErrorResponse(got.status || 502, 'WorkBuddy couldn\'t transcribe it: ' + wbScrubText(got.error, account)) }
-        if (parsedIn.responseFormat === 'text') return { answer: { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: got.text } }
+        if (parsedIn.responseFormat === 'text') return { answer: { status: 200, headers, body: got.text } }
         return { answer: wbMediaJson(200, { text: got.text }) }
       } catch (e) {
         return { answer: wbErrorResponse(e.network ? 502 : e.status || 502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account)) }
@@ -1305,12 +1305,18 @@ async function wbRelayDispatch(event, path, method, control) {
     try { return await wbForwardChat(event, control.responses, control) }
     catch (e) { return wbErrorResponse(e.status || 502, wbScrubText(e.message || String(e))) }
   }
-  const job = run()
-  const videoSubmit = method === 'POST' && /^\/v1\/videos(?:\/generations)?\/?$/.test(path)
   const speech = method === 'POST' && /^\/v1\/audio\/speech\/?$/.test(path)
-  const headers = responses && control.responses.stream ? WB_RESPONSES_SSE : responses || videoSubmit ? { 'content-type': 'application/json' } : {}
-  const streamError = (answer) => responses && control.responses.stream && !answer.more && answer.status >= 400
-  const asStreamError = (answer) => ({ ...answer, headers: { ...answer.headers, ...WB_RESPONSES_SSE }, body: wbResponsesFailure(answer) })
+  const transcribe = method === 'POST' && /^\/v1\/audio\/transcriptions\/?$/.test(path)
+  const responseHeaders = () => control.speechHeaders || control.transcribeHeaders ||
+    (responses && control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' })
+  const formatError = (answer) => {
+    if (!answer || answer.more || answer.status < 400) return answer
+    const headers = responseHeaders()
+    if (responses && control.responses.stream) return { ...answer, headers, body: wbResponsesFailure(answer) }
+    if (transcribe && headers['content-type'].startsWith('text/plain')) return { ...answer, headers, body: wbRelayAnswerError(answer) }
+    return answer
+  }
+  const job = run().then(formatError, (e) => formatError(wbErrorResponse(e?.status || 502, wbScrubText(e?.message || String(e)))))
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => {
       if (settled) return
@@ -1320,16 +1326,18 @@ async function wbRelayDispatch(event, path, method, control) {
         if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
         return resolve(wbAnthropicError(504, 'WorkBuddy 响应头等待超时'))
       }
-      if (speech && !control.speechHeaders) {
+      if ((speech && !control.speechHeaders) || (transcribe && !control.transcribeHeaders)) {
         control.cancelled = true
-        return resolve(wbErrorResponse(504, 'Speech request body timed out'))
+        return resolve(wbErrorResponse(504, 'Audio request body timed out'))
       }
+      const headers = responseHeaders()
       // Slow path: acknowledge now, deliver in the background.
-      job.then(async (answer) => {
-        if (speech && (!answer || answer.status >= 400)) return await wbRelayFailSpeech(event, live, 'Speech generation failed')
-        return await wbRelayLate(event, answer && streamError(answer) ? asStreamError(answer) : answer, live)
-      }, (e) => speech ? wbRelayFailSpeech(event, live, 'Speech generation failed') : wbRelayLateError(event, e, live)).catch(() => console.error('relay response cleanup failed'))
-      resolve({ status: 200, headers: speech ? control.speechHeaders : headers, more: true, __deferred: true })
+      setTimeout(() => {
+        job.then((answer) => speech && (!answer || answer.status >= 400)
+          ? wbRelayFailSpeech(event, live, 'Speech generation failed')
+          : wbRelayLate(event, answer, live)).catch(() => console.error('relay response cleanup failed'))
+      }, 0)
+      resolve({ status: 200, headers, more: true, __deferred: true })
     }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)
   })
   try {
@@ -1338,13 +1346,19 @@ async function wbRelayDispatch(event, path, method, control) {
       settled = true
       clearTimeout(timer)
     }
-    return streamError(answer || {}) ? asStreamError(answer) : answer
+    if (!answer || answer.more || !wbTextOverLimit(JSON.stringify(answer), WB_RELAY_INLINE_MAX_BYTES)) return answer
+    const { status, headers } = answer
+    // The listener must register the continuation before the first write.
+    setTimeout(() => wbRelayLate(event, answer, live, status).catch(() => console.error('relay response cleanup failed')), 0)
+    return { status, headers, more: true }
   } finally {
     clearTimeout(timer)
   }
 }
 
 const WB_RELAY_DEADLINE_MS = 20000
+// Measure the serialized listener answer, including JSON escaping and headers.
+const WB_RELAY_INLINE_MAX_BYTES = 1024 * 1024
 
 async function wbRelayDispatchInner(event, path, method, control) {
   if (path === '/v1/messages' || path === '/v1/messages/' || path === '/v1/cn/messages' || path === '/v1/cn/messages/' || path === '/v1/intl/messages' || path === '/v1/intl/messages/') {
