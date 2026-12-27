@@ -146,8 +146,10 @@ test('the background wake runs the scheduled check-in once per day and slot', as
 
 test('auto check-in can be switched off', async () => {
   let calls = 0
+  // lastRefreshAt keeps the separate hourly account refresh from being due on this wake.
+  const account = makeAccount({ lastRefreshAt: Date.parse('2026-12-24T22:30:00+08:00') })
   const plugin = loadPlugin({
-    storage: storageWithAccounts([makeAccount()]),
+    storage: storageWithAccounts([account]),
     now: Date.parse('2026-12-24T23:00:00+08:00'),
     prefs: { autoCheckin: false, registerProviders: false },
     fetch: async () => {
@@ -189,4 +191,38 @@ test('the pending browser sign-in finishes on a background wake when the panel i
   assert.equal(accounts[0].name, '后台登录')
   assert.equal(accounts[0].access, 'bg-access-token')
   assert.deepEqual(plugin.store.get('login-index'), [])
+})
+
+test('B5: a restricted account skips scheduled check-in, but manual single-account check-in still works', async () => {
+  const morning = Date.parse('2026-12-24T09:10:00+08:00')
+  const restrictedAcc = makeAccount({ ...FAR, id: 'wb_res', uid: 'u-res', name: '受限账号', access: 'access-token-aaaa', refresh: 'refresh-token-aaaa' })
+  const normalAcc = makeAccount({ ...FAR, id: 'wb_ok', uid: 'u-ok', name: '正常账号', access: 'access-token-bbbb', refresh: 'refresh-token-bbbb' })
+  const claims = []
+  const fetch = async (url, init) => {
+    const path = pathOf(url)
+    if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
+    if (path === '/v2/billing/meter/daily-checkin') {
+      claims.push(init.headers['X-User-Id'])
+      return apiResponse({ credit: 30, streak_days: 1 })
+    }
+    return apiResponse({})
+  }
+  const storage = { ...storageWithAccounts([restrictedAcc, normalAcc]), runstate: { salt: '', slots: {}, restricted: { wb_res: '2026-12-24' } } }
+  const plugin = loadPlugin({ storage, fetch, now: morning, prefs: { autoCheckin: true, checkinTime: '09:05', registerProviders: false } })
+  await plugin.settle()
+  await plugin.emit('background.wake', { name: 'default' })
+  await plugin.waitFor(() => { const job = plugin.store.get('job'); return job && job.state === 'done' ? job : null })
+  const auto = plugin.store.get('job')
+  assert.deepEqual(auto.results.map((r) => r.accountId), ['wb_ok'], 'only the unrestricted account is in the scheduled check-in')
+  assert.deepEqual(claims, ['u-ok'], 'the restricted account makes no scheduled check-in request')
+
+  // Single-account manual check-in from the panel still goes through for the restricted account.
+  const started = await plugin.sendFromPanel({ type: 'checkin.run', account: 'wb_res' }, (m) => m.type === 'job.started')
+  await plugin.waitFor(() => { const job = plugin.store.get('job'); return job && job.state === 'done' && job.id === started.job.id ? job : null })
+  const manual = plugin.store.get('job')
+  assert.deepEqual(manual.results.map((r) => r.accountId), ['wb_res'])
+  assert.ok(manual.results[0].ok && manual.results[0].text.includes('签到成功'), manual.results[0].text)
+  assert.deepEqual(claims, ['u-ok', 'u-res'])
+
+
 })

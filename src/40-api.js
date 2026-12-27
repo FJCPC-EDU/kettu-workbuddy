@@ -1,5 +1,5 @@
 // kettu-workbuddy — WorkBuddy API operations: check-in, credits, streak, model
-// catalogue and report helper. Check-in follows the official magpie-community
+// catalogue. Check-in follows the official magpie-community
 // WorkBuddy plugin (checkinOf); credits follow magpie-workbuddy-plus board.mjs.
 
 'use strict'
@@ -16,11 +16,11 @@ function wbMeterNum() {
 }
 
 async function wbSaveCheckin(account, record) {
-  const latest = (await wbLoadAccount(account.id)) || account
-  latest.checkin = record
-  if (record.streak) latest.streak = Object.assign({}, latest.streak || {}, { days: record.streak, at: record.at })
-  latest.updatedAt = Date.now()
-  await wbStoreSet('account:' + latest.id, latest)
+  await wbUpdateAccount(account.id, (latest) => {
+    latest.checkin = record
+    if (record.streak) latest.streak = Object.assign({}, latest.streak || {}, { days: record.streak, at: record.at })
+    latest.updatedAt = Date.now()
+  })
   return record
 }
 
@@ -29,6 +29,7 @@ async function wbCheckin(account) {
   const site = wbSite(account.site)
   const day = wbDay()
   const mk = (outcome, extra) => Object.assign({ day: day, outcome: outcome, at: Date.now() }, extra || {})
+  if (wbIsKeyAccount(account)) return mk('ineligible', { message: 'API Key 账号不支持个人签到' })
   let status
   try {
     status = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
@@ -95,6 +96,11 @@ async function wbCheckin(account) {
       }
       if (e.network || wbDropped(e)) throw e
       const message = wbScrubText(e.message || said, account)
+      // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
+      if (blocked) {
+        await wbLog('签到被安全检查拦截，今天不再自动重试：' + message, 'warn', account)
+        return await wbSaveCheckin(account, mk('blocked', { message: message }))
+      }
       await wbLog('签到失败：' + message, 'error', account)
       return await wbSaveCheckin(account, mk('failed', { message: message }))
     }
@@ -104,6 +110,7 @@ async function wbCheckin(account) {
 
 /** Read-only check-in status, used by the account refresh. */
 async function wbCheckinStatus(account) {
+  if (wbIsKeyAccount(account)) return { active: false, checked: false, credit: 0, streak: 0, at: Date.now() }
   const s = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
   const checked = s && (s.today_checked_in !== undefined ? s.today_checked_in : s.todayCheckedIn)
   return {
@@ -120,26 +127,21 @@ async function wbFetchCredits(account) {
   const site = wbSite(account.site)
   const now = Date.now()
   let credits = null
+  if (wbIsKeyAccount(account)) return null
   if (account.enterpriseId) {
-    try {
-      const u = await wbBillingRequest(account, site.billing, '/billing/meter/get-enterprise-user-usage', {})
-      const limit = Number(u && u.limitNum) || 0
-      if (limit > 0) {
-        const used = Number(u && u.credit) || 0
-        credits = {
-          total: Math.round(Math.max(0, limit - used) * 100) / 100,
-          limit: Math.round(limit * 100) / 100,
-          used: Math.round(used * 100) / 100,
-          resets: wbBeijingMs(u && u.cycleResetTime),
-          enterprise: true,
-          at: now,
-        }
-      }
-    } catch (e) {
-      // Fall through to the personal packages read.
+    const u = await wbBillingRequest(account, site.billing, '/billing/meter/get-enterprise-user-usage', {})
+    const limit = wbMeterNum(u && u.limitNum), used = wbMeterNum(u && u.credit)
+    if (limit === undefined || used === undefined) throw wbErr('企业积分接口缺少额度或用量')
+    credits = {
+      total: Math.round(Math.max(0, limit - used) * 100) / 100,
+      limit: Math.round(limit * 100) / 100,
+      used: Math.round(used * 100) / 100,
+      resets: wbBeijingMs(u && u.cycleResetTime),
+      enterprise: true,
+      source: 'enterprise-usage',
+      at: now,
     }
-  }
-  if (!credits) {
+  } else {
     let data = null
     let lastErr = null
     const attempts = [
@@ -163,37 +165,42 @@ async function wbFetchCredits(account) {
     let total = 0
     let soonest = 0
     for (const a of rows) {
-      if (!a || typeof a !== 'object') continue
+      if (!a || typeof a !== 'object') throw wbErr('积分接口返回了无法解析的套餐数据')
       const unit = (String(a.CapacityUnit || a.OriginUnit || '').trim() || '').toLowerCase()
       if (unit && unit !== 'credit' && unit !== 'credits') continue
+      const end = wbBeijingMs(a.CycleEndTime) || wbBeijingMs(a.ExpiredTime) || Number(a.DeductionEndTime) || 0
+      if (end && end <= now) continue
       let left = wbMeterNum(a.CycleCapacityRemainPrecise, a.CycleCapacityRemain, a.CapacityRemainPrecise, a.CapacityRemain)
       if (left === undefined) {
-        const size = wbMeterNum(a.CycleCapacitySizePrecise, a.CycleCapacitySize, a.CapacitySizePrecise, a.CapacitySize) || 0
-        const used = wbMeterNum(a.CycleCapacityUsedPrecise, a.CycleCapacityUsed, a.CapacityUsedPrecise, a.CapacityUsed) || 0
+        const size = wbMeterNum(a.CycleCapacitySizePrecise, a.CycleCapacitySize, a.CapacitySizePrecise, a.CapacitySize)
+        const used = wbMeterNum(a.CycleCapacityUsedPrecise, a.CycleCapacityUsed, a.CapacityUsedPrecise, a.CapacityUsed)
+        if (size === undefined || used === undefined) throw wbErr('积分接口返回了无法解析的套餐数据（缺少额度或用量）')
         left = Math.max(0, size - used)
       }
       if (!(left > 0)) continue
-      const end = wbBeijingMs(a.CycleEndTime) || wbBeijingMs(a.ExpiredTime) || Number(a.DeductionEndTime) || 0
-      if (end && end <= now) continue
       total += left
       if (end && end <= now + WB_FAR_FUTURE && (!soonest || end < soonest)) soonest = end
     }
-    credits = { total: Math.round(total * 100) / 100, soonest: soonest, at: now }
+    credits = { total: Math.round(total * 100) / 100, soonest: soonest, source: 'personal-packages', at: now }
   }
-  const latest = (await wbLoadAccount(account.id)) || account
-  latest.credits = credits
-  latest.updatedAt = now
-  latest.lastError = ''
-  await wbStoreSet('account:' + latest.id, latest)
+  await wbUpdateAccount(account.id, (latest) => {
+    if (String(latest.enterpriseId || '') !== String(account.enterpriseId || '')) return false
+    latest.credits = credits
+    latest.updatedAt = now
+    latest.lastError = ''
+  })
   return credits
 }
 
 /** Login streak and today's activity, as the growth center shows them. */
-async function wbFetchStreak(account) {
-  const s = await wbGet(account, '/activity/growth/streak')
+async function wbFetchStreak(account, opts) {
+  if (wbIsKeyAccount(account)) return null
+  // Background refreshes pass noRetry so a rate-limited account never stalls the hourly tick.
+  const requestOpts = opts && opts.noRetry ? { noRetry: true } : undefined
+  const s = await wbGet(account, '/activity/growth/streak', requestOpts)
   let active = false
   try {
-    const heat = await wbGet(account, '/activity/growth/heatmap')
+    const heat = await wbGet(account, '/activity/growth/heatmap', requestOpts)
     active = !!(heat && heat.today && heat.today.is_active)
   } catch (e) {
     // The streak alone is still useful.
@@ -206,9 +213,7 @@ async function wbFetchStreak(account) {
     active: active,
     at: Date.now(),
   }
-  const latest = (await wbLoadAccount(account.id)) || account
-  latest.streak = streak
-  await wbStoreSet('account:' + latest.id, latest)
+  await wbUpdateAccount(account.id, (latest) => { latest.streak = streak })
   return streak
 }
 
@@ -382,6 +387,10 @@ function wbCatalogRow(raw) {
   }
   if (Number(raw.maxOutputTokens) > 0) row.maxOutputTokens = Number(raw.maxOutputTokens)
   if (raw.reasoning) row.reasoning = true
+  if (Array.isArray(raw.efforts) && raw.efforts.length) row.efforts = raw.efforts.slice(0, 12)
+  if (typeof raw.defaultEffort === 'string' && raw.defaultEffort) row.defaultEffort = raw.defaultEffort
+  if (raw.images === true) row.images = true
+  if (raw.custom === true) row.custom = true
   return row
 }
 
@@ -422,22 +431,54 @@ function wbFinishCatalog(rows) {
   return rows
 }
 
-/** Reads the signed-in account's product config and returns its CLI models with metadata. */
+// Reasoning levels a config model takes (magpie effortsOf): supportedEfforts as listed, else
+// low/high/max for a reasoning model that only names its default.
+const WB_EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+const WB_OFF_TAKEN = ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-sg']
+function wbEffortsOf(d, siteId) {
+  const r = d && d.reasoning && typeof d.reasoning === 'object' ? d.reasoning : {}
+  let levels = []
+  if (Array.isArray(r.supportedEfforts) && r.supportedEfforts.length) {
+    levels = r.supportedEfforts.filter((x) => typeof x === 'string' && x)
+    if (siteId === 'workbuddy' && /^claude-/i.test(String(d.id || '')) && levels.indexOf('max') < 0) levels.push('max')
+  } else if (d && d.supportsReasoning === true) {
+    levels = ['low', 'high', 'max']
+    if (typeof r.effort === 'string' && WB_EFFORT_ORDER.indexOf(r.effort) >= 0) levels.push(r.effort)
+  }
+  if (!levels.length) return []
+  const ordered = WB_EFFORT_ORDER.filter((x) => levels.indexOf(x) >= 0)
+  const unsorted = levels.filter((x) => WB_EFFORT_ORDER.indexOf(x) < 0)
+  return ordered.concat(unsorted).slice(0, 10)
+}
+function wbDefaultEffortOf(d, efforts) {
+  const r = d && d.reasoning && typeof d.reasoning === 'object' ? d.reasoning : {}
+  const own = typeof r.defaultEffort === 'string' ? r.defaultEffort : typeof r.effort === 'string' ? r.effort : ''
+  return own && efforts.indexOf(own) >= 0 ? own : ''
+}
+
+/**
+ * Reads the signed-in account's product config and returns its chat models with metadata.
+ * Also appends an enterprise's own `custom:` models carried in the config (magpie liveModels).
+ * `opts.custom` (from /console/enterprises/<id>/config/models) is merged when given.
+ */
 function wbCatalogFromConfig(cfg, opts) {
   const options = opts || {}
   const en = options.lang === 'en'
+  const siteId = options.siteId || ''
   const agents = Array.isArray(cfg && cfg.agents) ? cfg.agents : []
   const cli = agents.find((a) => a && a.name === 'cli')
   const ids = cli && Array.isArray(cli.models) ? cli.models.filter((x) => typeof x === 'string' && x) : []
   const details = Array.isArray(cfg && cfg.models) ? cfg.models : []
   const promos = wbModelPromos(cfg)
   const rows = []
-  for (const id of ids) {
-    if (rows.some((m) => m.id === id)) continue
-    const d = details.find((m) => m && m.id === id) || {}
+  const add = (id, d) => {
+    if (rows.some((m) => m.id === id)) return
     const tags = Array.isArray(d.tags) ? d.tags : []
     const ctx = Number(d.maxInputTokens)
     const maxOut = Number(d.maxOutputTokens)
+    const efforts = wbEffortsOf(d, siteId)
+    const effortOff = !d.onlyReasoning && (d.reasoning && d.reasoning.canDisableThinking !== false || WB_OFF_TAKEN.indexOf(id) >= 0)
+    const levels = efforts.length ? (effortOff && efforts.indexOf('none') < 0 ? ['none'].concat(efforts) : efforts) : []
     rows.push(
       wbCatalogRow({
         id: id,
@@ -445,16 +486,66 @@ function wbCatalogFromConfig(cfg, opts) {
         rate: wbCreditsRate(d.credits),
         contextWindow: ctx > 0 && ctx <= 100000000 ? ctx : 0,
         maxOutputTokens: maxOut > 0 && maxOut <= 100000000 ? maxOut : 0,
-        reasoning: !!d.reasoning,
+        reasoning: !!d.reasoning || efforts.length > 0,
         desc: en ? d.descriptionEn || d.descriptionZh || '' : d.descriptionZh || d.descriptionEn || '',
         isNew: tags.some((t) => typeof t === 'string' && t.indexOf('badge:new') === 0),
         promos: promos[id] || [],
+        efforts: levels,
+        defaultEffort: wbDefaultEffortOf(d, efforts),
+        images: d.supportsImages === true,
+        custom: id.indexOf('custom:') === 0,
       }),
     )
+  }
+  for (const id of ids) {
     if (rows.length >= 80) break
+    add(id, details.find((m) => m && m.id === id) || {})
+  }
+  // Enterprise custom models the config lists itself (cli present, modelType enterprise).
+  if (cli) {
+    for (const d of details) {
+      if (rows.length >= 90) break
+      if (d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0) add(d.id, d)
+    }
+  }
+  // Enterprise custom models from the console endpoint (when supplied).
+  if (Array.isArray(options.custom)) {
+    for (const d of options.custom) {
+      if (rows.length >= 90) break
+      if (d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0) {
+        const detail = details.find((m) => m && m.id === d.id) || d
+        add(d.id, detail)
+      }
+    }
   }
   return wbFinishCatalog(rows)
 }
+
+/**
+ * Product-config quota alias pairs: productFeaturesConfig.ModelRateLimitCap.lines names a
+ * freeId and its paidId (e.g. deepseek-v4.1-flash / -sg) that share one quota window. Upstream
+ * sends no numeric per-model cap there; only the pairing is real data.
+ */
+function wbModelCapAliasGroups(cfg) {
+  const pfc = cfg && typeof cfg === 'object' ? cfg.productFeaturesConfig : null
+  if (!pfc || typeof pfc !== 'object') return []
+  const cap = pfc.ModelRateLimitCap || pfc.modelRateLimitCap || pfc.model_rate_limit_cap
+  const lines = Array.isArray(cap) ? cap : cap && Array.isArray(cap.lines) ? cap.lines : []
+  const out = []
+  for (const line of lines.slice(0, 100)) {
+    if (!line || typeof line !== 'object') continue
+    const ids = []
+    const add = (v) => { if (typeof v === 'string' && v && ids.indexOf(v) < 0) ids.push(v) }
+    add(line.freeId)
+    add(line.paidId)
+    if (Array.isArray(line.aliases)) for (const a of line.aliases.slice(0, 8)) add(a)
+    if (ids.length >= 2) out.push(ids)
+  }
+  return out
+}
+
+/** Media models (image / video) from the same /v3/config payload. */
+
 
 /** Panel view of one catalogue row at `now`: live 新 / 限时 / 免费 badges and the tooltip note. */
 function wbModelOption(row, now) {
@@ -479,6 +570,9 @@ function wbModelOption(row, now) {
     tags: tags,
     promo: promo ? { label: promo.label, note: promo.note, hours: promo.hours, free: promo.free, factor: promo.factor } : null,
     promoNote: promo ? [promo.label, promo.note].filter(Boolean).join('：') + (promo.hours ? '（' + promo.hours + '）' : '') : '',
+    ...(Array.isArray(row.efforts) && row.efforts.length ? { efforts: row.efforts, defaultEffort: row.defaultEffort || '' } : {}),
+    ...(row.images ? { images: true } : {}),
+    ...(row.custom ? { custom: true } : {}),
   }
 }
 
@@ -491,19 +585,33 @@ function wbProviderModelOf(row) {
   return out
 }
 
-async function wbModelCatalog(account) {
+/** Enterprise custom models from GET /console/enterprises/<id>/config/models; a failure yields []. */
+async function wbEnterpriseCustomModels(account) {
+  const id = typeof account.enterpriseId === 'string' ? account.enterpriseId.trim() : ''
+  if (!id) return []
   const site = wbForwardSite(account)
-  const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
-  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
-  await wbRouteCatalog(account, rows)
-  return rows
+  try {
+    const env = await wbGet(account, '/console/enterprises/' + encodeURIComponent(id) + '/config/models', { base: site.endpoint, timeoutMs: 8000, noRetry: true })
+    // wbRequest already unwraps {code, msg, data}: a data array comes back as the array, a data object stays an object.
+    const list = Array.isArray(env) ? env : env && Array.isArray(env.models) ? env.models : env && Array.isArray(env.list) ? env.list : []
+    return list.filter((d) => d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0)
+  } catch (e) {
+    return []
+  }
 }
 
-/** What to send to /v2/report when a channel names the client that reports (see wbChannel). */
-async function wbReport(account, events, via, salt) {
-  if (!via) return await wbPost(account, '/v2/report', events)
-  const channel = await wbChannel(via, account, salt || '')
-  if (!channel) return await wbPost(account, '/v2/report', events)
-  const stamped = events.map((e) => Object.assign({}, channel.stamp, e))
-  return await wbPost(account, '/v2/report', stamped, { channel: via, salt: salt || '' })
+/** Reads the signed-in account's /v3/config and returns { rows (chat), media (image/video), raw }. */
+async function wbModelCatalogAll(account) {
+  const site = wbForwardSite(account)
+  const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
+  let custom = null
+  if (account.enterpriseId) custom = await wbEnterpriseCustomModels(account)
+  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id, custom: custom })
+  const capAliases = wbModelCapAliasGroups(cfg)
+  await wbRouteCatalog(account, rows, capAliases)
+  return { rows: rows, media: wbMediaModelsFromConfig(cfg), raw: cfg, capAliases: capAliases }
+}
+
+async function wbModelCatalog(account) {
+  return (await wbModelCatalogAll(account)).rows
 }

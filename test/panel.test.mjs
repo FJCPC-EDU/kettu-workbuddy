@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const pathOf = (url) => new URL(url).pathname
@@ -8,7 +9,6 @@ const panelFetch = async (url) => {
   const path = pathOf(url)
   if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
   if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 25, streak_days: 2 })
-  if (path === '/v2/report') return apiResponse({})
   if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 4 } })
   if (path === '/activity/growth/heatmap') return apiResponse({ today: { is_active: true } })
   if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: 'https://copilot.tencent.com/login?panel=1' })
@@ -57,22 +57,6 @@ test('checkin.run starts a job for all accounts and reports per-account results'
   assert.equal(snap.data.accounts[0].checkin.outcome, 'claimed')
   assert.equal(plugin.notifications.length, 1)
   assert.ok(plugin.notifications[0].title.includes('签到完成'))
-})
-
-test('tasks.run starts a background job and rejects unknown actions', async () => {
-  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount()]), fetch: panelFetch })
-  await plugin.settle()
-  const bad = await plugin.sendFromPanel({ type: 'tasks.run', action: 'nope' }, (m) => m.type === 'error')
-  assert.ok(bad.message.includes('未知的任务动作'))
-  const badTask = await plugin.sendFromPanel({ type: 'tasks.run', action: 'task' }, (m) => m.type === 'error')
-  assert.ok(badTask.message.includes('任务码'))
-  const started = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity' }, (m) => m.type === 'job.started')
-  assert.equal(started.job.action, 'activity')
-  const done = await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done' && job.finishedAt ? job : null
-  })
-  assert.ok(done.message.includes('连登活跃：连续 4 天'), done.message)
 })
 
 test('account.remove removes one account and login.start / login.cancel manage a pending sign-in', async () => {
@@ -124,7 +108,7 @@ test('panel login flow adds an account through the panel messages', async () => 
   assert.equal(plugin.notifications[0].title, 'WorkBuddy 已登录')
 })
 
-test('account.toggle persists routingEnabled while preserving order, weight and models, and reflects in tools', async () => {
+test('account.toggle persists routingEnabled while preserving order and weight (user model facts removed), and reflects in tools', async () => {
   const cn = makeAccount({ id: 'wb_cn', name: '国内主号' })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际辅号' })
   const plugin = loadPlugin({
@@ -150,25 +134,32 @@ test('account.toggle persists routingEnabled while preserving order, weight and 
   assert.equal(savedOff.accounts.wb_cn.enabled, false)
   assert.equal(savedOff.accounts.wb_cn.order, 3)
   assert.equal(savedOff.accounts.wb_cn.weight, 7)
-  assert.deepEqual(savedOff.accounts.wb_cn.models['glm-5.3'], { price: 1.5, contextWindow: 128000 })
+  // User supplied per-model facts were removed in 0.4.24: old stored maps are dropped, routing uses /v3/config only.
+  assert.equal(savedOff.accounts.wb_cn.models, undefined)
 
   const toolText = await plugin.exports.accounts({})
-  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/任务/续签）'), toolText)
+  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/刷新/续签）'), toolText)
   assert.ok(toolText.includes('国际辅号') && toolText.includes('已启用路由'), toolText)
 
-  // Check-in and tasks still run for the routing-disabled account.
+  // Check-in still runs for the routing-disabled account.
   const checkinRes = await plugin.exports.checkin({ account: 'wb_cn' })
   assert.ok(checkinRes.includes('签到成功，+25 积分'), checkinRes)
-  const started = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity', id: 'wb_cn' }, (m) => m.type === 'job.started')
-  assert.equal(started.job.progress.total, 1)
-  const done = await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done' && job.finishedAt ? job : null
-  })
-  assert.ok(done.message.includes('连登活跃：连续 4 天'), done.message)
-
   // Toggling back on restores routingEnabled while keeping routing config intact.
   const onSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: true }, (m) => m.type === 'snapshot')
   assert.equal(onSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, true)
   assert.equal(plugin.store.get('prefs').routing.accounts.wb_cn.weight, 7)
+})
+
+test('user-facing find entries say 查找 instead of 筛选', () => {
+  const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
+  const panel = read('sh.kettu/ui/panel.js')
+  assert.ok(!panel.includes('筛选'), 'panel.js has no 筛选 copy')
+  assert.ok(panel.includes("modelClearFilters: '清除查找'"), 'clear-find button uses 清除查找')
+  assert.ok(panel.includes('可搜索和查找'), 'model pick hint uses 查找')
+  const main = read('src/80-main.js')
+  assert.ok(!main.includes('筛选'), 'checkin empty message has no 筛选')
+  assert.ok(main.includes('或在查找条件下不存在'), 'checkin empty message uses 查找')
+  const manifest = JSON.parse(read('plugin.json'))
+  assert.ok(!manifest.locales['zh-CN'].about.includes('筛选'), 'about has no 筛选')
+  assert.ok(manifest.locales['zh-CN'].about.includes('搜索、查找'), 'about uses 查找')
 })

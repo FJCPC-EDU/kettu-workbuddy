@@ -4,7 +4,9 @@
 
 'use strict'
 
-const WB_VERSION = '0.4.8'
+// User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
+let wbAccessKeyCache = ''
+const WB_VERSION = '0.5.2'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
@@ -44,12 +46,6 @@ const WB_SITES = {
     app: '5.13.2',
     cli: '2.185.0',
     appName: 'WorkBuddy',
-    build: {
-      app: '5.13.2',
-      commit: '396a5079cb16c7d9d49ab5d5883f41eebff8c92c',
-      releaseDate: 1798038537000,
-      dates: { 'win32-x64': '2026-12-16T13:08:03.995Z' },
-    },
     ai: false,
     keysUrl: 'https://www.workbuddy.cn/profile/keys',
     billingLanguage: 'zh',
@@ -68,15 +64,9 @@ const WB_SITES = {
     billing: 'https://www.workbuddy.ai',
     chatBase: 'https://www.workbuddy.ai/v2',
     platform: 'workbuddy-ai',
-    app: '5.12.5',
-    cli: '2.181.0',
+    app: '5.13.4',
+    cli: '2.185.0',
     appName: 'workbuddy-ai',
-    build: {
-      app: '5.12.5',
-      commit: 'fa32a818e8923b79bf4e17240ef9391f9ed128cb',
-      releaseDate: 1797242457000,
-      dates: { 'win32-x64': '2026-12-14T16:40:20.316Z' },
-    },
     ai: true,
     keysUrl: 'https://www.workbuddy.ai/profile/keys',
     billingLanguage: 'en',
@@ -145,6 +135,32 @@ function wbDueSlot(times, now) {
   return due
 }
 
+// Upstream HTTP 429 / code 14017: an international account has not finished its
+// region + trial activation yet (hub wb_accounts.py TRIAL_NOT_ACTIVATED_CODE).
+const WB_TRIAL_NOT_ACTIVATED_CODE = 14017
+const WB_TRIAL_REFUSAL_COOLDOWN_MS = 600000
+
+/** The numeric/string code of a JSON response envelope: top-level, error.code, error.data.code or data.code. */
+function wbResponseCode(env) {
+  if (!env || typeof env !== 'object') return ''
+  const pick = (o) => (o && typeof o === 'object' && o.code !== undefined && o.code !== null ? String(o.code) : '')
+  const top = pick(env)
+  if (top) return top
+  if (env.error && typeof env.error === 'object') {
+    const ec = pick(env.error)
+    if (ec) return ec
+    if (env.error.data) { const edc = pick(env.error.data); if (edc) return edc }
+  }
+  if (env.data) return pick(env.data)
+  return ''
+}
+
+/** True when a 429 body says an international trial account is not activated (14017 or its wording). */
+function wbTrialNotActivated(text, code) {
+  if (String(code === undefined ? '' : code) === String(WB_TRIAL_NOT_ACTIVATED_CODE)) return true
+  return /trial version is not yet activated/i.test(String(text || ''))
+}
+
 function wbJsonParse(text) {
   try {
     return { ok: true, value: JSON.parse(text) }
@@ -182,6 +198,9 @@ function wbScrubText(text, account) {
   }
   s = s.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, '[token]')
   s = s.replace(/\b(bearer)\s+[^\s"',;]+/gi, '$1 [token]')
+  // The user's LAN relay key (39-access.js) and any /u/<key> path never appear in logs or errors.
+  if (wbAccessKeyCache && s.indexOf(wbAccessKeyCache) >= 0) s = s.split(wbAccessKeyCache).join('[key]')
+  s = s.replace(/\/u\/[A-Za-z0-9._-]{8,64}\//g, '/u/[key]/')
   s = s.replace(/\s+/g, ' ').trim()
   if (s.length > 260) s = s.slice(0, 257) + '...'
   return s

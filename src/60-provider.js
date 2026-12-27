@@ -19,29 +19,35 @@ const WB_CATALOG_TTL_MS = 60 * 60 * 1000
 const WB_PREFS_DEFAULT = {
   autoCheckin: true,
   checkinTime: '09:05',
-  autoTasks: false,
-  taskTimes: '09:15,21:15',
-  skillShare: false,
-  buddyAuto: false,
   notify: true,
   registerProviders: true,
+  statusbarPin: true,
+  liveLimit: 200,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
+  media: { models: true },
+  // LAN access (0.4.25): `lan` is the user's switch; `key` is the editable OpenAI-compatible
+  // relay key (default generated once, see wbEnsureAccessKey).
+  access: { lan: false, key: '' },
 }
 
 function wbNormalizePrefs(saved) {
   const src = saved && typeof saved === 'object' ? saved : {}
   const prefs = Object.assign({}, WB_PREFS_DEFAULT, {
     models: Object.assign({}, WB_PREFS_DEFAULT.models),
+    media: Object.assign({}, WB_PREFS_DEFAULT.media),
+    access: wbAccessPrefs(src.access),
   })
   prefs.autoCheckin = src.autoCheckin === undefined ? WB_PREFS_DEFAULT.autoCheckin : src.autoCheckin === true
-  prefs.autoTasks = src.autoTasks === undefined ? WB_PREFS_DEFAULT.autoTasks : src.autoTasks === true
-  prefs.skillShare = src.skillShare === undefined ? WB_PREFS_DEFAULT.skillShare : src.skillShare === true
-  prefs.buddyAuto = src.buddyAuto === undefined ? WB_PREFS_DEFAULT.buddyAuto : src.buddyAuto === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
+  prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
+  // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
+  prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
+  prefs.media = { models: !(src.media && src.media.models === false) }
   if (typeof src.checkinTime === 'string') prefs.checkinTime = src.checkinTime
-  if (typeof src.taskTimes === 'string') prefs.taskTimes = src.taskTimes
+  // The auto-added MCP server URL depends on the listener (which is up before providers sync),
+  // so its state is tracked in memory only (wbMcpReg), never in prefs or the provider state.
   const models = src.models && typeof src.models === 'object' ? src.models : {}
   for (const siteId of WB_SITE_IDS) {
     const picked = models[siteId]
@@ -53,7 +59,34 @@ function wbNormalizePrefs(saved) {
 
 async function wbLoadPrefs() {
   const saved = await wbStoreGet(WB_PREFS_KEY, null)
-  return wbNormalizePrefs(saved)
+  const prefs = wbNormalizePrefs(saved)
+  if (prefs.access.key) wbAccessKeyCache = prefs.access.key
+  return prefs
+}
+
+/** Generates the default user relay key once when none is stored (persisted in prefs.access.key). */
+let wbAccessKeyTask = null
+function wbEnsureAccessKey() {
+  if (wbAccessKeyTask) return wbAccessKeyTask
+  wbAccessKeyTask = (async () => {
+    const saved = await wbStoreGet(WB_PREFS_KEY, null)
+    const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
+    const current = wbAccessPrefs(raw.access)
+    if (current.key) {
+      wbAccessKeyCache = current.key
+      return current.key
+    }
+    const key = await wbAccessKeyGenerate()
+    // Keep the stored prefs object as it is apart from the new access key (no default rewrite).
+    raw.access = Object.assign({}, current, { key: key })
+    await wbStoreSet(WB_PREFS_KEY, raw)
+    wbAccessKeyCache = key
+    return key
+  })().catch((e) => {
+    wbAccessKeyTask = null
+    throw e
+  })
+  return wbAccessKeyTask
 }
 
 let wbPrefsQueue = Promise.resolve()
@@ -68,7 +101,15 @@ async function wbSavePrefsInner(patch) {
   const next = wbNormalizePrefs(Object.assign({}, current, resolved || {}, {
     models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
-  await wbStoreSet(WB_PREFS_KEY, next)
+  if (!await wbStoreSet(WB_PREFS_KEY, next)) throw wbErr('无法保存设置，请重试')
+  wbAccessKeyCache = next.access.key || ''
+  return next
+}
+
+/** Saves the LAN access block ({ lan, key }) and clears the generation cache so the new key applies at once. */
+async function wbSaveAccess(patch) {
+  const next = await wbSavePrefs((current) => ({ access: Object.assign({}, current.access, patch || {}) }))
+  wbAccessKeyTask = Promise.resolve(next.access.key)
   return next
 }
 
@@ -77,7 +118,6 @@ async function wbReadSettings() {
   const prefs = await wbLoadPrefs()
   return Object.assign({}, prefs, {
     checkinTimes: wbParseTimes(prefs.checkinTime),
-    taskTimesList: wbParseTimes(prefs.taskTimes),
   })
 }
 
@@ -115,6 +155,8 @@ async function wbSyncProviders(opts) {
   const accounts = await wbListAccounts()
   const now = Date.now()
   const result = {}
+  // options.refreshSite limits an explicit catalogue refresh to one build ('' or missing = both).
+  const refreshSite = options.refreshCatalog ? String(options.refreshSite || '') : ''
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
     const record = Object.assign({}, state[siteId] || {})
@@ -150,22 +192,25 @@ async function wbSyncProviders(opts) {
     // There is no built-in fallback list. When a refresh is due (explicit, missing, or
     // older than WB_CATALOG_TTL_MS since the last attempt) it is read now; a failed read
     // keeps the last real catalogue marked with the error, and is retried after the TTL.
+    // API-key accounts can read it only with ck_/pt_ keys.
+    const catalogAccounts = usable.filter(wbCatalogCapable)
     let catalog =
-      usable.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length && record.catalog.models.every((m) => m && m.dev !== undefined)
+      catalogAccounts.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.every((m) => m && m.dev !== undefined)
         ? record.catalog
         : null
     const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
+    const wantRefresh = due || (options.refreshCatalog === true && (!refreshSite || refreshSite === siteId))
     let catalogError = ''
     let attempted = false
-    if (usable.length && (options.refreshCatalog || due)) {
+    if (catalogAccounts.length && wantRefresh) {
       attempted = true
-      const personal = usable.filter((a) => !a.enterpriseId).concat(usable.filter((a) => a.enterpriseId))
+      const personal = catalogAccounts.filter((a) => !a.enterpriseId).concat(catalogAccounts.filter((a) => a.enterpriseId))
       let got = null
       for (const acc of personal) {
         try {
-          const models = await wbModelCatalog(acc)
-          if (models.length) {
-            got = { models: models, at: now }
+          const full = await wbModelCatalogAll(acc)
+          if (full.rows.length || full.media.length) {
+            got = { models: full.rows, media: full.media, capAliases: full.capAliases || [], at: now }
             break
           }
         } catch (e) {
@@ -176,6 +221,8 @@ async function wbSyncProviders(opts) {
         catalog = got
         catalogError = ''
       } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
+    } else if (usable.length && !catalogAccounts.length) {
+      catalogError = ''
     } else if (usable.length && record.catalogError) {
       catalogError = String(record.catalogError)
     }
@@ -233,6 +280,7 @@ async function wbSyncProviders(opts) {
         catalog: catalog,
         lastError: errorText,
         needsRelayOrigin: false,
+        keyOnly: !catalogAccounts.length && usable.length > 0,
       }
     } catch (e) {
       const message = wbScrubText(e.message || String(e), null)
@@ -258,7 +306,7 @@ async function wbSyncProviders(opts) {
 }
 
 /** Reconciles providers with the current preferences when something changed, the catalogue TTL came due, or when forced. */
-async function wbEnsureProviders(refreshCatalog) {
+async function wbEnsureProviders(refreshCatalog, refreshSite) {
   const settings = await wbReadSettings()
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
   const fingerprint = wbProviderFingerprint(settings)
@@ -292,7 +340,7 @@ async function wbEnsureProviders(refreshCatalog) {
   }
   if (!need) return state
   try {
-    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow })
+    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
   } catch (e) {
     console.error('provider sync failed: ' + (e && e.message))
     return state
@@ -328,6 +376,13 @@ function wbProviderPublic(state, settings, now) {
       updatedAt: Number(record.updatedAt) || 0,
       lastError: record.lastError ? String(record.lastError) : '',
       needsRelayOrigin: !!record.needsRelayOrigin,
+      keyOnly: !!record.keyOnly,
+      // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
+      media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],
+      services: wbSpeechCatalogRows(siteId),
+      // The build tag for the two non-chat model cards (China / International).
+      siteTitle: site.ai ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版',
+      siteTitleZh: site.nameZh,
     }
   }
   return out

@@ -111,7 +111,7 @@ test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams t
   assert.equal(plugin.writes[0].data, sseBody)
 })
 
-test('the model prefix selects the build and WorkBuddy AI gets growthEvent extra_vars', async () => {
+test('the model prefix selects the build for WorkBuddy AI', async () => {
   const account = makeAccount({ site: 'workbuddy-ai', uid: 'u-ai', name: 'AI 账号' })
   let upstream
   const plugin = await boot({
@@ -130,16 +130,7 @@ test('the model prefix selects the build and WorkBuddy AI gets growthEvent extra
   assert.equal(upstream.url, 'https://www.workbuddy.ai/v2/chat/completions')
   const body = JSON.parse(upstream.init.body)
   assert.equal(body.model, 'glm-5.3')
-  assert.ok(body.extra_vars)
-  assert.equal(body.extra_vars.initiator, 'user')
-  const events = JSON.parse(body.extra_vars.growthEvent)
-  assert.equal(events.length, 1)
-  assert.equal(events[0].eventCode, 'chat_request_send')
-  assert.equal(events[0].id, upstream.init.headers['X-Conversation-ID'])
-  assert.equal(events[0].extra.inputLength, 5)
-  assert.equal(events[0].extra.mode, 'craft')
-  assert.equal(events[0].extra.requestModelId, 'glm-5.3')
-  assert.equal(upstream.init.headers.Authorization, 'Bearer ' + account.access)
+  assert.equal(body.extra_vars, undefined)
   // stream:false was joined into one OpenAI completion.
   const snap = plugin.snapshot
   assert.ok(snap)
@@ -265,7 +256,7 @@ test('GET /v1/models lists the signed-in build\'s catalogue and /health is publi
   assert.ok(list.data.some((m) => m.id === 'workbuddy:glm-5.2'))
 })
 
-test('GET /v1/models lists only the real /v3/config catalogue and stays empty when it fails', async () => {
+test('GET /v1/models lists only the real /v3/config catalogue (never a fake chat list) and adds fixed services when signed in', async () => {
   const account = makeAccount()
   let fail = true
   const plugin = await boot({
@@ -278,11 +269,15 @@ test('GET /v1/models lists only the real /v3/config catalogue and stays empty wh
       return apiResponse({})
     },
   })
+  // Failed catalogue: no chat or media model is invented; the fixed speech / embedding services stay listed.
   const failed = JSON.parse((await plugin.emit('network.request', { id: 'm-fail', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
   assert.equal(failed.object, 'list')
-  assert.deepEqual(failed.data, [])
+  assert.deepEqual(failed.data.filter((m) => m.type === 'chat'), [], 'no chat models when the catalogue read fails')
+  assert.deepEqual(failed.data.map((m) => m.id), ['workbuddy:workbuddy-tts', 'workbuddy:workbuddy-transcribe', 'workbuddy:bge-m3'])
   fail = false
   const ok = JSON.parse((await plugin.emit('network.request', { id: 'm-ok', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' }))[0].body)
-  assert.deepEqual(ok.data.map((m) => m.id), ['workbuddy:glm-5.2'])
+  assert.deepEqual(ok.data.map((m) => m.id), ['workbuddy:glm-5.2', 'workbuddy:workbuddy-tts', 'workbuddy:workbuddy-transcribe', 'workbuddy:bge-m3'])
   assert.equal(ok.data[0].display_name, 'GLM-5.2')
+  assert.equal(ok.data[0].type, 'chat')
+  assert.equal(ok.data[0].owned_by, 'workbuddy')
 })

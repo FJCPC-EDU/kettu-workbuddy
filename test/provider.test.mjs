@@ -103,17 +103,13 @@ test('models.save from the panel updates the selection and the provider', async 
 
 test('prefs.save from the panel stores the settings and reconciles providers', async () => {
   const account = makeAccount()
-  const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalogFetch, prefs: { autoTasks: false } })
+  const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalogFetch })
   await plugin.waitFor(() => plugin.providers.has('cn'))
   // Turn the provider injection off.
-  await plugin.sendFromPanel({ type: 'prefs.save', prefs: { autoTasks: true, autoCheckin: false, checkinTime: '08:30', taskTimes: '08:40,20:30', skillShare: true, buddyAuto: true, notify: false, registerProviders: false } }, (m) => m.type === 'snapshot')
+  await plugin.sendFromPanel({ type: 'prefs.save', prefs: { autoCheckin: false, checkinTime: '08:30', notify: false, registerProviders: false } }, (m) => m.type === 'snapshot')
   const prefs = plugin.store.get('prefs')
-  assert.equal(prefs.autoTasks, true)
   assert.equal(prefs.autoCheckin, false)
   assert.equal(prefs.checkinTime, '08:30')
-  assert.equal(prefs.taskTimes, '08:40,20:30')
-  assert.equal(prefs.skillShare, true)
-  assert.equal(prefs.buddyAuto, true)
   assert.equal(prefs.notify, false)
   assert.equal(prefs.registerProviders, false)
   assert.equal(plugin.providers.size, 0)
@@ -358,4 +354,40 @@ test('provider.sync reports an error toast when the catalogue read still fails',
   const okToast = await fixed.sendFromPanel({ type: 'provider.sync' }, (m) => m.type === 'toast')
   assert.equal(okToast.tone, 'ok')
   assert.deepEqual(fixed.providers.get('cn').models.map((m) => m.id), ['glm-5.3'])
+})
+
+test('B8: default model selection keeps every available model, including free and basic ones', async () => {
+  const catalog = async (url) => {
+    if (pathOf(url) === '/v3/config') {
+      return apiResponse({
+        agents: [{ name: 'cli', models: ['hy-free', 'glm-basic', 'gpt-premium'] }],
+        models: [
+          { id: 'hy-free', name: 'HY Free', maxInputTokens: 128000, credits: 'x0', tags: ['free'] },
+          { id: 'glm-basic', name: 'GLM Basic', maxInputTokens: 128000, credits: 'x0.05' },
+          { id: 'gpt-premium', name: 'GPT Premium', maxInputTokens: 1000000, credits: 'x4.0' },
+        ],
+      })
+    }
+    return apiResponse({})
+  }
+  for (const prefs of [undefined, { models: { workbuddy: null, 'workbuddy-ai': null } }]) {
+    const account = makeAccount({ id: 'wb_default', site: 'workbuddy', name: '默认账号' })
+    const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalog, ...(prefs ? { prefs } : {}) })
+    await plugin.waitFor(() => plugin.providers.has('cn'))
+    const provider = plugin.providers.get('cn')
+    const ids = provider.models.map((m) => m.id)
+    assert.deepEqual(ids, ['hy-free', 'glm-basic', 'gpt-premium'], 'no model is filtered out by default')
+    const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+    const info = snap.data.providers.workbuddy
+    assert.equal(info.selected, null)
+    assert.equal(info.models, 3)
+    assert.equal(info.placeholder, '')
+    assert.deepEqual(info.available.map((m) => m.id), ['hy-free', 'glm-basic', 'gpt-premium'])
+    const byId = Object.fromEntries(info.available.map((m) => [m.id, m]))
+    assert.equal(byId['hy-free'].free, true, 'free model is present and marked free')
+    assert.equal(byId['glm-basic'].free, false, 'basic model is present with its real rate')
+    assert.equal(byId['glm-basic'].rate, 0.05)
+    assert.equal(byId['gpt-premium'].rate, 4)
+    assert.equal(plugin.store.get('prefs').models.workbuddy, null, 'default stays "all models" (null)')
+  }
 })

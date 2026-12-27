@@ -75,9 +75,30 @@ const wbRefreshing = new Map() // account id -> Promise<account> while a renewal
 function wbSignInGone(e) {
   if (!e) return false
   if (e.signInGone === true) return true
-  if (Number(e.code) === 12153) return true
   const said = String(e.said || '') + ' ' + String(e.message || '')
+  // 12153 only says a refresh failed; it means the sign-in is gone only when the words say revoked/invalid_grant.
+  // (magpie index.mjs GONE_WORDS, README "Since 0.2.89").
+  if (Number(e.code) === 12153) return /invalid_grant|\brevoked\b/i.test(said)
   return /invalid_grant/i.test(said) || (e.status === 401 && /refresh token revoked/i.test(said))
+}
+
+/** API-key accounts: an X-API-Key (ck_/pt_ or other build key) instead of an OAuth sign-in. Never renewed. */
+function wbIsKeyAccount(account) {
+  return !!(account && (account.source === 'key' || account.kind === 'key'))
+}
+
+/** Only ck_ / pt_ keys read /v3/config for their models (WorkBuddy CLI shouldLoadRemoteConfig). */
+function wbCatalogCapable(account) {
+  if (!account) return false
+  if (!wbIsKeyAccount(account)) return true
+  const key = String(account.key || account.access || '')
+  return /^(ck_|pt_)/.test(key)
+}
+
+function wbKeyHeaders(account) {
+  if (!wbIsKeyAccount(account)) return {}
+  const key = String(account.key || account.access || '')
+  return key ? { 'X-API-Key': key } : {}
 }
 
 async function wbMergeToken(account, got) {
@@ -103,7 +124,32 @@ async function wbMergeToken(account, got) {
     const exp = Number(claims && claims.exp)
     if (exp > 0) next.expires = exp * 1000
   }
+  // Remember how long the access token was minted to live, for the ahead-renewal rule (long-lived
+  // browser sign-ins: renew with 10 days left, or once a day old; magpie README "Signing in").
+  const claims = await wbJwtClaims(next.access)
+  const iat = Number(claims && claims.iat)
+  const exp = Number(claims && claims.exp)
+  if (iat > 0 && exp > iat) next.accessLifeMs = (exp - iat) * 1000
+  else if (Number(got.expiresIn) > 0) next.accessLifeMs = Number(got.expiresIn) * 1000
+  else if (Number(got.expiresAt) > now) next.accessLifeMs = Number(got.expiresAt) - now
+  if (!(next.accessLifeMs > 0)) delete next.accessLifeMs
+  next.accessIssuedAt = now
+  delete next.aheadFails
+  delete next.aheadRetryAt
   return next
+}
+
+/** A long-lived sign-in (e.g. 28-day browser token) is renewed ahead: 10 days left or a day old. */
+const WB_AHEAD_MS = 10 * 86400 * 1000
+const WB_LONG_MS = 2 * WB_AHEAD_MS
+const WB_AGED_MS = 86400 * 1000
+
+function wbAheadDue(account, now) {
+  if (!account || !(account.accessLifeMs >= WB_LONG_MS)) return false
+  if (!account.expires) return false
+  if (account.expires - now <= WB_AHEAD_MS) return true
+  const issued = account.accessIssuedAt || account.loginAt || account.createdAt || 0
+  return !!issued && now - issued >= WB_AGED_MS
 }
 
 function wbRefreshable(account) {
@@ -121,15 +167,22 @@ async function wbMarkExpired(account, reason) {
 
 async function wbMarkExpiredOnce(account, reason) {
   try {
-    const latest = await wbLoadAccount(account.id)
-    if (!latest || latest.access !== account.access) return
-    const notify = !latest.expiredNotifiedAt
-    latest.expired = true
-    latest.expiredAt = latest.expiredAt || Date.now()
-    latest.expiredReason = wbScrubText(reason || '登录已过期', account)
-    latest.expiredNotifiedAt = latest.expiredNotifiedAt || Date.now()
-    latest.updatedAt = Date.now()
-    await wbStoreSet('account:' + latest.id, latest)
+    let notify = false
+    const latest = await wbUpdateAccount(account.id, (current) => {
+      if (current.access !== account.access) return false
+      notify = !current.expiredNotifiedAt
+      current.expired = true
+      current.expiredAt = current.expiredAt || Date.now()
+      current.expiredReason = wbScrubText(reason || '登录已过期', account)
+      current.expiredNotifiedAt = current.expiredNotifiedAt || Date.now()
+      current.updatedAt = Date.now()
+    })
+    if (!latest) return
+    // A sign-in revoked upstream (invalid_grant / refresh token revoked / 12153 revoked) also
+    // switches the account's chat routing off persistently, so it is not retried every request.
+    if (wbRevokedReason(String(reason || '') + ' ' + String(latest.lastError || ''))) {
+      await wbRouteSetAutoDisabled(latest.id, true, latest.expiredReason || reason || 'revoked').catch(() => {})
+    }
     if (notify) await wbNotify('WorkBuddy 账号已过期', wbScrubText(
       (latest.name || latest.id) + '（' + wbSite(latest.site).nameZh + '，插件 ' + WB_VERSION + '）：' + latest.expiredReason, latest),
       'kettu-workbuddy-expired-' + latest.id)
@@ -145,9 +198,17 @@ function wbTokenNear(account, now) {
 /** Returns the account with an access token that is not about to end; renews it when needed or forced. */
 async function wbEnsureFresh(account, opts) {
   const force = !!(opts && opts.force)
+  // API keys are never renewed; they are sent as they are.
+  if (wbIsKeyAccount(account)) {
+    const stored = await wbLoadAccount(account.id)
+    if (!stored) throw wbErr('账号不存在', { status: 401 })
+    if (stored.expired === true) return failExpired(stored)
+    return stored
+  }
   // The caller's copy may be older than the stored one (another call renewed it meanwhile):
   // read the stored account first so a refresh token is never spent twice.
-  let current = (await wbLoadAccount(account.id)) || account
+  const current = await wbLoadAccount(account.id)
+  if (!current) throw wbErr('账号不存在', { status: 401 })
   const now = Date.now()
   if (force && account.access && current.access && current.access !== account.access) return current
   const near = wbTokenNear(current, now)
@@ -179,23 +240,25 @@ async function wbEnsureFresh(account, opts) {
   const site = wbSite(current.site)
   const task = (async () => {
     try {
+      const deviceToken = typeof current.deviceToken === 'string' ? current.deviceToken.trim() : ''
       const got = await wbPluginApi(site, 'POST', '/v2/plugin/auth/token/refresh', {
         headers: Object.assign(
-          { 'X-Refresh-Token': current.refresh, 'X-Auth-Refresh-Source': 'plugin', 'X-Domain': wbDomainOf(current) },
+          { 'X-Refresh-Token': current.refresh, 'X-Auth-Refresh-Source': site.ai ? 'plugin' : 'workbuddy', 'X-Domain': wbDomainOf(current) },
           wbEnterpriseHeaders(current),
+          wbClientHeaders(site),
+          await wbAuxTraceHeaders(),
+          deviceToken ? { 'X-Device-Token': deviceToken } : {},
         ),
         body: {},
       })
       if (!got || !got.accessToken) throw wbErr('WorkBuddy 没有返回新的访问令牌', { status: 500, bare: true })
       // Merge onto the latest stored copy so fields saved meanwhile (credits, check-in) are kept.
-      const latest = (await wbLoadAccount(current.id)) || current
-      const next = await wbMergeToken(latest, got)
-      next.expired = false
-      delete next.expiredReason
-      delete next.expiredAt
-      delete next.expiredNotifiedAt
-      next.lastError = ''
-      await wbSaveAccount(next)
+      const next = await wbUpdateAccount(current.id, async (latest) => {
+        if (latest.access !== current.access) return
+        Object.assign(latest, await wbMergeToken(latest, got), { expired: false, lastError: '', updatedAt: Date.now() })
+        for (const key of ['expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt']) delete latest[key]
+      })
+      if (!next) throw wbErr('账号已移除或无法保存续期结果', { status: 401, accountWriteFailed: true })
       return next
     } catch (e) {
       if (wbSignInGone(e)) {
@@ -207,7 +270,7 @@ async function wbEnsureFresh(account, opts) {
         throw wbErr('WorkBuddy 拒绝了续期令牌，请重新登录：' + (current.name || current.uid || '') + (refusal ? '（' + refusal + '）' : ''), { signInGone: true, status: 401, said: refusal })
       }
       // A failed renewal leaves the current access token in place while it lasts.
-      if (current.access && !near) return current
+      if (!e.accountWriteFailed && current.access && !near && await wbLoadAccount(current.id)) return current
       throw e
     }
   })().finally(() => wbRefreshing.delete(key))
@@ -226,11 +289,11 @@ async function failExpired(account) {
  */
 async function wbNoteAccountError(account, error) {
   try {
-    const latest = (await wbLoadAccount(account.id)) || account
-    latest.lastError = wbScrubText(error && error.message ? error.message : String(error), account)
-    latest.lastErrorAt = Date.now()
-    await wbStoreSet('account:' + latest.id, latest)
-    if (error && (error.signInGone === true || wbSignInGone(error))) await wbMarkExpired(account, latest.lastError)
+    const latest = await wbUpdateAccount(account.id, (current) => {
+      current.lastError = wbScrubText(error && error.message ? error.message : String(error), account)
+      current.lastErrorAt = Date.now()
+    })
+    if (latest && error && (error.signInGone === true || wbSignInGone(error))) await wbMarkExpired(account, latest.lastError)
   } catch (e) {
     console.error('note account error failed: ' + (e && e.message))
   }
@@ -298,6 +361,41 @@ function wbAccountName(who, ent) {
   if (!ent || !ent.id) return person || 'WorkBuddy'
   const team = ent.name || '企业 ' + ent.id.slice(-6)
   return person ? person + ' · ' + team : team
+}
+
+/** Adds an API-key account (ck_/pt_ or other key of the build's keys page). The key stays in account storage only. */
+async function wbAddKeyAccount(siteId, rawKey) {
+  const site = wbSite(siteId)
+  if (site.id !== siteId) throw wbErr('未知的 WorkBuddy 版本：' + siteId)
+  const key = String(rawKey || '').trim()
+  if (!key || key.length < 8 || key.length > 512 || /\s/.test(key)) throw wbErr('API Key 格式不正确')
+  const tail = key.slice(-8)
+  const existing = (await wbListAccounts()).find((x) => x.site === siteId && wbIsKeyAccount(x) && (x.key || x.access) === key)
+  const now = Date.now()
+  const account = Object.assign({}, existing || {}, {
+    id: existing ? existing.id : await wbNewId('wb_'),
+    site: siteId,
+    source: 'key',
+    kind: 'key',
+    name: (existing && existing.name) || site.short + ' API Key …' + key.slice(-4),
+    uid: 'anonymous_' + tail,
+    enterpriseId: '',
+    enterpriseName: '',
+    domain: '',
+    access: key,
+    key: key,
+    refresh: '',
+    expires: 0,
+    createdAt: existing ? existing.createdAt || now : now,
+    loginAt: now,
+    updatedAt: now,
+    expired: false,
+    identity: wbIdentityOf(existing),
+    lastError: '',
+  })
+  await wbSaveAccount(account)
+  await wbLog('已添加 ' + site.nameZh + ' API Key 账号（…' + key.slice(-4) + '）', 'ok', account)
+  return account
 }
 
 /** Polls WorkBuddy once for the token of an unfinished browser sign-in. */
@@ -370,7 +468,14 @@ async function wbLoginPoll(login) {
   delete account.expiredReason
   delete account.expiredAt
   delete account.expiredNotifiedAt
+  delete account.aheadFails
+  delete account.aheadRetryAt
+  delete account.source
+  delete account.kind
+  delete account.key
   await wbSaveAccount(account)
+  // Signing in again clears an automatic routing-off left by an earlier revoked sign-in.
+  await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
   await wbRemoveLogin(login.id)
   await wbLog('已登录账号 ' + account.name + '（' + site.nameZh + '）', 'ok', account)
   return { status: 'done', account: account }
@@ -410,11 +515,11 @@ async function wbPollPendingLogins(now) {
   }
 }
 
-// ---- authenticated task API --------------------------------------------------
+// ---- authenticated reads --------------------------------------------------
 
 /** Headers WorkBuddy's own web/desktop client sends on growth-center calls (plus client.mjs headers()). */
-function wbTaskHeaders(site, account) {
-  return Object.assign(
+function wbAccountReadHeaders(site, account) {
+  const headers = Object.assign(
     {
       Authorization: 'Bearer ' + account.access,
       'X-User-Id': account.uid || '',
@@ -432,15 +537,18 @@ function wbTaskHeaders(site, account) {
       'X-Agent-Purpose': 'conversation',
       'User-Agent': wbCliAgent(site),
     },
+    wbKeyHeaders(account),
     account.enterpriseId
       ? { 'X-Enterprise-Id': account.enterpriseId, 'X-Tenant-Id': account.enterpriseId }
       : { 'X-No-Enterprise-Id': '1' },
   )
+  if (wbIsKeyAccount(account)) delete headers['X-Domain']
+  return headers
 }
 
 /**
- * Calls the growth-center / task API of a build.
- * opts: { body, base, channel ('desktop'|'web'|'mp'), extra, billing, timeoutMs, salt, method }
+ * Reads the catalogue or account status for a build.
+ * opts: { base, forwardIdentity, timeoutMs, noRetry }
  * Retries HTTP 429 twice (Retry-After or 5 s / 20 s), renews once on an invalid_token 401.
  */
 async function wbRequest(account, method, path, opts) {
@@ -450,16 +558,12 @@ async function wbRequest(account, method, path, opts) {
   let rateLimited = 0
   let renewed = false
   for (;;) {
-    let base = options.base || (options.billing ? site.billing : site.origin)
+    const base = options.base || site.origin
     let headers
     if (options.headers) {
       headers = Object.assign({}, options.headers, options.extra || {})
-    } else if (options.channel) {
-      const ch = await wbChannel(options.channel, a, options.salt || '')
-      base = ch.base
-      headers = Object.assign({}, ch.headers, options.extra || {})
     } else {
-      headers = Object.assign({}, wbTaskHeaders(site, a), options.extra || {})
+      headers = Object.assign({}, wbAccountReadHeaders(site, a), options.extra || {})
       if (path === '/v3/config') {
         headers.Accept = 'application/json'
         // liveModels(): sign() + Accept, without growth-center web headers.
@@ -503,13 +607,6 @@ async function wbRequest(account, method, path, opts) {
   }
 }
 
-/** Request body helper for POST calls. */
-function wbPost(account, path, body, opts) {
-  const options = Object.assign({}, opts || {})
-  options.body = body === undefined ? {} : body
-  return wbRequest(account, 'POST', path, options)
-}
-
 function wbGet(account, path, opts) {
   return wbRequest(account, 'GET', path, opts)
 }
@@ -521,7 +618,7 @@ const wbMeterResourcePaths = ['get-user-resource-summary', 'get-user-resource-pa
 function wbMeterHeaders(site, account, path) {
   const resource = wbMeterResourcePaths.some((p) => path.indexOf(p) >= 0)
   const checkin = path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
-  return Object.assign(
+  const headers = Object.assign(
     {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -532,9 +629,12 @@ function wbMeterHeaders(site, account, path) {
       'X-Product': 'SaaS',
       'X-IDE-Type': 'WorkBuddy',
     },
+    wbKeyHeaders(account),
     resource && site.billingLanguage ? { 'Accept-Language': site.billingLanguage } : {},
     wbEnterpriseHeaders(account),
   )
+  if (wbIsKeyAccount(account)) delete headers['X-Domain']
+  return headers
 }
 
 /** POSTs a billing meter path on the build's API endpoint (the official plugin's meter()); errors carry status/code. */

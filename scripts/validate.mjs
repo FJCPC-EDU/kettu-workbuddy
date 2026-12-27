@@ -53,8 +53,11 @@ if (existsSync(join(root, script))) {
 }
 
 const allowedPermissions = new Set([
-  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:open.workbuddy.cn', 'network:*',
-  'background', 'providers.register', 'system.open', 'system.notify', 'tools', 'network.listen', 'network.custom'
+  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:*',
+  'background', 'providers.register', 'system.open', 'system.notify', 'system.clipboard', 'tools', 'network.listen', 'network.custom', 'extensions.register',
+  // Tier 3 (0.5.0): the native companion (kettu-workbuddy-win32-x64.exe). High risk; users see Kettu's
+  // "brings its own program" notice and an update that changes the program waits for their agreement.
+  'native'
 ])
 for (const permission of ext.permissions || []) {
   if (!allowedPermissions.has(permission)) fail(`unexpected permission ${permission}`)
@@ -127,6 +130,37 @@ for (const setting of ext.settings || []) {
 }
 if ((ext.settings || []).length > 64) fail('at most 64 settings')
 
+// ---- Tier 3 native companion (0.5.0) -----------------------------------------
+const native = ext.native
+if (native) {
+  if (!(ext.permissions || []).includes('native')) fail('extensions["sh.kettu"].native requires the native permission')
+  if (!/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(native.source || '')) fail('native.source must be https://github.com/<owner>/<repo>')
+  if (native.start !== undefined && !['auto', 'demand'].includes(native.start)) fail('native.start must be auto or demand')
+  if (native.headless !== undefined && typeof native.headless !== 'boolean') fail('native.headless must be a boolean')
+  if (!Array.isArray(native.programs) || native.programs.length === 0) fail('native.programs must list at least one program')
+  else {
+    const seen = new Set()
+    for (const program of native.programs) {
+      const pair = program.platform + ' ' + program.arch
+      if (seen.has(pair)) fail('native.programs lists ' + pair + ' twice')
+      seen.add(pair)
+      if (!['win32', 'darwin', 'linux'].includes(program.platform)) fail('native program platform ' + program.platform)
+      if (!['x64', 'arm64', 'universal'].includes(program.arch)) fail('native program arch ' + program.arch)
+      if (typeof program.path === 'string') {
+        const rel = program.path.replace(/^\.\//, '')
+        if (!existsSync(join(root, rel))) fail('native program file is missing: ' + program.path)
+        else if (!/^sh\.kettu\/bin\//.test(rel)) fail('native program path should live under sh.kettu/bin/: ' + program.path)
+      } else if (typeof program.url === 'string') {
+        if (!/^https:\/\/github\.com\//.test(program.url)) fail('native program url must be a GitHub release URL')
+        if (!/^[0-9a-f]{64}$/.test(program.sha256 || '')) fail('native program sha256 must be 64 lowercase hex digits')
+        if (!Number.isInteger(program.size) || program.size < 1 || program.size > 209715200) fail('native program size must be 1..209715200')
+      } else fail('native program needs path (local builds) or url/sha256/size (releases)')
+    }
+  }
+} else if ((ext.permissions || []).includes('native')) {
+  fail('native permission requires extensions["sh.kettu"].native.programs')
+}
+
 // Secret-looking literals must not be in the package.
 const secretPattern = /(?:^|[\s"'=])sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{24,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/m
 for (const file of packageFiles) {
@@ -141,4 +175,4 @@ if (errors.length) {
   for (const error of errors) console.error(' - ' + error)
   process.exit(1)
 }
-console.log(`validate ok: ${manifest.name} ${manifest.version}, ${packageFiles.length} files, ${Math.round(totalBytes / 1024)} KB, ${views.length} views, ${(ext.tools || []).length} tools, ${(ext.settings || []).length} settings entries`)
+console.log(`validate ok: ${manifest.name} ${manifest.version}, ${packageFiles.length} files, ${Math.round(totalBytes / 1024)} KB, ${views.length} views, ${(ext.tools || []).length} tools, ${(ext.settings || []).length} settings entries${native ? ', native programs: ' + native.programs.map((p) => p.platform + '-' + p.arch + ' ' + (p.path || p.url)).join(', ') : ''}`)

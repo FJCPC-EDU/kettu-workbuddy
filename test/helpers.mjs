@@ -17,10 +17,6 @@ export function loadPlugin(options = {}) {
     {
       autoCheckin: true,
       checkinTime: '09:05',
-      autoTasks: false,
-      taskTimes: '09:15,21:15',
-      skillShare: false,
-      buddyAuto: false,
       notify: true,
       registerProviders: true,
       models: { workbuddy: null, 'workbuddy-ai': null },
@@ -38,6 +34,7 @@ export function loadPlugin(options = {}) {
   const providerMap = new Map()
   const notifications = []
   const opened = []
+  const clipboard = []
   const toasts = []
   const writes = []
   const finishes = []
@@ -47,6 +44,9 @@ export function loadPlugin(options = {}) {
   const statuses = []
   const refreshed = []
   const logs = []
+  const addedServers = new Map()
+  const nativeSent = []
+  const extensions = options.extensions || {}
   const clock = { now: options.now !== undefined ? options.now : Date.now() }
   const fetcher = options.fetch || (async () => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) }))
   let idCounter = 0
@@ -97,7 +97,7 @@ export function loadPlugin(options = {}) {
           if (options.start) return await options.start(args[0], args[1] || {})
           throw new Error('network.start requires a fixture')
         case 'network.read': {
-          if (options.read) return await options.read(args[0])
+          if (options.read) return await options.read(args[0], args[1])
           if (options.chunks && options.chunks[args[0]]) {
             const chunks = options.chunks[args[0]]
             const data = chunks.shift()
@@ -118,7 +118,6 @@ export function loadPlugin(options = {}) {
             return { data: String(value), done: true }
           }
           // No body left for this handle.
-          return { data: '', done: true }
           return { data: '', done: true }
         }
         case 'network.write':
@@ -154,6 +153,8 @@ export function loadPlugin(options = {}) {
           return null
         case 'ui.setBadge':
           return null
+        case 'ui.setItem':
+          return null
         case 'status.set':
           statuses.push(args[0])
           return null
@@ -163,9 +164,23 @@ export function loadPlugin(options = {}) {
         case 'system.open':
           opened.push(args[0])
           return null
+        case 'system.clipboard.write':
+          if (options.clipboardFail) throw new Error('clipboard refused')
+          clipboard.push(args[0])
+          return null
         case 'views.refresh':
           refreshed.push(args[0])
           return null
+        case 'extensions.addMcpServer': {
+          const server = Object.assign({}, args[0] || {})
+          if (extensions.fail) throw new Error(String(extensions.fail))
+          let added = { kind: 'mcp', name: server.name, type: server.type, on: true, agents: 'all' }
+          if (typeof extensions.addMcpServer === 'function') added = await extensions.addMcpServer(server)
+          addedServers.set(server.name, server)
+          return added
+        }
+        case 'extensions.list':
+          return [...addedServers.values()].map((s) => ({ kind: 'mcp', name: s.name, type: s.type }))
         case 'random.bytes': {
           idCounter++
           const len = Math.max(2, Number(args[0]) * 2)
@@ -190,6 +205,19 @@ export function loadPlugin(options = {}) {
           const input = args[0] || {}
           const hex = createHmac('sha256', String(input.key || '')).update(String(input.data || ''), 'utf8').digest('hex')
           return { hex, base64: Buffer.from(hex, 'hex').toString('base64') }
+        }
+        case 'native.start': {
+          if (options.native && typeof options.native.start === 'function') return await options.native.start()
+          throw new Error('The plugin brings no program for this computer: its system or architecture')
+        }
+        case 'native.stop': {
+          if (options.native && typeof options.native.stop === 'function') return await options.native.stop()
+          return null
+        }
+        case 'native.send': {
+          nativeSent.push(clone(args[0]))
+          if (options.native && typeof options.native.send === 'function') return await options.native.send(args[0])
+          throw new Error('The program does not run; start it with native.start')
         }
         case 'app.locale':
           return 'zh-CN'
@@ -225,12 +253,16 @@ export function loadPlugin(options = {}) {
       logs.push(args.join(' '))
     },
   }
-  // Compress timers so polling sleeps finish quickly in tests.
-  const fastTimeout = (fn, ms, ...rest) => setTimeout(fn, Math.min(Number(ms) || 0, 8), ...rest)
+  // Compress timers so polling sleeps finish quickly in tests; keep the requested delays.
+  const timeouts = []
+  const fastTimeout = (fn, ms, ...rest) => {
+    timeouts.push(Number(ms) || 0)
+    return setTimeout(fn, Math.min(Number(ms) || 0, options.timeoutCap || 8), ...rest)
+  }
 
   const module = { exports: {} }
-  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', code)
-  run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate)
+  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', '__wbTestHooks', options.instrument ? options.instrument(code) : code)
+  run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate, options.hooks || null)
 
   const emit = async (name, event) => {
     const out = []
@@ -278,6 +310,7 @@ export function loadPlugin(options = {}) {
     providers: providerMap,
     notifications,
     opened,
+    clipboard,
     toasts,
     statuses,
     refreshed,
@@ -286,10 +319,13 @@ export function loadPlugin(options = {}) {
     finishes,
     closed,
     listeners,
+    addedServers,
+    nativeSent,
     clock,
     store,
     settings,
     secrets,
+    timeouts,
     waitFor,
     settle,
     sendFromPanel,

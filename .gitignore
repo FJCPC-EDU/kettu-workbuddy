@@ -2,3 +2,14 @@ node_modules/
 tmp/
 *.log
 .DS_Store
+
+# Local generated outputs and caches
+/sh.kettu/main.js
+/sh.kettu/bin/
+/native/.cache/
+*.exe
+*.test
+*.prof
+*.pdb
+.env
+.env.*
