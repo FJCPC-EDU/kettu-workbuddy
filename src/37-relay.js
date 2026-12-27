@@ -131,27 +131,36 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
   let text = typeof res.body === 'string' ? res.body : ''
   if (res.handle) {
     const parts = []
-    let size = 0
+    let size = 0, responseHandle = res.handle
+    // The response is owned separately from the upload, even if Kettu reuses its handle.
+    const closeResponse = () => {
+      const handle = responseHandle
+      responseHandle = null
+      if (handle) return kettu.call('network.close', handle).catch(() => {})
+    }
     // Binary relay responses (WAV audio, image bytes) are read as base64 so the host does not
     // decode their bytes as UTF-8 text; JSON/SSE answers are read as text.
     const ctype = String((res.headers && (res.headers['content-type'] || res.headers['Content-Type'])) || '').toLowerCase()
     const binaryRead = /^(audio|image|video|application\/octet-stream)/.test(ctype)
-    const b64Parts = []
-    for (;;) {
-      const part = await kettu.call('network.read', res.handle, binaryRead ? { encoding: 'base64' } : undefined)
-      const data = part && part.data ? String(part.data) : ''
-      if (data) {
-        size += data.length
-        if (size > WB_FORWARD_MAX_UPSTREAM) {
-          await kettu.call('network.close', res.handle).catch(() => {})
-          throw wbErr('WorkBuddy 的回答过大', { status: 502 })
+    if (control) control.closeResponse = closeResponse
+    try {
+      for (;;) {
+        const part = await kettu.call('network.read', responseHandle, binaryRead ? { encoding: 'base64' } : undefined)
+        if (part?.done) responseHandle = null // The host closes the handle on the last part.
+        wbForwardCheck(control)
+        const data = part && part.data ? String(part.data) : ''
+        if (data) {
+          size += data.length
+          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大', { status: 502 })
+          parts.push(data)
         }
-        if (binaryRead) b64Parts.push(data)
-        else parts.push(data)
+        if (!part || part.done) break
       }
-      if (!part || part.done) break
+      text = parts.join('')
+    } finally {
+      if (control) control.closeResponse = null
+      await closeResponse()
     }
-    text = binaryRead ? b64Parts.join('') : parts.join('')
   }
   return { status: res.status, headers: res.headers || {}, text: text }
 }
@@ -1373,6 +1382,7 @@ async function wbRelayDispatch(event, path, method, control) {
         // A plain-text 200 body cannot distinguish a late error from transcript text.
         control.cancelled = true
         control.closeUpload?.()
+        control.closeResponse?.()
         return resolve(wbErrorResponse(504, 'Transcription did not finish before the response deadline', { code: 'transcription_timeout' }))
       }
       const headers = responseHeaders()

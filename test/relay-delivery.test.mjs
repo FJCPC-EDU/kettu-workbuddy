@@ -124,10 +124,74 @@ for (const boundary of ['headers', 'start', 'first-write', 'last-write']) test(`
   assert.equal(p.store.get('credit-daily').calls.total, 0)
 })
 
+for (const mode of ['text-empty', 'text-rejected', 'json-empty']) test(`transcription deadline during first response read: ${mode}`, async () => {
+  const plain = mode.startsWith('text')
+  let enter, release, reads = 0, closedAtDeadline
+  const entered = new Promise((resolve) => { enter = resolve })
+  const gate = new Promise((resolve) => { release = resolve })
+  const id = 'fixture-slow-transcript'
+  const p = await boot({
+    start: async () => ({ handle: asrUpload }),
+    finish: async () => ({ status: 200, handle: asrUpload }), // Kettu reuses the upload handle.
+    read: async (handle) => {
+      assert.equal(handle, asrUpload)
+      if (++reads !== 1) return { data: asrResult.body, done: true }
+      enter()
+      await gate
+      if (mode === 'text-rejected') throw Error('fixture connection closed')
+      return { data: '', done: false }
+    },
+  })
+  const pending = send(p, id, asrPath, { audio: 'AQIDBA==', response_format: plain ? 'text' : 'json' })
+  try {
+    assert.equal(await Promise.race([entered.then(() => 'held'), pending.then(() => 'answered')]), 'held')
+    const answer = await pending
+    closedAtDeadline = p.closed.slice()
+    assert.equal(answer.headers['content-type'], 'application/json')
+    if (plain) {
+      assert.equal(answer.status, 504)
+      assert.equal(answer.more, undefined)
+      assert.equal(JSON.parse(answer.body).error.code, 'transcription_timeout')
+    } else assert.equal(answer.more, true)
+  } finally { release() }
+  if (plain) {
+    await p.settle()
+    assert.equal(reads, 1, 'a late empty or rejected read cannot cause another read')
+    assert.deepEqual(closedAtDeadline, [asrUpload], 'close the response while the read is still held')
+    assert.deepEqual(p.closed, [asrUpload], 'do not close the response twice')
+    assert.ok(!p.writes.some((w) => w.handle === id))
+    await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'failed')
+    await p.waitFor(() => p.store.get('credit-daily')?.metrics?.failed === 1)
+    assert.equal(p.store.get('forward-live')[0].status, 504)
+    assert.equal(p.store.get('credit-daily').calls.total, 0)
+  } else {
+    assert.deepEqual(JSON.parse(await readContinuation(p, id)), { text: 'Fixture transcript' })
+    assert.equal(reads, 2, 'a deferred JSON response still reads after an empty part')
+    assert.deepEqual(p.closed, [])
+    await p.waitFor(() => p.store.get('credit-daily')?.calls?.total === 1)
+  }
+  assert.equal(p.requests.filter((r) => r.start).length, 1)
+  assert.deepEqual(p.finishes.map((f) => f.handle), plain ? [asrUpload] : [asrUpload, id])
+})
+
+test('transcription closes a rejected response read once without finishing again', async () => {
+  const p = await boot({ start: async () => ({ handle: asrUpload }),
+    finish: async () => ({ status: 200, handle: asrUpload }), read: async () => { throw Error('fixture read failed') } })
+  const answer = await send(p, 'fixture-broken-transcript', asrPath, { audio: 'AQIDBA==', response_format: 'text' })
+  assert.equal(answer.status, 502)
+  assert.deepEqual(p.closed, [asrUpload])
+  assert.deepEqual(p.finishes.map((f) => f.handle), [asrUpload])
+  await p.waitFor(() => p.store.get('credit-daily')?.metrics?.failed === 1)
+  assert.equal(p.store.get('credit-daily').calls.total, 0)
+})
+
 test('plain transcription submits all multipart chunks exactly once before returning text', async () => {
   const audio = Buffer.alloc(65536, 13)
-  const p = await boot({ start: async () => ({ handle: asrUpload }), finish: async () => asrResult })
+  const chunks = [{ data: asrResult.body.slice(0, 12), done: false }, { data: asrResult.body.slice(12), done: true }]
+  const p = await boot({ start: async () => ({ handle: asrUpload }),
+    finish: async () => ({ status: 200, handle: asrUpload }), read: async () => chunks.shift() })
   const answer = await send(p, 'fixture-completed-listener', asrPath, { audio: audio.toString('base64'), response_format: 'text' })
+  assert.equal(chunks.length, 0, 'read the full response until host EOF')
   assert.deepEqual(answer, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Fixture transcript' })
   assert.equal(p.requests.filter((r) => r.start).length, 1)
   assert.deepEqual(p.finishes.map((f) => f.handle), [asrUpload])
