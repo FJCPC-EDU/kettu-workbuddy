@@ -135,6 +135,38 @@ test('/v1/images/generations maps OpenAI arguments to the WorkBuddy body and res
   assert.equal(live.credits, 5.71)
 })
 
+for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read']) test(`image URL conversion handles ${outcome} without losing the result`, async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGMQXQUAANcAwOtnkRgAAAAASUVORK5CYII=', 'base64')
+  const url = 'https://images.example/fixture.png'
+  const chunks = outcome === 'over budget' ? [Buffer.alloc(400000), Buffer.alloc(400000)].map((b) => b.toString('base64'))
+    : [png.subarray(0, 10).toString('base64'), outcome === 'invalid' ? 'not-base64!' : png.subarray(10).toString('base64')]
+  let reads = 0
+  const p = await boot({
+    prefs: { registerProviders: false },
+    open: async (target) => target === url ? { status: 200, handle: 'fixture-png', headers: { 'content-type': 'image/png' } }
+      : { status: 200, body: JSON.stringify({ code: 0, data: { data: [{ url }] } }) },
+    read: async (h, opts) => {
+      assert.equal(h, 'fixture-png')
+      assert.equal(opts.encoding, 'base64')
+      const data = chunks[reads++]
+      if (outcome === 'broken read' && reads === 2) throw Error('fixture interrupted read')
+      return { data, done: reads === 2 && outcome !== 'over budget' }
+    },
+  })
+  const [response] = await p.emit('network.request', { id: 'fixture-png', method: 'POST', path: '/v1/images/generations', body: JSON.stringify({ model: 'hunyuan-image-alpha', prompt: 'Fixture PNG', response_format: 'b64_json' }) })
+  assert.equal(response.status, 200, response.body)
+  const body = JSON.parse(response.body)
+  assert.equal(reads, 2)
+  if (outcome === 'padded PNG') {
+    assert.deepEqual(Buffer.from(body.data[0].b64_json, 'base64'), png)
+    assert.equal(body.data[0].url, undefined)
+  } else {
+    assert.deepEqual(body.data, [{ url }])
+    assert.match(body.hint, /退回 url/)
+    if (outcome === 'over budget' || outcome === 'broken read') assert.ok(p.closed.includes('fixture-png'))
+  }
+})
+
 test('/v1/images/generations validates n, size and model kind; edits require image input', async () => {
   const p = await boot({ prefs: { registerProviders: false }, open: async () => ({ status: 200, handle: 'up', headers: {} }), read: async () => ({ data: JSON.stringify({ code: 0, data: { data: [{ b64_json: 'QUJD' }] } }), done: true }) })
   const req = async (path, body) => (await p.emit('network.request', { id: 'i-' + Math.random(), method: 'POST', path, body: JSON.stringify(body) }))[0]
@@ -561,6 +593,54 @@ test('W04 an oversize ASR body closes its inbound handle and never uploads', asy
   assert.equal(reads, 3)
   assert.ok(p.closed.includes('too-big'))
   assert.equal(p.calls.filter((c) => c.name === 'network.start').length, 0)
+})
+
+test('a refused video cancellation is retryable and a racing poll can still finish', async () => {
+  const account = makeAccount()
+  const id = 'fixture-retry-cancel'
+  const storage = { ...storageWithAccounts([account]), 'media-tasks': [{ id, accountId: account.id, upstreamId: id, model: 'fixture-video', status: 'queued' }] }
+  const result = JSON.stringify({ code: 0, data: { status: 'completed', data: [{ url: 'https://media.example/fixture.mp4' }] } })
+  let finishPoll, finishSave
+  const upstream = new Promise((resolve) => { finishPoll = resolve })
+  const saveGate = new Promise((resolve) => { finishSave = resolve })
+  const p = await boot({ storage, timeoutCap: 500, open: async () => ({ status: 200, handle: 'fixture-racing-poll' }), read: async () => upstream })
+  const orig = p.kettu.call
+  let saving = false
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'storage.set' && args[0] === 'media-tasks' && args[1][0].status === 'cancelled') {
+      saving = true
+      await saveGate
+      return false
+    }
+    return orig(name, ...args)
+  }
+  const path = '/v1/videos/' + id
+  const cancel = (plugin) => plugin.emit('network.request', { id: 'fixture-cancel', method: 'POST', path: path + '/cancel' }).then(([a]) => a)
+  const poll = (plugin) => plugin.emit('network.request', { id: 'fixture-poll', method: 'GET', path }).then(([a]) => JSON.parse(a.body))
+  let pollDone = false
+  const querying = poll(p).finally(() => { pollDone = true })
+  await p.waitFor(() => p.requests.some((r) => r.open))
+  const cancelling = cancel(p)
+  await p.waitFor(() => saving)
+  let durable
+  try {
+    finishPoll({ data: result, done: true })
+    await p.settle()
+    assert.equal(pollDone, false, 'the result waits for the local cancellation decision')
+    durable = Object.fromEntries(p.store)
+    assert.equal(durable['media-tasks'][0].status, 'queued')
+  } finally { finishSave() }
+  const refused = await cancelling
+  assert.equal(refused.status, 503)
+  assert.deepEqual(JSON.parse(refused.body).error, { code: 'video_cancel_not_saved', retryable: true, type: 'invalid_request_error', message: '本地取消保存失败，未停止追踪，请重试取消。' })
+  assert.equal((await querying).status, 'completed')
+  const restarted = await boot({ storage: durable, open: async () => ({ status: 200, body: '{"code":0,"data":{"status":"running"}}' }) })
+  assert.equal((await poll(restarted)).status, 'in_progress')
+  assert.equal((await cancel(restarted)).status, 200)
+  assert.equal(restarted.store.get('media-tasks')[0].status, 'cancelled')
+  const afterCancel = await boot({ storage: Object.fromEntries(restarted.store), open: async () => assert.fail('durable cancellation must stop polling') })
+  assert.equal((await poll(afterCancel)).error.code, 'cancelled')
+  assert.equal(afterCancel.requests.filter((r) => r.open).length, 0)
 })
 
 test('W01/W13/W14 wake and HTTP share one video poll; cancel wins over a late delivery', async () => {

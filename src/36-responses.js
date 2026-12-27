@@ -105,8 +105,9 @@ function wbResponsesOutput(model, messageId, streaming, names) {
     created = true
     return event('response.created', { response: resp }) + event('response.in_progress', { response: resp })
   }
-  const add = (type) => {
-    const row = { index: output.length, item: { id: (type === 'message' ? 'msg_' : 'fc_') + messageId + '_' + output.length, type, status: 'in_progress' } }
+  const add = (row, prefix) => {
+    row.index = output.length
+    row.item.id = prefix + messageId + '_' + row.index
     output.push(row)
     return row
   }
@@ -114,6 +115,8 @@ function wbResponsesOutput(model, messageId, streaming, names) {
     if (row.started) return ''
     if (!row.item.call_id || !row.name) throw wbErr('Incomplete WorkBuddy function call')
     row.started = true
+    // Reserve the index when the item can be announced, not on its first fragment.
+    add(row, 'fc_')
     row.item.name = names.get(row.name) || row.name
     return event('response.output_item.added', { output_index: row.index, item: row.item })
   }
@@ -128,8 +131,7 @@ function wbResponsesOutput(model, messageId, streaming, names) {
       if (delta.content) {
         frames += start()
         if (!text) {
-          text = add('message')
-          Object.assign(text.item, { role: 'assistant', content: [] })
+          text = add({ item: { type: 'message', status: 'in_progress', role: 'assistant', content: [] } }, 'msg_')
           frames += event('response.output_item.added', { output_index: text.index, item: text.item })
           text.item.content.push({ type: 'output_text', text: '', annotations: [] })
           frames += event('response.content_part.added', { item_id: text.item.id, output_index: text.index, content_index: 0, part: text.item.content[0] })
@@ -142,9 +144,7 @@ function wbResponsesOutput(model, messageId, streaming, names) {
         if (!call || !Number.isSafeInteger(index) || index < 0 || (call.type && call.type !== 'function')) throw wbErr('Unsupported WorkBuddy tool call')
         let row = tools.get(index)
         if (!row) {
-          row = add('function_call')
-          row.name = ''
-          row.item.arguments = ''
+          row = { name: '', item: { type: 'function_call', status: 'in_progress', arguments: '' } }
           tools.set(index, row)
         }
         if (call.id != null) {
@@ -170,13 +170,13 @@ function wbResponsesOutput(model, messageId, streaming, names) {
   }
   const end = (usage) => {
     const incomplete = finish === 'length' || finish === 'content_filter'
-    if (!output.length && !incomplete) throw wbErr('WorkBuddy returned no supported Responses output')
+    if (!output.length && !tools.size && !incomplete) throw wbErr('WorkBuddy returned no supported Responses output')
     if (new Set([...tools.values()].map((row) => row.item.call_id)).size !== tools.size) throw wbErr('Duplicate WorkBuddy function call ID')
     let frames = start()
+    for (const row of tools.values()) frames += toolStart(row)
     for (const row of output) {
       const item = row.item
       if (item.type === 'function_call') {
-        frames += toolStart(row)
         frames += event('response.function_call_arguments.done', { item_id: item.id, output_index: row.index, name: item.name, arguments: item.arguments })
       } else {
         const part = item.content[0]

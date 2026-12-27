@@ -262,7 +262,10 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'media.cancel') {
     const id = String(msg.id || '')
     const answer = await wbRelayVideoCancel(null, id, 'POST')
-    if (answer.status === 404) return await reply({ type: 'error', message: '任务不存在' })
+    if (answer.status >= 400) {
+      const message = answer.status === 404 ? '任务不存在' : wbJsonParse(answer.body).value?.error?.message
+      return await reply({ type: 'error', message: message || '无法停止本地视频追踪' })
+    }
     return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
   }
   if (type === 'live.poll') {

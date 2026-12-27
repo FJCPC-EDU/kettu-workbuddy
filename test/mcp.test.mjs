@@ -59,6 +59,52 @@ test('manifest: extensions.register is declared and about texts stay within 4000
   }
 })
 
+for (const [tool, model, path] of [
+  ['workbuddy_generate_image', 'hunyuan-image-alpha', '/v2/images/generations'],
+  ['workbuddy_edit_image', 'hunyuan-image-alpha-edit', '/v2/images/edits'],
+  ['workbuddy_generate_video', 'kling-video-v3', '/v2/videos/generations'],
+]) test(`${tool} honors an explicit site over a conflicting model prefix`, async () => {
+  const sent = []
+  const p = await boot({
+    accounts: [makeAccount(), makeAccount({ id: 'fixture-intl-account', site: 'workbuddy-ai' })],
+    open: async (url, init) => {
+      sent.push([new URL(url).hostname, pathOf(url), JSON.parse(init.body).model])
+      const data = path.includes('/videos/') ? { id: 'fixture-intl-task' } : { data: [{ b64_json: 'QUJD' }] }
+      return { status: 200, body: JSON.stringify({ code: 0, data }) }
+    },
+  })
+  const args = { model: 'workbuddy:' + model, site: 'workbuddy-ai', prompt: 'Fixture prompt' }
+  if (tool === 'workbuddy_edit_image') args.image = 'data:image/png;base64,QUJD'
+  const { result } = await callTool(p, tool, args)
+  assert.ok(!result.isError, JSON.stringify(result))
+  assert.deepEqual(sent, [['www.workbuddy.ai', path, model]])
+})
+
+test('MCP and panel report refused local video cancellation and allow retry', async () => {
+  const account = makeAccount()
+  const id = 'fixture-cancel-shared'
+  const p = await boot({ storage: { ...storageWithAccounts([account]), 'media-tasks': [{ id, accountId: account.id, upstreamId: id, status: 'queued' }] } })
+  const orig = p.kettu.call
+  let refuse = true
+  p.kettu.call = async (name, ...args) => {
+    if (refuse && name === 'storage.set' && args[0] === 'media-tasks' && args[1][0].status === 'cancelled') return false
+    return orig(name, ...args)
+  }
+  const cancel = () => callTool(p, 'workbuddy_cancel_video', { task_id: id }).then((r) => r.result)
+  const denied = await cancel()
+  assert.equal(denied.isError, true)
+  assert.match(denied.content[0].text, /HTTP 503: .*请重试取消.*video_cancel_not_saved/)
+  const panel = await p.sendFromPanel({ type: 'media.cancel', id }, (m) => m.type === 'error')
+  assert.match(panel.message, /未停止追踪，请重试取消/)
+  assert.equal(p.store.get('media-tasks')[0].status, 'queued')
+  refuse = false
+  const done = await cancel()
+  assert.ok(!done.isError)
+  assert.equal(JSON.parse(done.content[0].text).error.code, 'cancelled')
+  assert.equal(p.store.get('media-tasks')[0].status, 'cancelled')
+  assert.ok(!p.requests.some((r) => r.open), 'cancellation has no upstream request')
+})
+
 test('the plugin registers itself as a streamable-http MCP server with the real listener URL', async () => {
   const p = await boot()
   await p.waitFor(() => p.addedServers.has('workbuddy-media'))

@@ -467,14 +467,53 @@ for (const persistent of [false, true]) test(`accepted video only retries saving
     const unsaved = await poll(p, error.task_id)
     assert.equal(unsaved.status, 409)
     assert.equal(JSON.parse(unsaved.body).error.code, 'video_tracking_not_saved')
-    const panel = await p.sendFromPanel({ type: 'media.cancel', id: error.task_id }, (m) => m.type === 'media.tasks')
-    assert.match(panel.data[0].error.message, /追踪记录保存失败/)
+    const panel = await p.sendFromPanel({ type: 'media.cancel', id: error.task_id }, (m) => m.type === 'error')
+    assert.match(panel.message, /追踪记录保存失败/)
     assert.equal(polls, 0)
     refuse = false
     assert.equal(JSON.parse((await poll(p, error.task_id)).body).status, 'in_progress', 'polling by local ID recovers tracking once storage returns')
     assert.equal(polls, 1)
     assert.equal(p.store.get('media-tasks')[0].upstreamId, 'fixture-accepted-task')
   }
+  assert.equal(submissions, 1)
+})
+
+test('a durable video ticket pauses while its original account expires and resumes after sign-in', async () => {
+  const account = makeAccount()
+  let submissions = 0, polls = 0
+  const open = async (url, init) => {
+    if (pathOf(url) === '/v2/videos/generations') {
+      submissions++
+      return { status: 200, body: '{"code":0,"data":{"id":"fixture-paused-task"}}' }
+    }
+    assert.equal(pathOf(url), '/v2/videos/tasks')
+    polls++
+    assert.equal(init.headers.Authorization, 'Bearer fixture-renewed-access')
+    assert.deepEqual(JSON.parse(init.body), { task_id: 'fixture-paused-task' })
+    return { status: 200, body: '{"code":0,"data":{"status":"completed","data":[{"url":"https://media.example/fixture.mp4"}]}}' }
+  }
+  const p = await boot({ accounts: [account], prefs: { autoCheckin: false }, open })
+  const [submitted] = await p.emit('network.request', videoReq('fixture-before-expiry'))
+  assert.equal(submitted.status, 202)
+  const id = JSON.parse(submitted.body).id
+  const get = async (plugin) => JSON.parse((await plugin.emit('network.request', { method: 'GET', path: '/v1/videos/' + id, id: 'fixture-paused-poll' }))[0].body)
+  const key = 'account:' + account.id
+  p.store.set(key, { ...account, expired: true })
+  assert.equal((await get(p)).status, 'queued')
+  p.clock.now += 11000
+  await p.emit('background.wake', {})
+  await p.settle()
+  assert.equal(polls, 0)
+  assert.equal(p.store.get('media-tasks')[0].status, 'queued')
+  assert.equal(p.store.get('media-tasks')[0].upstreamId, 'fixture-paused-task')
+  const restarted = await boot({ storage: Object.fromEntries(p.store), open })
+  assert.equal((await get(restarted)).status, 'queued')
+  restarted.store.set(key, { ...account, access: 'fixture-renewed-access' })
+  const [duplicate] = await restarted.emit('network.request', videoReq('fixture-after-sign-in'))
+  assert.equal(duplicate.status, 202, duplicate.body)
+  assert.equal(JSON.parse(duplicate.body).id, id)
+  assert.equal((await get(restarted)).status, 'completed')
+  assert.equal(polls, 1)
   assert.equal(submissions, 1)
 })
 

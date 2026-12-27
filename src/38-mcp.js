@@ -111,12 +111,11 @@ function wbMcpSiteArg(raw) {
   return null
 }
 
-/** "model" or "site:model" string for the relay; a bare model is scoped to the chosen site. */
+/** An explicit site overrides a model prefix; without it keep the caller's model. */
 function wbMcpModelArg(model, site) {
   const m = typeof model === 'string' ? model.trim() : ''
-  if (!m) return ''
-  if (/^(workbuddy|workbuddy-ai):/.test(m)) return m
-  return site ? site + ':' + m : m
+  if (!m || !site) return m
+  return site + ':' + m.replace(/^(workbuddy|workbuddy-ai):(?=.)/, '')
 }
 
 /** Default model of a build when none was named: first catalogue model matching the tags. */
@@ -354,7 +353,7 @@ function wbMcpToolDefs(summary) {
     },
     {
       name: 'workbuddy_cancel_video',
-      description: 'Cancel a queued or running video task before it finishes. The upstream may still finish and bill a task already accepted; returns the updated task.',
+      description: 'Stop local tracking of a queued or running video task. The upstream may still finish and bill it. Returns the updated task once saved, or a retryable error if the local save fails.',
       inputSchema: {
         type: 'object',
         properties: { task_id: { type: 'string', description: 'Task id returned by workbuddy_generate_video.' } },

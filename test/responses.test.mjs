@@ -73,6 +73,41 @@ test('Responses streams mixed text and interleaved function arguments before ups
   }
 })
 
+test('Responses announces indexed items before an SDK-style accumulator consumes their events', async () => {
+  const id = 'fixture-indexed-items'
+  const transcript = packet({ tool_calls: [call(0, 'call_late_args', option.name)] })
+    + packet({ content: 'Looking up fixtures.' })
+    + packet({ tool_calls: [call(0, undefined, undefined, '{"n":1}')] })
+    + packet({ tool_calls: [call(1, 'call_empty_args', option.name)] }, 'tool_calls') + 'data: [DONE]\n\n'
+  const p = await boot({ open: async () => ({ status: 200, handle: 'fixture-indexed-upstream' }), read: async () => ({ data: transcript, done: true }) })
+  assert.equal((await send(p, id, { stream: true })).status, 200)
+  const output = []
+  let completed
+  for (const e of events(await final(p, id))) {
+    const index = e.output_index
+    if (e.type === 'response.output_item.added') {
+      assert.equal(index, output.length)
+      output.push(e.item)
+    } else if (index !== undefined) {
+      const item = output[index]
+      assert.ok(item, 'no event references an unannounced item')
+      assert.equal(item.id, e.item_id || e.item.id)
+      if (e.type === 'response.content_part.added') item.content.push(e.part)
+      if (e.type === 'response.output_text.delta') item.content[e.content_index].text += e.delta
+      if (e.type === 'response.function_call_arguments.delta') item.arguments += e.delta
+      if (e.type === 'response.output_item.done') {
+        item.status = e.item.status
+        assert.deepEqual(item, e.item)
+      }
+    }
+    if (e.type === 'response.completed') completed = e.response
+  }
+  assert.equal(output.length, 3)
+  assert.equal(completed.output_text, 'Looking up fixtures.')
+  assert.deepEqual(output.filter((item) => item.type === 'function_call').map((item) => [item.call_id, item.arguments]), [['call_late_args', '{"n":1}'], ['call_empty_args', '']])
+  assert.deepEqual(output, completed.output)
+})
+
 test('Responses rejects unsupported content, tools, missing or orphaned function results before calling upstream', async () => {
   const p = await boot({ open: async () => { assert.fail('invalid input must not open an upstream request') } })
   const inputs = [

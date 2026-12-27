@@ -15,6 +15,7 @@ const WB_MEDIA_TASKS_KEY = 'media-tasks'
 let wbMediaTasksMem = null
 let wbMediaTasksLoading = null
 const wbMediaPolls = new Map()
+const wbMediaCancellations = new Map()
 const wbVideoSubmissions = new Map()
 const wbMediaTrackingPending = new Set()
 let wbMediaWrite = Promise.resolve()
@@ -49,32 +50,33 @@ async function wbRelayHeaders(site, account, model, kind) {
   return headers
 }
 
-/** Reads a whole network.open handle as text (bounded). Returns {status, headers, text}. */
-async function wbRelayOpenRead(url, init, maxBytes, binary) {
-  let res
-  try {
-    res = await kettu.call('network.open', url, init)
-  } catch (e) {
-    throw wbErr('网络请求失败：' + (e && e.message ? e.message : String(e)), { network: true })
-  }
-  if (!res || !res.status) throw wbErr('WorkBuddy 没有返回响应', { network: true, status: 0 })
-  if (!res.handle) return { status: res.status, headers: res.headers || {}, text: typeof res.body === 'string' ? res.body : '' }
+/** Reassemble binary reads before encoding; each host read can have its own padding. */
+async function wbRelayImageBase64(url) {
+  const maxEncoded = 1024 * 1024
+  const res = await kettu.call('network.open', url, { method: 'GET', timeoutMs: 30000 })
   const parts = []
-  let size = 0
-  for (;;) {
-    const part = await kettu.call('network.read', res.handle, binary ? { encoding: 'base64' } : undefined)
-    const data = part && part.data ? String(part.data) : ''
-    if (data) {
-      size += data.length
-      if (size > (maxBytes || WB_FORWARD_MAX_UPSTREAM)) {
-        await kettu.call('network.close', res.handle).catch(() => {})
-        throw wbErr('WorkBuddy 的回答过大', { status: 502 })
-      }
-      parts.push(data)
-    }
-    if (!part || part.done) break
+  let size = 0, done = false
+  try {
+    if (res?.status !== 200) return ''
+    do {
+      const part = res.handle ? await kettu.call('network.read', res.handle, { encoding: 'base64' }) : { data: res.body, done: true }
+      if (!part) return ''
+      done = part.done === true
+      if (!part.data) continue
+      const data = typeof part.data === 'string' ? part.data : ''
+      if (data.length > maxEncoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || (data.includes('=') && data.length % 4 !== 0)) return ''
+      const bytes = wbBase64ToBytes(data)
+      if (!bytes || 4 * Math.ceil((size + bytes.length) / 3) > maxEncoded) return ''
+      parts.push(bytes)
+      size += bytes.length
+    } while (!done)
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const part of parts) { bytes.set(part, offset); offset += part.length }
+    return wbBytesToBase64(bytes)
+  } finally {
+    if (res?.handle && !done) await kettu.call('network.close', res.handle).catch(() => {})
   }
-  return { status: res.status, headers: res.headers || {}, text: parts.join('') }
 }
 
 /** Sends one JSON POST and reads the whole (bounded) answer; HTTP >= 400 is returned, not thrown. */
@@ -521,17 +523,11 @@ async function wbImageAnswer(outcome, modelId, mode, wantB64, account) {
   if (outcome.revised_prompt) item.revised_prompt = outcome.revised_prompt
   const degraded = []
   if (wantB64 && !item.b64_json && item.url) {
-    // Convert a URL result to base64 when asked (<= 1 MiB decoded for the listener answer).
-    try {
-      const got = await wbRelayOpenRead(item.url, { method: 'GET', timeoutMs: 30000 }, 1048576, true)
-      if (got.status < 400 && got.text) {
-        const joined = got.text.replace(/\s+/g, '')
-        item.b64_json = /^[A-Za-z0-9+/=]+$/.test(joined) ? joined : wbBytesToBase64(got.text.split('').map((c) => c.charCodeAt(0) & 0xff))
-        delete item.url
-      } else degraded.push('转码失败，已退回 url')
-    } catch (e) {
-      degraded.push('转码失败，已退回 url')
-    }
+    const encoded = await wbRelayImageBase64(item.url).catch(() => '')
+    if (encoded) {
+      item.b64_json = encoded
+      delete item.url
+    } else degraded.push('转码失败，已退回 url')
   }
   const body = { created: outcome.created || Math.floor(Date.now() / 1000), model: modelId, data: [item] }
   if (typeof outcome.credit === 'number') body.credit = outcome.credit
@@ -773,10 +769,16 @@ async function wbMediaPollTaskOnce(task, now) {
     await wbMediaTasksSave()
     if (wbMediaTrackingPending.has(task.id) || !wbMediaTaskPending(task)) return task
   }
-  task.lastPollAt = now
-  if (task.completion) return wbMediaFinishVideo(task)
+  if (task.completion) {
+    task.lastPollAt = now
+    return wbMediaFinishVideo(task)
+  }
   const account = await wbLoadAccount(task.accountId)
+  while (wbMediaCancellations.has(task.id)) await wbMediaCancellations.get(task.id)
   if (!wbMediaTaskPending(task)) return task
+  // A renewed sign-in keeps the same local account ID. Do not lose or re-route the ticket.
+  if (account?.expired && task.upstreamId) return task
+  task.lastPollAt = now
   if (!account || account.expired) {
     task.status = 'lost'
     task.error = '提交任务的账号已不可用，无法继续轮询（上游可能已扣费）'
@@ -791,11 +793,13 @@ async function wbMediaPollTaskOnce(task, now) {
       model: task.model,
       timeoutMs: 20000,
     }))
+    // A racing result can be applied only after a failed cancellation, never after a saved one.
+    while (wbMediaCancellations.has(task.id)) await wbMediaCancellations.get(task.id)
     if (!wbMediaTaskPending(task)) return task
     if (res.status >= 400) {
-      if (res.status === 429 || res.status >= 500) return task
+      if ([401, 403, 429].includes(res.status) || res.status >= 500) return task
       const f = wbRelayStatusError(res, 'video', 'poll')
-      if (f.code === 'AUTH' || f.code === 'NO_ROUTE') {
+      if (f.code === 'NO_ROUTE') {
         task.status = 'failed'
         task.error = f.message
         task.completed_at = Math.floor(now / 1000)
@@ -1047,10 +1051,16 @@ async function wbRelayVideoCancel(event, id, method) {
   if (wbMediaTrackingPending.has(task.id)) return wbVideoTrackingError(task)
   if (task.completion) return wbErrorResponse(409, '任务已完成，正在保存结果，无法取消')
   if (!wbMediaTaskPending(task)) return wbErrorResponse(409, '任务已结束，无法取消（当前状态 ' + wbMediaStatusOut(task.status) + '）')
-  task.status = 'cancelled'
-  task.error = 'cancelled before polling（上游已受理，仍可能跑完并计费）'
-  task.completed_at = Math.floor(Date.now() / 1000)
-  await wbMediaTasksSave()
+  if (!wbMediaCancellations.has(id)) {
+    const save = wbMediaTasksSave(task, {
+      status: 'cancelled', completed_at: Math.floor(Date.now() / 1000),
+      error: '已停止本地追踪；上游任务仍可能完成并计费',
+    }).finally(() => wbMediaCancellations.delete(id))
+    wbMediaCancellations.set(id, save)
+  }
+  if (!await wbMediaCancellations.get(id)) {
+    return wbErrorResponse(503, '本地取消保存失败，未停止追踪，请重试取消。', { code: 'video_cancel_not_saved', retryable: true })
+  }
   return wbMediaJson(200, wbPublicMediaTask(task))
 }
 
