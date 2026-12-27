@@ -293,6 +293,58 @@ test('/v1/audio/speech calls /agenttool/v1/tts, joins SSE PCM and returns WAV', 
   assert.deepEqual([...bytes.slice(44)], pcm)
 })
 
+for (const failure of ['', 'write', 'generation']) test(`delayed WAV preserves headers, byte order and delivery status (${failure || 'success'})`, async () => {
+  const pcm = Buffer.alloc(560000)
+  for (let i = 0; i < pcm.length; i++) pcm[i] = i % 251
+  const expected = Buffer.concat([Buffer.from('524946460000000057415645666d74201000000001000100803e0000007d0000020010006461746100000000', 'hex'), pcm])
+  expected.writeUInt32LE(expected.length - 8, 4)
+  expected.writeUInt32LE(pcm.length, 40)
+  const id = 'fixture-delayed-wav'
+  let release
+  const hold = new Promise((resolve) => { release = resolve })
+  const p = await boot({ timeoutCap: 120, prefs: { registerProviders: false }, open: async () => hold })
+  const orig = p.kettu.call
+  const delivered = []
+  let writing = false, writes = 0
+  p.kettu.call = async (name, ...args) => {
+    if (args[0] === id && name === 'network.write') {
+      const [, data, options] = args
+      assert.equal(writing, false, 'writes must be awaited in order')
+      assert.equal(options?.encoding, 'base64')
+      if (data.length > 512 * 1024) throw Error('fixture host message limit')
+      assert.equal(data.length % 4, 0)
+      writing = true
+      await new Promise((r) => setTimeout(r, 1))
+      writing = false
+      if (++writes === 2 && failure === 'write') return false
+      delivered.push(Buffer.from(data, 'base64'))
+    }
+    if (args[0] === id && name === 'network.finish') assert.equal(writing, false, 'finish must follow all writes')
+    return orig(name, ...args)
+  }
+  const [head] = await p.emit('network.request', { id, method: 'POST', path: '/v1/audio/speech', body: JSON.stringify({ input: 'Fixture WAV', response_format: 'wav' }) })
+  try {
+    assert.equal(head.more, true)
+    assert.equal(head.headers['content-type'], 'audio/wav')
+  } finally {
+    release(failure === 'generation' ? { status: 500, body: '{}' } : { status: 200, body: 'event: audio\ndata: ' + pcm.toString('base64') + '\n\n' })
+  }
+  await p.waitFor(() => p.store.get('forward-live')?.some((r) => r.kind === 'tts' && r.state !== 'running'))
+  const row = p.store.get('forward-live').find((r) => r.kind === 'tts')
+  assert.equal(row.status, 200, 'already-committed HTTP status is unchanged')
+  if (failure) {
+    assert.equal(row.state, 'failed')
+    assert.match(row.error, /failed/)
+    assert.equal(writes, failure === 'write' ? 2 : 0)
+    assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
+  } else {
+    assert.equal(row.state, 'done')
+    assert.ok(writes > 1)
+    assert.deepEqual(Buffer.concat(delivered), expected)
+    assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
+  }
+})
+
 test('/v1/audio/speech pcm output is resampled to 24 kHz and upstream error events fail', async () => {
   const p = await boot({
     prefs: { registerProviders: false },

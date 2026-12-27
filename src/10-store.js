@@ -138,9 +138,9 @@ async function wbAccountIds() {
   return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
 }
 
-async function wbLoadAccount(id) {
+async function wbLoadAccount(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
-  const a = await wbStoreGet('account:' + id, null)
+  const a = await wbStoreGet('account:' + id, null, strict)
   return a && typeof a === 'object' && a.id ? a : null
 }
 

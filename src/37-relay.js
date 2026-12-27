@@ -486,26 +486,39 @@ async function wbRelayLate(event, answer, live) {
     return
   }
   let body = answer.body
-  let binaryOut = false
-  if (body && typeof body === 'object' && typeof body.base64 === 'string') { body = body.base64; binaryOut = true }
-  else if (typeof body !== 'string') body = body === undefined || body === null ? '' : JSON.stringify(body)
-  try {
-    if (binaryOut) {
-      if (body) await Promise.all([kettu.call('network.write', event.id, body, { encoding: 'base64' }), kettu.call('network.finish', event.id)])
-      else await kettu.call('network.finish', event.id)
-    } else {
-      const chunk = 200 * 1024
-      if (body.length > chunk) {
-        for (let i = 0; i < body.length; i += chunk) await kettu.call('network.write', event.id, body.slice(i, i + chunk))
-        await kettu.call('network.finish', event.id)
-      } else if (body) await Promise.all([kettu.call('network.write', event.id, body), kettu.call('network.finish', event.id)])
-      else await kettu.call('network.finish', event.id)
+  if (body && typeof body === 'object' && typeof body.base64 === 'string') {
+    try {
+      for (let i = 0; i < body.base64.length; i += WB_FORWARD_PART) {
+        // The host decodes each write independently; WB_FORWARD_PART is a multiple of four.
+        if (await kettu.call('network.write', event.id, body.base64.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' }) === false) throw wbErr('Audio write refused')
+      }
+    } catch (e) {
+      return await wbRelayFailSpeech(event, live, 'Audio delivery failed')
     }
+    const finished = await kettu.call('network.finish', event.id).catch(() => false)
+    if (finished === false) wbLiveEnd(live, 200, 'Audio delivery failed', 'response')
+    else wbLiveEnd(live, 200, '', 'complete')
+    return
+  }
+  if (typeof body !== 'string') body = body === undefined || body === null ? '' : JSON.stringify(body)
+  try {
+    const chunk = 200 * 1024
+    if (body.length > chunk) {
+      for (let i = 0; i < body.length; i += chunk) await kettu.call('network.write', event.id, body.slice(i, i + chunk))
+      await kettu.call('network.finish', event.id)
+    } else if (body) await Promise.all([kettu.call('network.write', event.id, body), kettu.call('network.finish', event.id)])
+    else await kettu.call('network.finish', event.id)
   } catch (e) {}
   const parsedError = wbJsonParse(body)
   const err = parsedError.ok && parsedError.value && parsedError.value.error
   const msg = err && typeof err === 'object' ? err.message || '' : typeof err === 'string' ? err : ''
   wbLiveEnd(live, answer.status || 200, answer.status >= 400 ? msg || 'Request failed' : '', live.stage === 'prepare' ? (answer.status >= 400 ? 'prepare' : 'complete') : live.stage)
+}
+
+async function wbRelayFailSpeech(event, live, message) {
+  // Headers already promise audio; never append a JSON error to the binary body.
+  wbLiveEnd(live, 200, message, 'response')
+  await kettu.call('network.finish', event.id).catch(() => {})
 }
 
 async function wbRelayLateError(event, error, live) {
@@ -773,12 +786,13 @@ async function wbMediaPollTaskOnce(task, now) {
     task.lastPollAt = now
     return wbMediaFinishVideo(task)
   }
-  const account = await wbLoadAccount(task.accountId)
+  const account = await wbLoadAccount(task.accountId, true).catch(() => undefined)
   while (wbMediaCancellations.has(task.id)) await wbMediaCancellations.get(task.id)
   if (!wbMediaTaskPending(task)) return task
   // A renewed sign-in keeps the same local account ID. Do not lose or re-route the ticket.
   if (account?.expired && task.upstreamId) return task
   task.lastPollAt = now
+  if (account === undefined) return task // Storage failed; the account may still exist.
   if (!account || account.expired) {
     task.status = 'lost'
     task.error = '提交任务的账号已不可用，无法继续轮询（上游可能已扣费）'
@@ -1074,8 +1088,12 @@ async function wbRelaySpeech(event, method, control) {
   const body = parsed.ok ? parsed.value : null
   const ask = wbSpeechAsk(body)
   if (ask.error) return wbErrorResponse(400, ask.error)
-  wbLiveUpdate(control.live, { kind: 'tts', model: 'workbuddy-tts', requestedModel: String((body && body.model) || 'workbuddy-tts'), stream: false, outputChars: 0 })
-  const answer = await wbRelayLoop(event, { model: 'workbuddy-tts' }, control, {
+  if (control.cancelled) return wbErrorResponse(504, 'Speech request body timed out')
+  const headers = control.speechHeaders = { 'content-type': ask.format === 'pcm' ? 'audio/pcm' : 'audio/wav', 'cache-control': 'no-cache' }
+  const { siteId } = await wbForwardPick(body, event.path || '')
+  const model = siteId ? siteId + ':workbuddy-tts' : 'workbuddy-tts'
+  wbLiveUpdate(control.live, { kind: 'tts', model: 'workbuddy-tts', requestedModel: String(body.model || 'workbuddy-tts'), stream: false, outputChars: 0 })
+  const answer = await wbRelayLoop(event, { model }, control, {
     scopeModel: 'audio:tts',
     blockModel: 'tts',
     liveModel: 'workbuddy-tts',
@@ -1099,9 +1117,9 @@ async function wbRelaySpeech(event, method, control) {
           if (!got.pcm.length) return { refusal: null, answer: wbErrorResponse(502, 'TTS upstream returned no audio data') }
           for (const b of got.pcm) pcm.push(b)
         }
-        const out = wbTtsAnswer(pcm, ask.format)
-        if (out.bytes.length > 780000) return { refusal: null, answer: wbErrorResponse(502, '音频超过沙盒单次返回上限（约 780 KB）；请缩短文本') }
-        return { answer: { status: 200, headers: { 'content-type': out.contentType, 'cache-control': 'no-cache' }, body: { base64: wbBytesToBase64(out.bytes) } } }
+        const bytes = wbTtsAnswer(pcm, ask.format)
+        if (bytes.length > 780000) return { refusal: null, answer: wbErrorResponse(502, '音频超过沙盒单次返回上限（约 780 KB）；请缩短文本') }
+        return { answer: { status: 200, headers, body: { base64: wbBytesToBase64(bytes) } } }
       } catch (e) {
         return { answer: wbErrorResponse(e.network ? 502 : e.status || 502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account)) }
       }
@@ -1166,8 +1184,10 @@ async function wbRelayTranscribe(event, method, control) {
   if (parsedIn.error) return wbErrorResponse(parsedIn.status || 400, parsedIn.error)
   const built = wbAsrMultipartBase64(parsedIn)
   if (!built) return wbErrorResponse(413, '音频超过沙盒单次上传上限（约 1 MB）')
-  wbLiveUpdate(control.live, { kind: 'asr', model: 'workbuddy-transcribe', requestedModel: 'workbuddy-transcribe', stream: false })
-  const answer = await wbRelayLoop(event, { model: 'workbuddy-transcribe' }, control, {
+  const { siteId } = await wbForwardPick(parsedIn, event.path || '')
+  const model = siteId ? siteId + ':workbuddy-transcribe' : 'workbuddy-transcribe'
+  wbLiveUpdate(control.live, { kind: 'asr', model: 'workbuddy-transcribe', requestedModel: parsedIn.model || 'workbuddy-transcribe', stream: false })
+  const answer = await wbRelayLoop(event, { model }, control, {
     scopeModel: 'audio:asr',
     blockModel: 'transcribe',
     liveModel: 'workbuddy-transcribe',
@@ -1295,6 +1315,7 @@ async function wbRelayDispatch(event, path, method, control) {
   }
   const job = run()
   const videoSubmit = method === 'POST' && /^\/v1\/videos(?:\/generations)?\/?$/.test(path)
+  const speech = method === 'POST' && /^\/v1\/audio\/speech\/?$/.test(path)
   const headers = responses && control.responses.stream ? WB_RESPONSES_SSE : responses || videoSubmit ? { 'content-type': 'application/json' } : {}
   const streamError = (answer) => responses && control.responses.stream && !answer.more && answer.status >= 400
   const asStreamError = (answer) => ({ ...answer, headers: { ...answer.headers, ...WB_RESPONSES_SSE }, body: wbResponsesFailure(answer) })
@@ -1307,13 +1328,18 @@ async function wbRelayDispatch(event, path, method, control) {
         if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
         return resolve(wbAnthropicError(504, 'WorkBuddy 响应头等待超时'))
       }
+      if (speech && !control.speechHeaders) {
+        control.cancelled = true
+        return resolve(wbErrorResponse(504, 'Speech request body timed out'))
+      }
       // Slow path: acknowledge now, deliver in the background.
       job.then(async (answer) => {
+        if (speech && (!answer || answer.status >= 400)) return await wbRelayFailSpeech(event, live, 'Speech generation failed')
         if (!streamError(answer)) return await wbRelayLate(event, answer, live)
         await wbForwardWriteTailThenFinish(event.id, wbResponsesFailure(answer))
         wbLiveEnd(live, answer.status, 'Responses upstream request failed', live.stage)
-      }, (e) => wbRelayLateError(event, e, live)).catch(() => console.error('relay response cleanup failed'))
-      resolve({ status: 200, headers, more: true, __deferred: true })
+      }, (e) => speech ? wbRelayFailSpeech(event, live, 'Speech generation failed') : wbRelayLateError(event, e, live)).catch(() => console.error('relay response cleanup failed'))
+      resolve({ status: 200, headers: speech ? control.speechHeaders : headers, more: true, __deferred: true })
     }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)
   })
   try {

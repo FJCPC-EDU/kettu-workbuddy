@@ -478,6 +478,49 @@ for (const persistent of [false, true]) test(`accepted video only retries saving
   assert.equal(submissions, 1)
 })
 
+test('a transient account read preserves the stored video ticket and duplicate guard', async () => {
+  const account = makeAccount()
+  let submissions = 0, polls = 0
+  const p = await boot({ accounts: [account], open: async (url, init) => {
+    if (pathOf(url) === '/v2/videos/generations') {
+      submissions++
+      return { status: 200, body: '{"code":0,"data":{"id":"fixture-existing-ticket"}}' }
+    }
+    polls++
+    assert.equal(pathOf(url), '/v2/videos/tasks')
+    assert.deepEqual(JSON.parse(init.body), { task_id: 'fixture-existing-ticket' })
+    return { status: 200, body: '{"code":0,"data":{"status":"running"}}' }
+  } })
+  const [submitted] = await p.emit('network.request', videoReq('fixture-before-read-failure'))
+  assert.equal(submitted.status, 202)
+  const id = JSON.parse(submitted.body).id
+  const orig = p.kettu.call
+  let refused = 0
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'storage.get' && args[0] === 'account:' + account.id && refused === 0) {
+      refused++
+      throw Error('fixture storage read failed')
+    }
+    return orig(name, ...args)
+  }
+  const poll = async () => {
+    const [answer] = await p.emit('network.request', { method: 'GET', path: '/v1/videos/' + id, id: 'fixture-existing-poll' })
+    return JSON.parse(answer.body).status
+  }
+  assert.equal(await poll(), 'queued')
+  assert.equal(refused, 1)
+  assert.equal(polls, 0)
+  assert.equal(p.store.get('media-tasks')[0].status, 'queued')
+  assert.equal(p.store.get('media-tasks')[0].upstreamId, 'fixture-existing-ticket')
+  const [retry] = await p.emit('network.request', videoReq('fixture-identical-retry'))
+  assert.equal(retry.status, 202)
+  assert.equal(JSON.parse(retry.body).id, id)
+  p.clock.now += 11000
+  assert.equal(await poll(), 'in_progress')
+  assert.equal(polls, 1)
+  assert.equal(submissions, 1)
+})
+
 test('a durable video ticket pauses while its original account expires and resumes after sign-in', async () => {
   const account = makeAccount()
   let submissions = 0, polls = 0

@@ -554,9 +554,8 @@ function wbWavHeader(pcmLength, rate) {
 
 /** The OpenAI-shaped response bytes for a TTS clip: pcm at 24 kHz for "pcm", WAV (16 kHz) for every other format. */
 function wbTtsAnswer(pcm, format) {
-  if (format === 'pcm') return { bytes: wbResamplePcm(pcm, WB_TTS_SAMPLE_RATE, WB_PCM_OUT_RATE), contentType: 'audio/pcm' }
-  const header = wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE)
-  return { bytes: header.concat(pcm), contentType: 'audio/wav' }
+  if (format === 'pcm') return wbResamplePcm(pcm, WB_TTS_SAMPLE_RATE, WB_PCM_OUT_RATE)
+  return wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE).concat(pcm)
 }
 
 function wbTtsHeaders(account, site) {
@@ -601,7 +600,7 @@ function wbParseAsrInput(event, rawBody) {
     if (bytes.length > WB_ASR_MAX_BYTES) return { error: '音频超过 ' + (WB_ASR_MAX_BYTES / 1048576) + ' MB 上限', status: 413 }
     const mime = typeof body.mime === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(body.mime) ? body.mime : 'audio/wav'
     const filename = typeof body.filename === 'string' && body.filename ? body.filename.replace(/["\r\n]/g, '_') : 'audio.wav'
-    return { bytes: bytes, mime: mime, filename: filename, responseFormat: fmt }
+    return { bytes: bytes, mime: mime, filename: filename, responseFormat: fmt, model: body.model }
   }
   if (ctype.indexOf('audio/') === 0 || ctype.indexOf('application/octet-stream') === 0) {
     const bytes = rawBody && rawBody.bytes ? rawBody.bytes : wbBase64ToBytes(String(rawBody && rawBody.base64 || ''))

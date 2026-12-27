@@ -386,7 +386,7 @@ function wbMcpToolDefs(summary) {
         const site = wbMcpSiteArg(args.site)
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
         const format = String(args.format || 'wav').toLowerCase() === 'pcm' ? 'pcm' : 'wav'
-        const body = { model: 'workbuddy-tts', input: text, response_format: format }
+        const body = { model: wbMcpModelArg('workbuddy-tts', site), input: text, response_format: format }
         const r = await wbMcpRelay('/v1/audio/speech', body, 'POST', (event, control) => wbRelaySpeech(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)
         const mime = String((r.answer.headers && (r.answer.headers['content-type'] || r.answer.headers['Content-Type'])) || (format === 'pcm' ? 'audio/pcm' : 'audio/wav'))
@@ -414,7 +414,9 @@ function wbMcpToolDefs(summary) {
       },
       async run(args) {
         if (typeof args.audio !== 'string' || !args.audio.trim()) return wbMcpToolError('audio 必填（base64 或 data URL）')
-        const body = { audio: args.audio, response_format: 'json' }
+        const site = wbMcpSiteArg(args.site)
+        if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
+        const body = { model: wbMcpModelArg('workbuddy-transcribe', site), audio: args.audio, response_format: 'json' }
         if (typeof args.filename === 'string' && args.filename) body.filename = args.filename
         if (typeof args.mime === 'string' && args.mime) body.mime = args.mime
         const r = await wbMcpRelay('/v1/audio/transcriptions', body, 'POST', (event, control) => wbRelayTranscribe(event, 'POST', control))
@@ -444,7 +446,7 @@ function wbMcpToolDefs(summary) {
         if (Array.isArray(args.input) && args.input.length > WB_MCP_MAX_INPUTS) return wbMcpToolError('input 最多 ' + WB_MCP_MAX_INPUTS + ' 条')
         const site = wbMcpSiteArg(args.site)
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
-        const model = wbMcpModelArg(args.model, site) || 'bge-m3'
+        const model = wbMcpModelArg(String(args.model || '').trim() || WB_EMBEDDING_MODEL, site)
         const body = { model: model, input: args.input }
         const r = await wbMcpRelay('/v1/embeddings', body, 'POST', (event, control) => wbRelayEmbeddings(event, 'POST', control), (answer, live) => {
           if (!live || answer.status >= 400) return

@@ -306,6 +306,31 @@ test('video: submit returns a task id at once, get polls to completion and credi
   assert.equal(missing.result.isError, true)
 })
 
+for (const [tool, args, path, payload] of [
+  ['workbuddy_tts', { text: 'Fixture speech' }, '/agenttool/v1/tts', 'event: audio\ndata: AQIDBA==\n\n'],
+  ['workbuddy_transcribe', { audio: 'AQIDBA==' }, '/agenttool/v1/asr', '{"code":0,"text":"Fixture transcript"}'],
+  ['workbuddy_embed', { input: 'Fixture embedding' }, '/v2/embeddings', '{"code":0,"data":[{"embedding":[0.5]}]}'],
+]) test(`${tool} pins the default service to the explicit site without fallback`, async () => {
+  const cn = makeAccount()
+  const intl = makeAccount({ id: 'fixture-service-intl', site: 'workbuddy-ai' })
+  const sent = []
+  const record = (url) => sent.push([new URL(url).hostname, pathOf(url)])
+  const transport = {
+    open: async (url) => { record(url); return { status: 200, body: payload } },
+    start: async (url) => { record(url); return { handle: 'fixture-asr-upload' } },
+    finish: async () => ({ status: 200, body: payload }),
+  }
+  const p = await boot({ accounts: [cn, intl], ...transport })
+  const selected = await callTool(p, tool, { ...args, site: 'workbuddy-ai' })
+  assert.ok(!selected.result.isError, JSON.stringify(selected.result))
+  assert.deepEqual(sent, [['www.workbuddy.ai', path]])
+  const unavailable = await boot({ accounts: [cn], ...transport })
+  const missing = await callTool(unavailable, tool, { ...args, site: 'workbuddy-ai' })
+  assert.equal(missing.result.isError, true)
+  assert.match(missing.result.content[0].text, /HTTP 503/)
+  assert.deepEqual(sent, [['www.workbuddy.ai', path]], 'no paid request to the other version')
+})
+
 test('workbuddy_tts returns audio content; workbuddy_transcribe returns the transcript; workbuddy_embed returns vectors and tokens', async () => {
   const ttsSse = 'event: audio\ndata: ' + Buffer.from([1, 2, 3, 4]).toString('base64') + '\n\nevent: speech.audio.done\ndata: {}\n\n'
   let ttsSent = null
