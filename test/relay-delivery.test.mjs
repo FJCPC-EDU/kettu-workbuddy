@@ -80,6 +80,65 @@ test('transcription does not commit a success header or submit while its format 
   assert.ok(!p.requests.some((r) => r.start || r.open))
 })
 
+const asrUpload = 'fixture-cancellable-upload'
+const asrResult = { status: 200, body: JSON.stringify({ code: 0, text: 'Fixture transcript' }) }
+
+for (const boundary of ['headers', 'start', 'first-write', 'last-write']) test(`plain transcription deadline cancels upload at ${boundary}`, async () => {
+  let enter, release
+  const entered = new Promise((resolve) => { enter = resolve })
+  const gate = new Promise((resolve) => { release = resolve })
+  const hold = async () => { enter(); await gate }
+  const p = await boot({
+    start: async () => { if (boundary === 'start') await hold(); return { handle: asrUpload } },
+    write: async (handle) => { if (handle === asrUpload && boundary.endsWith('-write')) await hold() },
+    finish: async () => asrResult,
+  })
+  if (boundary === 'headers') {
+    const call = p.kettu.call
+    p.kettu.call = async (name, ...args) => {
+      if (name === 'random.bytes' && args[0] === 16) await hold()
+      return call(name, ...args)
+    }
+  }
+  const id = 'fixture-cancelled-listener'
+  const audio = Buffer.alloc(boundary === 'first-write' ? 65536 : 32, 13).toString('base64')
+  const pending = send(p, id, asrPath, { audio, response_format: 'text' })
+  try {
+    assert.equal(await Promise.race([entered.then(() => 'held'), pending.then(() => 'answered')]), 'held')
+    const answer = await pending
+    assert.equal(answer.status, 504)
+    assert.equal(answer.more, undefined)
+    assert.equal(answer.headers['content-type'], 'application/json')
+    assert.equal(JSON.parse(answer.body).error.code, 'transcription_timeout')
+    if (boundary.endsWith('-write')) assert.deepEqual(p.closed, [asrUpload], 'close even while the write is blocked')
+  } finally { release() }
+  await p.settle()
+  const uploadStarts = p.requests.filter((r) => r.start)
+  assert.equal(uploadStarts.length, boundary === 'headers' ? 0 : 1, 'no late or repeated upload')
+  assert.deepEqual(p.closed, boundary === 'headers' ? [] : [asrUpload], 'close an unfinished upload once')
+  assert.deepEqual(p.writes.map((w) => w.handle), boundary.endsWith('-write') ? [asrUpload] : [], 'no further chunk or late transcript')
+  assert.deepEqual(p.finishes, [], 'neither submit an incomplete upload nor finish a downstream continuation')
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'failed')
+  await p.waitFor(() => p.store.get('credit-daily')?.metrics?.failed === 1)
+  assert.equal(p.store.get('forward-live')[0].status, 504)
+  assert.equal(p.store.get('credit-daily').calls.total, 0)
+})
+
+test('plain transcription submits all multipart chunks exactly once before returning text', async () => {
+  const audio = Buffer.alloc(65536, 13)
+  const p = await boot({ start: async () => ({ handle: asrUpload }), finish: async () => asrResult })
+  const answer = await send(p, 'fixture-completed-listener', asrPath, { audio: audio.toString('base64'), response_format: 'text' })
+  assert.deepEqual(answer, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Fixture transcript' })
+  assert.equal(p.requests.filter((r) => r.start).length, 1)
+  assert.deepEqual(p.finishes.map((f) => f.handle), [asrUpload])
+  assert.deepEqual(p.closed, [])
+  assert.ok(p.writes.length > 1)
+  assert.ok(p.writes.every((w) => w.handle === asrUpload && w.data.length % 4 === 0))
+  assert.ok(Buffer.concat(p.writes.map((w) => Buffer.from(w.data, 'base64'))).includes(audio))
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  await p.waitFor(() => p.store.get('credit-daily')?.calls?.total === 1)
+})
+
 for (const refuse of [false, true]) test(`fast 1.4 MB embedding batch uses a bounded continuation (refuse=${refuse})`, async () => {
   const data = Array.from({ length: 64 }, (_, index) => ({ index,
     embedding: Array.from({ length: 1024 }, (_, i) => 0.0012345678901234567 + (i + index * 1024) * 1e-20) }))

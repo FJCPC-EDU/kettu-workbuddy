@@ -80,22 +80,32 @@ async function wbRelayImageBase64(url) {
 }
 
 /** Sends one JSON POST and reads the whole (bounded) answer; HTTP >= 400 is returned, not thrown. */
-async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch) {
+async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch, control) {
   const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
   const chunked = typeof payload !== 'string' && (body.length > 900000 || JSON.stringify(body).length > 900000 || wbForwardBytes(body) > 900000)
   if (beforeDispatch) await beforeDispatch()
+  wbForwardCheck(control)
   let handleOpen = null
+  const closeUpload = () => {
+    const handle = handleOpen
+    handleOpen = null
+    if (handle) return kettu.call('network.close', handle).catch(() => {})
+  }
   let res
   try {
     if (typeof payload === 'string') {
-      // Raw body (multipart written as base64, or text): stream it with network.start/write.
+      // Multipart bytes are decoded per write; split on base64 quartets.
       const started = await kettu.call('network.start', url, { method: 'POST', headers: headers })
       handleOpen = started && started.handle
+      wbForwardCheck(control)
       if (!handleOpen) throw wbErr('无法开始上传')
-      // Each chunk is independently decoded by the host; split on base64 quartets.
+      if (control) control.closeUpload = closeUpload
       for (let i = 0; i < payload.length; i += WB_FORWARD_PART) {
-        await kettu.call('network.write', handleOpen, payload.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' })
+        if (await kettu.call('network.write', handleOpen, payload.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' }) === false) throw wbErr('上传写入失败')
+        wbForwardCheck(control)
       }
+      // After handing the complete body to finish, cancellation cannot undo submission.
+      if (control) control.closeUpload = null
       res = await kettu.call('network.finish', handleOpen, { timeoutMs: Math.min(60000, timeoutMs || 30000) })
     } else if (chunked) {
       const started = await kettu.call('network.start', url, { method: 'POST', headers })
@@ -107,8 +117,15 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch)
       res = await kettu.call('network.open', url, { method: 'POST', headers: headers, body: body, timeoutMs: Math.min(60000, timeoutMs || 30000) })
     }
   } catch (e) {
-    if (handleOpen) await kettu.call('network.close', handleOpen).catch(() => {})
+    await closeUpload()
+    wbForwardCheck(control)
     throw wbErr('网络请求失败：' + (e && e.message ? e.message : String(e)), { network: true })
+  } finally {
+    if (control) control.closeUpload = null
+  }
+  if (control?.cancelled) {
+    if (res?.handle) await kettu.call('network.close', res.handle).catch(() => {})
+    wbForwardCheck(control)
   }
   if (!res || !res.status) throw wbErr('WorkBuddy 没有返回响应', { network: true, status: 0 })
   let text = typeof res.body === 'string' ? res.body : ''
@@ -155,7 +172,8 @@ async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
     const headers = await wbRelayHeaders(site, a, req.model || '', kind)
     if (req.multipart) headers['Content-Type'] = req.multipart
     const sendPayload = req.raw ? req.raw : req.payload
-    const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before)
+    const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before, req.control)
+    wbForwardCheck(req.control)
     if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
       if (dispatch) await dispatch.refused()
       renewed = true
@@ -380,10 +398,25 @@ function wbAnthropicJoinEvent(st, ev) {
       st.stopSequence = ev.delta.stop_sequence
     }
     if (ev.usage) {
-      if (typeof ev.usage.output_tokens === 'number') st.usage.output_tokens = ev.usage.output_tokens
-      if (typeof ev.usage.input_tokens === 'number') st.usage.input_tokens = ev.usage.input_tokens
+      // These are cumulative snapshots; omitted counters keep their earlier values.
+      for (const key of ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']) {
+        if (typeof ev.usage[key] === 'number') st.usage[key] = ev.usage[key]
+      }
     }
   }
+}
+
+function wbAnthropicLocalUsage(usage) {
+  const count = (key) => {
+    const n = wbLiveNumber(usage[key])
+    return n >= 0 ? n : undefined
+  }
+  const input = count('input_tokens'), created = count('cache_creation_input_tokens'), cached = count('cache_read_input_tokens')
+  const prompt = input !== undefined || created !== undefined || cached !== undefined
+    ? (input ?? 0) + (created ?? 0) + (cached ?? 0) : undefined
+  const completion = count('output_tokens')
+  const total = prompt !== undefined || completion !== undefined ? (prompt ?? 0) + (completion ?? 0) : undefined
+  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total, cached_tokens: cached }
 }
 
 function wbAnthropicJoinFinish(st) {
@@ -462,7 +495,7 @@ function wbRelayStreamRespond(event, opts, account, live) {
         await wbForwardWriteTailThenFinish(event.id, streaming ? 'event: error\ndata: ' + error + '\n\n' : error)
       }
     } finally {
-      const usage = { prompt_tokens: join.usage.input_tokens, completion_tokens: join.usage.output_tokens }
+      const usage = wbAnthropicLocalUsage(join.usage)
       wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage })
       if (failure) { wbForwardCountFailure(live); wbForwardStats.lastError = failure }
       else { wbForwardStats.finished++; wbForwardStats.lastError = '' }
@@ -1195,7 +1228,7 @@ async function wbRelayTranscribe(event, method, control) {
       try {
         const res = await wbRelayAuthed(account, 'speech', async (a, st) => {
           wbForwardCheck(control)
-          return { url: st.endpoint + '/agenttool/v1/asr', raw: built.base64, multipart: built.contentType, timeoutMs: 50000 }
+          return { url: st.endpoint + '/agenttool/v1/asr', raw: built.base64, multipart: built.contentType, timeoutMs: 50000, control }
         })
         wbForwardCheck(control)
         if (res.status >= 400) {
@@ -1339,6 +1372,7 @@ async function wbRelayDispatch(event, path, method, control) {
       if (transcribe && plainTranscription()) {
         // A plain-text 200 body cannot distinguish a late error from transcript text.
         control.cancelled = true
+        control.closeUpload?.()
         return resolve(wbErrorResponse(504, 'Transcription did not finish before the response deadline', { code: 'transcription_timeout' }))
       }
       const headers = responseHeaders()

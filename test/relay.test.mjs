@@ -663,6 +663,36 @@ const messagesStart = messagesFrame('message_start', { message: { id: 'fixture-m
 const messagesDelta = messagesFrame('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } })
 const messagesStop = messagesFrame('message_stop')
 
+for (const stream of [false, true]) for (const cached of [false, true]) test(`Messages keeps partial cumulative usage (stream=${stream}, cached=${cached})`, async () => {
+  const start = cached ? messagesFrame('message_start', { message: { id: 'fixture-message',
+    usage: { input_tokens: 5, cache_creation_input_tokens: 8, cache_read_input_tokens: 100, output_tokens: 1 } } }) : messagesStart
+  const updates = cached ? [
+    messagesFrame('message_delta', { delta: {}, usage: { input_tokens: 7, cache_creation_input_tokens: 40, output_tokens: 2 } }),
+    messagesFrame('message_delta', { delta: {}, usage: { input_tokens: 7, cache_creation_input_tokens: null, cache_read_input_tokens: 100 } }),
+  ] : []
+  const chunks = [start, ...updates, messagesDelta, messagesStop]
+  const wire = chunks.join('')
+  const p = await boot({ prefs: { registerProviders: false }, timeoutCap: 300,
+    open: async () => ({ status: 200, handle: 'fixture-usage-up' }),
+    read: async () => ({ data: chunks.shift(), done: !chunks.length }) })
+  const id = 'fixture-usage-down'
+  const [answer] = await p.emit('network.request', { method: 'POST', path: '/v1/messages', id, body: messagesBody(stream) })
+  assert.equal(answer.more, true)
+  assert.equal(answer.headers['content-type'], stream ? 'text/event-stream' : 'application/json')
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  if (stream) assert.equal(writeText(p), wire, 'SSE replies are not rewritten')
+  else assert.deepEqual(JSON.parse(writeText(p)).usage, { input_tokens: 7, output_tokens: 3,
+    ...(cached ? { cache_creation_input_tokens: 40, cache_read_input_tokens: 100 } : {}) })
+  const { usage } = p.store.get('forward-live')[0]
+  const expected = { prompt: cached ? 147 : 7, completion: 3, total: cached ? 150 : 10, cached: cached ? 100 : 0 }
+  assert.deepEqual({ prompt: usage.prompt_tokens, completion: usage.completion_tokens,
+    total: usage.total_tokens, cached: usage.cached_tokens ?? 0 }, expected)
+  await p.waitFor(() => p.store.get('credit-daily')?.calls?.total === 1)
+  const ledger = p.store.get('credit-daily')
+  assert.equal(ledger.tokens.total, expected.total)
+  assert.deepEqual(ledger.metrics.tokens, expected)
+})
+
 test('W02 Messages owns its live row until the final bytes are delivered', async () => {
   let releaseRead, releaseWrite
   const heldRead = new Promise((resolve) => { releaseRead = resolve })
