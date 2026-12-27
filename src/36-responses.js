@@ -70,7 +70,7 @@ function wbResponsesToChat(body) {
   }
   if (body.tool_choice != null) {
     if (['auto', 'none', 'required'].includes(body.tool_choice)) chat.tool_choice = body.tool_choice
-    else if (body.tool_choice.type === 'function' && typeof (body.tool_choice.function || body.tool_choice).name === 'string') chat.tool_choice = { type: 'function', function: { name: (body.tool_choice.function || body.tool_choice).name } }
+    else if (body.tool_choice.type === 'function') invalid('Named function tool_choice is not supported by the WorkBuddy Responses bridge; use auto, none, or required')
     else invalid('Unsupported Responses tool_choice')
   }
   if (typeof body.parallel_tool_calls === 'boolean') chat.parallel_tool_calls = body.parallel_tool_calls

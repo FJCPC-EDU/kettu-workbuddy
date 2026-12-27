@@ -87,6 +87,43 @@ test('Responses rejects unsupported content, tools, missing or orphaned function
 })
 
 for (const stream of [true, false]) {
+  test(`Responses rejects named and unsupported tool_choice before upstream, stream=${stream}`, async () => {
+    const p = await boot({ open: async () => { assert.fail('unsupported choice must not reach upstream') } })
+    for (const [i, tool_choice] of [
+      { type: 'function', name: option.name }, { type: 'function', function: { name: option.name } },
+      { type: 'allowed_tools', mode: 'required', tools: [option] }, 'sometimes',
+    ].entries()) {
+      const answer = await send(p, 'fixture-choice-invalid-' + i, { stream, tool_choice })
+      assert.equal(answer.status, 400)
+      assert.match(JSON.parse(answer.body).error.message, i < 2 ? /named function tool_choice is not supported/i : /unsupported responses tool_choice/i)
+    }
+    assert.equal(p.requests.filter((r) => r.open).length, 0)
+  })
+
+  for (const tool_choice of ['auto', 'none', 'required']) test(`Responses preserves ${tool_choice} through renewal, stream=${stream}`, async () => {
+    const payloads = []
+    const p = await boot({
+      fetch: async (url) => url.includes('/auth/token/refresh') ? apiResponse({ accessToken: 'fixture-new-access', refreshToken: 'fixture-new-refresh', expiresIn: 3600 }) : apiResponse({}),
+      open: async (_, init) => {
+        payloads.push(JSON.parse(init.body))
+        return payloads.length === 1
+          ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, handle: 'fixture-refusal' }
+          : { status: 200, handle: 'fixture-retry' }
+      },
+      read: async (h) => ({ data: h === 'fixture-refusal' ? 'invalid_token' : packet({ content: 'Fixture result' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+    })
+    const id = 'fixture-choice-retry'
+    const answer = await send(p, id, { stream, tool_choice })
+    assert.equal(answer.status, 200)
+    const wire = await final(p, id)
+    assert.equal(stream ? events(wire).at(-1).response.output_text : JSON.parse(wire).output_text, 'Fixture result')
+    assert.equal(payloads.length, 2)
+    for (const payload of payloads) {
+      assert.equal(payload.tool_choice, tool_choice)
+      assert.equal(payload.tools[0].function.name, option.name)
+    }
+  })
+
   for (const result of ['valid', 'rejected', 'truncated']) test(`Responses after the listener deadline: ${result}, stream=${stream}`, async () => {
     const open = gate()
     const p = await boot({

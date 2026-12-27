@@ -354,8 +354,12 @@ func (p *Proxy) handler(upstream *url.URL, transport *http.Transport) http.Handl
 					flusher.Flush()
 				}
 			}
+			if readErr == io.EOF {
+				return
+			}
 			if readErr != nil {
-				break
+				// Do not write a final chunk that makes a broken upstream body look complete.
+				panic(http.ErrAbortHandler)
 			}
 		}
 	})

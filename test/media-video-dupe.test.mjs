@@ -36,6 +36,7 @@ async function boot(opts = {}) {
     write: opts.write,
     finish: opts.finish,
     timeoutCap: opts.timeoutCap,
+    now: opts.now,
   })
   await p.settle()
   return p
@@ -302,11 +303,15 @@ test('video hash failure fails closed and a legacy task without build or full fi
   assert.equal(opens, 0)
 })
 
-test('an ambiguous video submission blocks an identical retry after reload without a second paid call', async () => {
+for (const failure of ['broken body', 'transport error', 'HTTP 408']) test(`an ambiguous video submission (${failure}) blocks an identical retry after reload`, async () => {
   let opens = 0
-  const open = async () => { opens++; return { status: 200, handle: 'fixture-malformed' } }
+  const open = async () => {
+    opens++
+    if (failure === 'transport error') throw Object.assign(Error('fixture connection lost'), { status: 401 })
+    return { status: failure === 'HTTP 408' ? 408 : 200, handle: 'fixture-malformed' }
+  }
   const p = await boot({ open, read: async () => ({ data: '{}', done: true }) })
-  assert.equal((await p.emit('network.request', videoReq('fixture-uncertain')))[0].status, 502)
+  assert.equal((await p.emit('network.request', videoReq('fixture-uncertain')))[0].status, failure === 'HTTP 408' ? 408 : 502)
   assert.equal(p.store.get('media-tasks')[0].submit_uncertain, true)
   const afterRestart = await boot({ storage: Object.fromEntries(p.store), open })
   const [again] = await afterRestart.emit('network.request', videoReq('fixture-uncertain-retry'))
@@ -314,6 +319,76 @@ test('an ambiguous video submission blocks an identical retry after reload witho
   assert.equal(opens, 1)
 })
 
+
+for (const failCleanup of [false, true]) test(`unsent video releases its reservation after renewal fails, cleanup fails=${failCleanup}`, async () => {
+  const account = makeAccount()
+  const catalog = catalogFetch()
+  let opens = 0, renewals = 0, failRenewal = true
+  const transport = {
+    fetch: async (url) => {
+      if (!url.endsWith('/auth/token/refresh')) return catalog(url)
+      renewals++
+      if (failRenewal) throw Error('fixture renewal unavailable')
+      return apiResponse({ accessToken: 'fixture-fresh-access', refreshToken: 'fixture-fresh-refresh', expiresIn: 3600 })
+    },
+    open: async () => { opens++; return { status: 200, handle: 'fixture-recovered-submit' } },
+    read: async () => ({ data: '{"code":0,"data":{"id":"fixture-recovered-task"}}', done: true }),
+  }
+  const p = await boot({ accounts: [account], ...transport })
+  const [models] = await p.emit('network.request', { id: 'fixture-model-cache', method: 'GET', path: '/v1/media/models' })
+  assert.ok(JSON.parse(models.body).data.some((row) => row.model === 'kling-video-v3'))
+  p.store.set('account:' + account.id, { ...account, expires: p.clock.now + 1000 })
+  const orig = p.kettu.call
+  p.kettu.call = async (name, ...args) => {
+    if (failCleanup && name === 'storage.set' && args[0] === 'media-tasks' && args[1].length === 0) return false
+    return orig(name, ...args)
+  }
+  const [failed] = await p.emit('network.request', videoReq('fixture-renewal-failure'))
+  assert.equal(failed.status, 401, failed.body)
+  assert.ok(renewals > 0)
+  assert.equal(opens, 0)
+  const reserved = p.store.get('media-tasks')
+  assert.equal(reserved.length, failCleanup ? 1 : 0)
+  if (failCleanup) assert.equal(reserved[0].submit_dispatched, false)
+  const [list] = await p.emit('network.request', { id: 'fixture-unsent-list', method: 'GET', path: '/v1/media/tasks' })
+  assert.deepEqual(JSON.parse(list.body).data, [])
+  failRenewal = false
+  const recovered = failCleanup ? await boot({ storage: Object.fromEntries(p.store), ...transport }) : p
+  const [[first], [second]] = await Promise.all([
+    recovered.emit('network.request', videoReq('fixture-renewal-retry')),
+    recovered.emit('network.request', videoReq('fixture-renewal-overlap')),
+  ])
+  assert.equal(first.status, 202, first.body)
+  assert.equal(second.status, 202, second.body)
+  assert.equal(JSON.parse(first.body).id, JSON.parse(second.body).id)
+  assert.equal(opens, 1)
+})
+
+test('a confirmed invalid_token refusal is released before trying another video transport', async () => {
+  const catalog = catalogFetch()
+  let opens = 0
+  const p = await boot({
+    fetch: async (url) => url.endsWith('/auth/token/refresh')
+      ? apiResponse({ accessToken: 'fixture-refreshed', refreshToken: 'fixture-refresh', expiresIn: 3600 }) : catalog(url),
+    open: async () => (++opens === 1
+      ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: 'invalid_token' }
+      : { status: 200, body: '{"code":0,"data":{"id":"fixture-confirmed-task"}}' }),
+  })
+  const orig = p.kettu.call
+  let refuseDispatch = true
+  p.kettu.call = async (name, ...args) => {
+    if (refuseDispatch && opens === 1 && name === 'storage.set' && args[0] === 'media-tasks' && args[1].some((t) => t.submit_dispatched)) return false
+    return orig(name, ...args)
+  }
+  const [failed] = await p.emit('network.request', videoReq('fixture-refused-submit'))
+  assert.equal(failed.status, 503, failed.body)
+  assert.deepEqual(p.store.get('media-tasks'), [])
+  assert.equal(opens, 1)
+  refuseDispatch = false
+  const [retry] = await p.emit('network.request', videoReq('fixture-refused-retry'))
+  assert.equal(retry.status, 202, retry.body)
+  assert.equal(opens, 2)
+})
 
 test('video keeps the durable recovery record if upstream accepts but updating the task ID fails', async () => {
   let opens = 0

@@ -47,6 +47,7 @@ const wbCreditLedger = wbLedger(WB_CREDIT_DAILY_KEY, WB_LIVE_PERSIST_DELAY, asyn
     const old = wbCreditNormalize(saved, saved.day)
     wbCreditArchive(old)
     Object.assign(data.days, old.days)
+    data.videoCredits = old.videoCredits
   }
   wbCreditPrune(data, now)
   wbCreditDaily = data
@@ -299,12 +300,14 @@ function wbCreditEmpty(day) {
     accountLabels: {},
     metrics: wbCreditMetrics(),
     days: {},
+    videoCredits: [],
   }
 }
 
 function wbCreditNormalize(raw, day) {
   const out = wbCreditEmpty(day)
   if (!raw || typeof raw !== 'object' || raw.day !== day) return out
+  if (Array.isArray(raw.videoCredits)) out.videoCredits = [...new Set(raw.videoCredits.filter((id) => typeof id === 'string' && id.length && id.length <= 128))].slice(0, WB_MEDIA_MAX_TASKS)
   out.total = wbCreditRound(typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total > 0 ? raw.total : 0)
   out.estimated = wbCreditRound(typeof raw.estimated === 'number' && Number.isFinite(raw.estimated) && raw.estimated > 0 ? raw.estimated : 0)
   out.count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0 ? Math.floor(raw.count) : 0
@@ -471,7 +474,7 @@ function wbCreditCurrent() {
 }
 
 function wbCreditPublic() {
-  const { metrics, ...credit } = wbCreditCurrent()
+  const { metrics, videoCredits, ...credit } = wbCreditCurrent()
   return credit
 }
 
@@ -486,40 +489,56 @@ async function wbCreditTodayLight() {
     const saved = await wbStoreGet(WB_CREDIT_DAILY_KEY, null, true).catch(() => undefined)
     if (saved === undefined) return credit
     if (saved && typeof saved === 'object' && saved.day === day) {
-      const norm = wbCreditNormalize(saved, day)
+      const { videoCredits, ...norm } = wbCreditNormalize(saved, day)
       return norm
     }
   }
   const rows = Array.isArray(wbLiveRows) ? wbLiveRows : await wbStoreGet('forward-live', [])
-  return wbCreditSeed(Array.isArray(rows) ? rows : [], day)
+  const { videoCredits, ...seed } = wbCreditSeed(Array.isArray(rows) ? rows : [], day)
+  return seed
 }
 
-function wbCreditRecord(row, creditOnly) {
+function wbCreditApply(data, safe, creditOnly) {
+  const day = wbDay(wbLiveEndedAt(safe))
+  if (data.day < day) {
+    wbCreditArchive(data)
+    Object.assign(data, wbCreditEmpty(day), { days: data.days, videoCredits: data.videoCredits })
+  }
+  if (data.day === day) {
+    wbCreditAccumulate(data, safe, creditOnly)
+    wbCreditArchive(data)
+  } else if (safe.state === 'done' && safe.credits > 0) {
+    const history = data.days[day] || { total: 0, count: 0 }
+    data.days[day] = { total: wbCreditRound(history.total + safe.credits), count: history.count + 1 }
+  }
+  wbCreditPrune(data, Date.now())
+  return day <= wbDay()
+}
+
+function wbCreditRecord(row) {
   wbLiveEnqueue(async () => {
     const safe = wbLiveSafe(row, wbLiveAccountsCache)
-    await wbCreditLedger.add((data) => {
-      const at = wbLiveEndedAt(safe)
-      const day = wbDay(at), today = wbDay()
-      if (data.day < day) {
-        wbCreditArchive(data)
-        Object.assign(data, wbCreditEmpty(day), { days: data.days })
-      }
-      if (data.day === day) {
-        wbCreditAccumulate(data, safe, creditOnly)
-        wbCreditArchive(data)
-      } else if (safe.state === 'done' && safe.credits > 0) {
-        const history = data.days[day] || { total: 0, count: 0 }
-        data.days[day] = { total: wbCreditRound(history.total + safe.credits), count: history.count + 1 }
-      }
-      wbCreditPrune(data, Date.now())
-      return day <= today
-    }, true)
-    if (creditOnly) wbLiveBroadcastLater()
+    await wbCreditLedger.add((data) => wbCreditApply(data, safe, false), true)
   })
 }
 
-function wbCreditAdd(account, credits, estimated, kind, model, source, tokens, creditOnly) {
-  wbCreditRecord({ accountId: account.id, accountName: account.name, credits: credits, creditSource: estimated ? 'balance-delta' : 'upstream', kind: kind, model: model, source: source, usage: { total_tokens: tokens }, state: 'done', endedAt: Date.now() }, creditOnly)
+async function wbCreditVideoOnce(task, completion) {
+  const safe = wbLiveSafe({ accountId: task.accountId, accountName: task.accountName || task.accountId,
+    model: task.model, source: task.source, kind: 'video', state: 'done', creditSource: 'upstream',
+    credits: completion.credit, endedAt: completion.completed_at * 1000 }, wbLiveAccountsCache)
+  let marked = false
+  const saved = await wbCreditLedger.addDurable((data) => {
+    if (data.videoCredits.includes(task.id)) { marked = true; return false }
+    // Prune only after the task table confirms the row no longer needs recovery.
+    const recoverable = data.videoCredits.filter((id) => wbMediaDurableCompletions.has(id))
+    if (recoverable.length >= WB_MEDIA_MAX_TASKS) return false
+    wbCreditApply(data, safe, true)
+    data.videoCredits = [...recoverable, task.id]
+    marked = true
+    return true
+  })
+  if (saved && marked) wbLiveBroadcastLater()
+  return saved && marked
 }
 
 // ---- usage report (panel "用量" tab): today's credits by account and by model ----
@@ -881,7 +900,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   if (!wbLiveDiagnostic(row)) {
     const final = Object.assign({}, row, patch)
     if (account) final.accountId = account.id
-    wbCreditRecord(final, false)
+    wbCreditRecord(final)
     if (patch.state === 'done') {
       const tokens = wbUsageTokenTotal(final.usage)
       const site = final.site || (account && account.site) || ''

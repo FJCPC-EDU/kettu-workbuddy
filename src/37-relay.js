@@ -17,7 +17,6 @@ let wbMediaTasksLoading = null
 const wbMediaPolls = new Map()
 const wbVideoSubmissions = new Map()
 let wbMediaWrite = Promise.resolve()
-let wbMediaTaskSeq = 0
 
 function wbAnthropicError(status, message, type) {
   const t = type || (status === 401 ? 'authentication_error' : status === 429 ? 'rate_limit_error' : status >= 500 ? 'api_error' : 'invalid_request_error')
@@ -78,8 +77,10 @@ async function wbRelayOpenRead(url, init, maxBytes, binary) {
 }
 
 /** Sends one JSON POST and reads the whole (bounded) answer; HTTP >= 400 is returned, not thrown. */
-async function wbRelayPostJson(url, headers, payload, timeoutMs) {
+async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch) {
   const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
+  const chunked = typeof payload !== 'string' && (body.length > 900000 || JSON.stringify(body).length > 900000 || wbForwardBytes(body) > 900000)
+  if (beforeDispatch) await beforeDispatch()
   let handleOpen = null
   let res
   try {
@@ -93,7 +94,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs) {
         await kettu.call('network.write', handleOpen, payload.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' })
       }
       res = await kettu.call('network.finish', handleOpen, { timeoutMs: Math.min(60000, timeoutMs || 30000) })
-    } else if (body.length > 900000 || JSON.stringify(body).length > 900000 || wbForwardBytes(body) > 900000) {
+    } else if (chunked) {
       const started = await kettu.call('network.start', url, { method: 'POST', headers })
       handleOpen = started && started.handle
       if (!handleOpen) throw wbErr('无法开始上传')
@@ -136,7 +137,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs) {
 }
 
 /** Sends a JSON POST with one 401 invalid_token renewal retry. Returns {status, headers, text, account}. */
-async function wbRelayAuthed(account, kind, buildRequest) {
+async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
   const requestIdentity = wbIdentityOf(account)
   let a = account
   let renewed = false
@@ -151,8 +152,9 @@ async function wbRelayAuthed(account, kind, buildRequest) {
     const headers = await wbRelayHeaders(site, a, req.model || '', kind)
     if (req.multipart) headers['Content-Type'] = req.multipart
     const sendPayload = req.raw ? req.raw : req.payload
-    const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs)
+    const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before)
     if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+      if (dispatch) await dispatch.refused()
       renewed = true
       try {
         a = await wbEnsureFresh(a, { force: true })
@@ -650,11 +652,12 @@ async function wbMediaTasksLoad() {
 
 async function wbMediaTasksRead() {
   const saved = await wbStoreGet(WB_MEDIA_TASKS_KEY, [], true)
-  wbMediaTasksMem = Array.isArray(saved) ? saved.filter((t) => t && t.id) : []
-  // A "submitting" row left in storage means the plugin stopped while the submit request
-  // was in flight: the upstream may already have accepted and billed it (hub media tasks
-  // loads those rows as lost for the same reason).
-  let stale = false
+  const rows = Array.isArray(saved) ? saved.filter((t) => t && t.id) : []
+  wbMediaTrackDurableCompletions(rows)
+  // Only an explicit pre-dispatch marker is safe to discard. Legacy submitting
+  // records may already have reached the upstream.
+  wbMediaTasksMem = rows.filter((t) => t.status !== 'submitting' || t.submit_dispatched !== false)
+  let stale = wbMediaTasksMem.length !== rows.length
   for (const t of wbMediaTasksMem) {
     if (t.status === 'submitting') {
       t.status = 'lost'
@@ -668,7 +671,13 @@ async function wbMediaTasksRead() {
   return wbMediaTasksMem
 }
 
-function wbMediaTasksSave() {
+let wbMediaDurableCompletions = new Set()
+
+function wbMediaTrackDurableCompletions(rows) {
+  wbMediaDurableCompletions = new Set(rows.filter((t) => wbMediaTaskPending(t) && t.completion).map((t) => t.id))
+}
+
+function wbMediaTasksSave(task, patch) {
   const saved = wbMediaWrite.then(async () => {
     const list = wbMediaTasksMem || []
     while (list.length > WB_MEDIA_MAX_TASKS) {
@@ -677,7 +686,11 @@ function wbMediaTasksSave() {
       if (idx < 0) break
       list.splice(idx, 1)
     }
-    return await wbStoreSet(WB_MEDIA_TASKS_KEY, list.map((t) => ({ ...t })))
+    const rows = list.map((t) => t === task ? { ...t, ...patch } : { ...t })
+    if (!await wbStoreSet(WB_MEDIA_TASKS_KEY, rows)) return false
+    wbMediaTrackDurableCompletions(rows)
+    if (task) Object.assign(task, patch)
+    return true
   })
   wbMediaWrite = saved.catch(() => {})
   return saved
@@ -724,8 +737,21 @@ async function wbMediaPollTask(task, { force = false } = {}) {
   return poll
 }
 
+async function wbMediaFinishVideo(task) {
+  const completion = task.completion
+  // Journal the result (including its observed day) before touching the ledger.
+  // The task stays recoverable until the ledger and terminal task writes both succeed.
+  if (completion.credit > 0) {
+    if (!wbMediaDurableCompletions.has(task.id) && !await wbMediaTasksSave()) return task
+    if (!await wbCreditVideoOnce(task, completion).catch(() => false)) return task
+  }
+  await wbMediaTasksSave(task, { ...completion, status: 'completed', progress: 100, completion: null })
+  return task
+}
+
 async function wbMediaPollTaskOnce(task, now) {
   task.lastPollAt = now
+  if (task.completion) return wbMediaFinishVideo(task)
   const account = await wbLoadAccount(task.accountId)
   if (!wbMediaTaskPending(task)) return task
   if (!account || account.expired) {
@@ -761,16 +787,8 @@ async function wbMediaPollTaskOnce(task, now) {
       return task
     }
     if (got.status === 'completed' && got.videos.length) {
-      task.status = 'completed'
-      task.videos = got.videos.slice(0, 8)
-      task.completed_at = Math.floor(now / 1000)
-      task.progress = 100
-      if (typeof got.credit === 'number') {
-        task.credit = got.credit
-        // The submit call was already counted when it returned 202; here the upstream credit
-        // (when it returned one) is added once to today's usage for that account and model.
-        if (got.credit > 0) wbCreditAdd({ id: task.accountId || '', name: task.accountName || task.accountId || '' }, got.credit, false, 'video', task.model, task.source || 'http', 0, true)
-      }
+      task.completion = { videos: got.videos.slice(0, 8), completed_at: Math.floor(Date.now() / 1000), credit: got.credit }
+      return wbMediaFinishVideo(task)
     } else if (got.status === 'failed' || got.status === 'cancelled') {
       task.status = 'failed'
       task.error = got.error || '上游任务失败'
@@ -838,9 +856,11 @@ async function wbRelayVideoSubmit(event, method, control) {
   if (typeof image === 'string' && !wbImageInputOk(image)) return wbErrorResponse(400, 'image 只接受 data:image/*;base64,... 或公网 http(s) URL')
   wbLiveUpdate(control.live, { model: modelRow.id, site: picked.siteId || 'workbuddy', modelRequested: String(body.model || '') })
   const startedAt = Date.now()
-  let fingerprint, tasks
+  let fingerprint, tasks, nonce
   try {
     fingerprint = await wbVideoFingerprint(picked.siteId, modelRow.id, upstreamBody)
+    nonce = await wbRandomHex(24)
+    if (!/^[0-9a-f]{24}$/i.test(nonce)) throw wbErr('无法生成视频任务 ID')
     tasks = await wbMediaTasksLoad()
   } catch (e) { return wbErrorResponse(503, '无法确认视频请求或读取恢复记录；未向上游提交') }
   const retry = wbVideoSubmissions.get(fingerprint)
@@ -857,7 +877,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   if (activeNow.length >= WB_MEDIA_CONCURRENCY) return wbErrorResponse(429, '同时进行的生视频任务已达上限 ' + WB_MEDIA_CONCURRENCY + '，请先等待已有任务完成')
   const createdAt = Math.floor(Date.now() / 1000)
   const placeholder = {
-    id: 'video_' + createdAt.toString(36) + '_' + (++wbMediaTaskSeq).toString(36) + '_' + (Date.now() % 0x100000).toString(36),
+    id: 'video_' + createdAt.toString(36) + '_' + nonce,
     upstreamId: '',
     accountId: '',
     accountName: '',
@@ -879,6 +899,7 @@ async function wbRelayVideoSubmit(event, method, control) {
     error: '',
     completed_at: null,
     submit_fingerprint: fingerprint,
+    submit_dispatched: false,
   }
   tasks.push(placeholder)
   const submit = (async () => {
@@ -899,9 +920,22 @@ async function wbRelayVideoSubmit(event, method, control) {
 }
 
 async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder) {
-  // ambiguous: the upstream may have accepted (and billed) the task even though no task id
-  // reached us (5xx, transport error, unreadable 2xx answer). Clean 4xx rejections are not.
+  // Only a transport handoff can make this attempt uncertain. Persist the boundary
+  // before crossing it, so a reload before renewal/validation finishes is safe.
   let ambiguous = false
+  const dispatch = {
+    before: async () => {
+      if (!await wbMediaTasksSave(placeholder, { submit_dispatched: true })) throw wbErr('无法保存视频恢复记录；未向上游提交', { status: 503 })
+      ambiguous = true
+    },
+    refused: async () => {
+      ambiguous = false
+      if (placeholder.submit_dispatched) {
+        placeholder.submit_dispatched = false
+        await wbMediaTasksSave()
+      }
+    },
+  }
   let answer
   try {
     answer = await wbRelayLoop(event, { model: picked.siteId ? picked.siteId + ':' + modelRow.id : modelRow.id }, control, {
@@ -916,20 +950,21 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
             payload: upstreamBody,
             model: modelRow.id,
             timeoutMs: 45000,
-          }))
+          }), dispatch)
           if (res.status >= 400) {
-            const f = wbRelayStatusError(res, 'video', 'submit')
-            if (res.status >= 500 || f.code === 'UPSTREAM') ambiguous = true
+            // Authentication, validation, routing and quota refusals are definitive;
+            // other responses (e.g. a gateway timeout or conflict) do not prove rejection.
+            const refused = [400, 401, 402, 403, 404, 405, 413, 415, 422, 429].includes(res.status)
+            const f = wbRelayStatusError(res, 'video', refused ? 'submit' : 'response')
+            if (refused) await dispatch.refused()
             const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
             if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal, 'video')
-            // Submission 4xx means no task was created and no credit was spent (rejected).
             const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
             return { refusal: !ambiguous && refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
           }
           const env = wbJsonParse(res.text || '')
           let sub
           try { sub = wbParseVideoSubmission(env.ok ? env.value : null) } catch (e) {
-            ambiguous = true
             return { answer: wbMediaErrAnswer({ code: e.mediaCode || 'UPSTREAM', status: e.status || 502, message: e.message }) }
           }
           const now = Date.now()
@@ -943,13 +978,11 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
           if (target && control.live) wbLiveUpdate(control.live, { accountName: account.name || account.id, uidTail: String(account.uid || '').slice(-6) }, account)
           return { answer: wbMediaJson(202, wbPublicMediaTask(placeholder)) }
         } catch (e) {
-          ambiguous = true
           return { answer: wbErrorResponse(e.network ? 502 : e.status || 502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account)) }
         }
       },
     })
   } catch (e) {
-    ambiguous = true
     answer = wbErrorResponse(e && e.status === 504 ? 504 : 502, 'WorkBuddy 连接失败：' + wbScrubText((e && e.message) || String(e), null))
   }
   if (placeholder.status === 'submitting') {
@@ -981,7 +1014,8 @@ async function wbRelayVideoCancel(event, id, method) {
   const tasks = await wbMediaTasksLoad()
   const task = tasks.find((t) => t.id === id)
   if (!task) return wbErrorResponse(404, 'no such task: ' + id)
-  if (task.status !== 'queued' && task.status !== 'running') return wbErrorResponse(409, '任务已结束，无法取消（当前状态 ' + wbMediaStatusOut(task.status) + '）')
+  if (task.completion) return wbErrorResponse(409, '任务已完成，正在保存结果，无法取消')
+  if (!wbMediaTaskPending(task)) return wbErrorResponse(409, '任务已结束，无法取消（当前状态 ' + wbMediaStatusOut(task.status) + '）')
   task.status = 'cancelled'
   task.error = 'cancelled before polling（上游已受理，仍可能跑完并计费）'
   task.completed_at = Math.floor(Date.now() / 1000)

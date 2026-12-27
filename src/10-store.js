@@ -60,14 +60,14 @@ async function wbStoreSet(key, value, options) {
 // A failed ledger read is not a missing value. Keep queued additions until the real baseline loads;
 // a failed write retains the merged value, not deltas that would be applied twice.
 function wbLedger(key, delay, load) {
-  let value, loading, timer, flushing, dirty = false, failures = 0, retryAt = 0
+  let value, loading, timer, flushing, revision = 0, persisted = 0, failures = 0, retryAt = 0
   const pending = []
   const get = async () => {
     if (value) return value
     if (!loading) loading = load().then(({ data, seed }) => {
       value = data
-      if (seed) dirty = true
-      for (const apply of pending.splice(0)) if (apply(value) !== false) dirty = true
+      if (seed) revision++
+      for (const apply of pending.splice(0)) if (apply(value) !== false) revision++
       return value
     }).finally(() => { loading = null })
     return loading
@@ -87,9 +87,10 @@ function wbLedger(key, delay, load) {
     flushing = (async () => {
       try {
         const data = await get()
-        if (!dirty) return
-        dirty = false
-        if (!await wbStoreSet(key, data)) { dirty = true; throw wbErr('ledger write failed') }
+        const writing = revision
+        if (writing === persisted) return
+        if (!await wbStoreSet(key, data)) throw wbErr('ledger write failed')
+        persisted = writing
         failures = 0
         retryAt = 0
       } catch (e) {
@@ -98,18 +99,27 @@ function wbLedger(key, delay, load) {
       }
     })().finally(() => {
       flushing = null
-      if (dirty || pending.length) schedule()
+      if (revision !== persisted || pending.length) schedule()
     })
     return flushing
   }
   const add = async (apply, immediate) => {
-    if (value) { if (apply(value) !== false) dirty = true }
+    if (value) { if (apply(value) !== false) revision++ }
     else pending.push(apply)
     if (failures >= 5 && Date.now() >= retryAt) failures = 0
     if (immediate || !value) await flush()
     else schedule()
   }
-  return { get: get, add: add, flush: flush, retry: () => (dirty || pending.length) && flush() }
+  const addDurable = async (apply) => {
+    const data = await get()
+    if (apply(data) !== false) revision++
+    const target = revision
+    if (persisted < target) await flush()
+    // An in-flight write may have taken its snapshot before this mutation.
+    if (persisted < target) await flush()
+    return persisted >= target
+  }
+  return { get: get, add: add, addDurable, flush: flush, retry: () => (revision !== persisted || pending.length) && flush() }
 }
 
 async function wbStoreDel(key) {
