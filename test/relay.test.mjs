@@ -281,7 +281,7 @@ test('/v1/audio/speech calls /agenttool/v1/tts, joins SSE PCM and returns WAV', 
     open: async (url, init) => { sent = { url, init }; return { status: 200, handle: 'up-tts', headers: { 'content-type': 'text/event-stream' } } },
     read: async () => ({ data: ttsSse, done: true }),
   })
-  const [answer] = await p.emit('network.request', { id: 'tts-1', method: 'POST', path: '/v1/audio/speech', body: JSON.stringify({ model: 'workbuddy-tts', input: '你好，世界。', voice: 'alloy', response_format: 'wav' }) })
+  const [answer] = await p.emit('network.request', { id: 'tts-1', method: 'POST', path: '/v1/audio/speech', body: JSON.stringify({ model: 'workbuddy-tts', input: '你好，世界。', voice: 'alloy' }) })
   assert.equal(answer.status, 200)
   assert.equal(sent.url, 'https://copilot.tencent.com/agenttool/v1/tts')
   assert.equal(sent.init.headers.Accept, 'text/event-stream')
@@ -345,6 +345,16 @@ for (const failure of ['', 'write', 'generation']) test(`delayed WAV preserves h
   }
 })
 
+test('/v1/audio/speech rejects formats it cannot encode before opening upstream', async () => {
+  const p = await boot({ prefs: { registerProviders: false }, open: async () => assert.fail('unsupported audio format reached upstream') })
+  for (const response_format of ['opus', 'mp3', 'aac', 'flac', null, ['wav']]) {
+    const [answer] = await p.emit('network.request', { id: 'fixture-format', method: 'POST', path: '/v1/audio/speech', body: JSON.stringify({ input: 'Fixture speech', response_format }) })
+    assert.equal(answer.status, 400, answer.body)
+    assert.match(JSON.parse(answer.body).error.message, /use wav \(default\) or pcm/)
+  }
+  assert.equal(p.requests.filter((r) => r.open || r.start).length, 0)
+})
+
 test('/v1/audio/speech pcm output is resampled to 24 kHz and upstream error events fail', async () => {
   const p = await boot({
     prefs: { registerProviders: false },
@@ -391,6 +401,64 @@ test('/v1/audio/transcriptions sends multipart audio and answers json or text', 
   assert.equal(tr.status, 400)
 })
 
+for (const mode of ['text', 'json', 'throw', 'false']) test(`deferred relay writes UTF-8 in order and accounts for delivery: ${mode}`, async () => {
+  const id = 'fixture-late-' + mode
+  const asr = mode === 'text' || mode === 'json'
+  const text = '字'.repeat(65535) + '😀' + '字'.repeat(120000)
+  const result = asr ? JSON.stringify({ code: 0, text }) : '{"code":0,"data":[{"embedding":[1]}],"usage":{"total_tokens":3}}'
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  const p = await boot({ timeoutCap: 50, prefs: { registerProviders: false },
+    start: async () => ({ handle: 'fixture-late-upload' }), finish: async (h) => h === 'fixture-late-upload' ? await held : null,
+    open: async () => await held,
+  })
+  const call = p.kettu.call, sent = []
+  let writing = false, attempts = 0
+  p.kettu.call = async (name, ...args) => {
+    if (args[0] === id && name === 'network.write') {
+      const data = args[1]
+      assert.equal(writing, false)
+      if (Buffer.byteLength(data) > 512 * 1024) throw Error('fixture host byte limit')
+      writing = true
+      try {
+        await new Promise((resolve) => setImmediate(resolve))
+        attempts++
+        if (mode === 'throw') throw Error('fixture write rejected')
+        if (mode === 'false') return false
+        sent.push(Buffer.from(data))
+      } finally { writing = false }
+    }
+    if (args[0] === id && name === 'network.finish') assert.equal(writing, false, 'finish follows the last settled write')
+    return call(name, ...args)
+  }
+  const path = asr ? '/v1/audio/transcriptions' : '/v1/embeddings'
+  const args = asr ? { audio: 'AQIDBA==', response_format: mode } : { input: 'Fixture embedding' }
+  const [head] = await p.emit('network.request', { id, path, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) })
+  try { assert.equal(head.more, true); assert.equal(head.status, 200) }
+  finally { release({ status: 200, body: result }) }
+  await p.waitFor(() => p.store.get('forward-live')?.some((r) => r.path === path && r.state !== 'running'))
+  const row = p.store.get('forward-live').find((r) => r.path === path)
+  assert.equal(row.status, 200)
+  assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
+  if (asr) {
+    assert.equal(row.state, 'done')
+    const expected = Buffer.from(mode === 'text' ? text : JSON.stringify({ text }))
+    assert.ok(expected.length > 512 * 1024 && attempts > 1)
+    assert.deepEqual(Buffer.concat(sent), expected)
+  } else {
+    assert.equal(attempts, 1)
+    assert.equal(sent.length, 0)
+    assert.equal(row.state, 'failed')
+    assert.match(row.error, /delivery failed/i)
+    assert.equal(row.usage.total_tokens, 3, 'upstream usage remains diagnostic')
+    await p.waitFor(() => p.store.get('credit-daily')?.metrics?.failed === 1)
+    const ledger = p.store.get('credit-daily')
+    assert.equal(ledger.tokens.total, 0)
+    assert.equal(ledger.calls.total, 0)
+    assert.equal(ledger.total, 0)
+  }
+})
+
 // ---- embeddings ---------------------------------------------------------------
 
 test('/v1/embeddings calls /v2/embeddings with bge-m3 and normalises the envelope', async () => {
@@ -411,6 +479,25 @@ test('/v1/embeddings calls /v2/embeddings with bge-m3 and normalises the envelop
   assert.deepEqual(out.usage, { prompt_tokens: 5, total_tokens: 5 })
   const [bad] = await p.emit('network.request', { id: 'e-2', method: 'POST', path: '/v1/embeddings', body: JSON.stringify({ model: 'bge-m3', input: ['ok', ''] }) })
   assert.equal(bad.status, 400)
+})
+
+test('/v1/embeddings validates explicit and inferred indices together', async () => {
+  let indices
+  const p = await boot({ prefs: { registerProviders: false }, open: async () => ({ status: 200, body: JSON.stringify({ code: 0,
+    data: indices.map((index, i) => ({ index, embedding: [i + 1] })),
+  }) }) })
+  const send = async () => (await p.emit('network.request', { id: 'fixture-embedding-index', method: 'POST', path: '/v1/embeddings', body: JSON.stringify({ input: ['a', 'b'] }) }))[0]
+  for (indices of [[1, undefined], [undefined, 0], [2, undefined], [0, 0], ['0', undefined]]) {
+    const answer = await send()
+    assert.equal(answer.status, 502, answer.body)
+    assert.match(JSON.parse(answer.body).error.message, /index/)
+  }
+  for (const [valid, order] of [[[1, 0], [2, 1]], [[0, undefined], [1, 2]]]) {
+    indices = valid
+    const answer = await send()
+    assert.equal(answer.status, 200, answer.body)
+    assert.deepEqual(JSON.parse(answer.body).data.map((row) => [row.index, row.embedding[0]]), [[0, order[0]], [1, order[1]]])
+  }
 })
 
 test('/v1/embeddings maps unknown model 11351 to 404 and count mismatch to 502', async () => {

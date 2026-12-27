@@ -1118,7 +1118,9 @@ function wbForwardSplitParts(text) {
 
 async function wbForwardWrite(id, text) {
   // Leave room for JSON escaping in the host IPC limit, including tool arguments.
-  for (const part of wbForwardSplitParts(text)) await kettu.call('network.write', id, part)
+  for (const part of wbForwardSplitParts(text)) {
+    if (await kettu.call('network.write', id, part) === false) throw wbErr('Response write refused')
+  }
 }
 
 // Write the held final bytes and end the answer. The last write and network.finish

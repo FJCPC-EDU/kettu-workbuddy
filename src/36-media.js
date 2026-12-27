@@ -29,7 +29,7 @@ const WB_VIDEO_POLL_GAP_MS = 10 * 1000
 const WB_TTS_PART_BYTES = 1000
 const WB_TTS_SAMPLE_RATE = 16000
 const WB_PCM_OUT_RATE = 24000
-const WB_SPEECH_FORMATS = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm']
+const WB_SPEECH_FORMATS = ['wav', 'pcm']
 const WB_HEARD_FORMATS = ['json', 'text']
 const WB_ASR_MAX_BYTES = 1024 * 1024
 
@@ -440,8 +440,9 @@ function wbSpokenParts(text) {
 function wbSpeechAsk(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'send {"model", "input"} as JSON, as OpenAI\'s /v1/audio/speech takes it' }
   if (typeof body.input !== 'string' || !body.input.trim()) return { error: 'input is the text to read aloud, and it is empty' }
-  const format = body.response_format === undefined || body.response_format === null ? 'mp3' : String(body.response_format).toLowerCase()
-  if (WB_SPEECH_FORMATS.indexOf(format) < 0) return { error: 'response_format is one of ' + WB_SPEECH_FORMATS.join(', ') + ', not ' + format }
+  const requested = body.response_format
+  const format = requested === undefined ? 'wav' : typeof requested === 'string' ? requested.toLowerCase() : ''
+  if (!WB_SPEECH_FORMATS.includes(format)) return { error: 'Unsupported response_format; use wav (default) or pcm' }
   return { parts: wbSpokenParts(body.input), format: format }
 }
 
@@ -672,10 +673,9 @@ function wbParseEmbeddingResponse(raw, want, requestedModel) {
   for (let i = 0; i < data.length; i++) {
     const item = data[i]
     const vector = item && typeof item === 'object' && !Array.isArray(item) ? item.embedding : item
-    let index = item && typeof item === 'object' && !Array.isArray(item) ? item.index : undefined
+    const index = item?.index ?? i
     if (!Array.isArray(vector) || !vector.length) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条向量为空或不是数组', 502)
-    if (index === undefined || index === null) index = i
-    else if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= want || seen[index]) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条的 index 非法', 502)
+    if (!Number.isInteger(index) || index < 0 || index >= want || seen[index]) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条的 index 非法', 502)
     seen[index] = true
     items.push({ object: 'embedding', index: index, embedding: vector })
   }

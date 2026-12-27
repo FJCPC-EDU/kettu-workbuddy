@@ -375,7 +375,7 @@ function wbMcpToolDefs(summary) {
         type: 'object',
         properties: {
           text: { type: 'string', description: 'Text to read aloud.' },
-          format: { type: 'string', enum: ['wav', 'pcm'], description: 'Audio format: wav (default) or pcm.' },
+          format: { type: 'string', enum: WB_SPEECH_FORMATS, description: 'Audio format: wav (default) or pcm.' },
           site: siteProp,
         },
         required: ['text'],
@@ -385,7 +385,7 @@ function wbMcpToolDefs(summary) {
         if (!text.trim()) return wbMcpToolError('text 必填')
         const site = wbMcpSiteArg(args.site)
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
-        const format = String(args.format || 'wav').toLowerCase() === 'pcm' ? 'pcm' : 'wav'
+        const format = args.format === undefined ? 'wav' : args.format
         const body = { model: wbMcpModelArg('workbuddy-tts', site), input: text, response_format: format }
         const r = await wbMcpRelay('/v1/audio/speech', body, 'POST', (event, control) => wbRelaySpeech(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)

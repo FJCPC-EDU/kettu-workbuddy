@@ -473,18 +473,9 @@ function wbRelayStreamRespond(event, opts, account, live) {
 
 /** Writes the final answer of a relay call that finished after the listener deadline returned `more: true`. */
 async function wbRelayLate(event, answer, live) {
-  if (!answer) {
-    try { await kettu.call('network.write', event.id, JSON.stringify({ error: { message: 'empty relay answer', type: 'api_error' } })); await kettu.call('network.finish', event.id) } catch (e) {}
-    wbLiveEnd(live, 502, 'empty relay answer', 'response')
-    return
-  }
+  if (!answer) answer = wbErrorResponse(502, 'empty relay answer')
   // A `more: true` answer (stream or Message-Aggregate pump) already writes its own handle and live row.
-  if (answer.more && !answer.__raw) return
-  if (answer.__raw) {
-    try { await kettu.call('network.write', event.id, answer.body || ''); await kettu.call('network.finish', event.id) } catch (e) {}
-    wbLiveEnd(live, answer.status || 200, answer.status >= 400 ? 'Request failed' : '', live.stage === 'prepare' ? (answer.status >= 400 ? 'prepare' : 'complete') : live.stage)
-    return
-  }
+  if (answer.more) return
   let body = answer.body
   if (body && typeof body === 'object' && typeof body.base64 === 'string') {
     try {
@@ -501,18 +492,19 @@ async function wbRelayLate(event, answer, live) {
     return
   }
   if (typeof body !== 'string') body = body === undefined || body === null ? '' : JSON.stringify(body)
+  let failure = ''
+  try { await wbForwardWrite(event.id, body) } catch (e) { failure = 'Response delivery failed' }
   try {
-    const chunk = 200 * 1024
-    if (body.length > chunk) {
-      for (let i = 0; i < body.length; i += chunk) await kettu.call('network.write', event.id, body.slice(i, i + chunk))
-      await kettu.call('network.finish', event.id)
-    } else if (body) await Promise.all([kettu.call('network.write', event.id, body), kettu.call('network.finish', event.id)])
-    else await kettu.call('network.finish', event.id)
-  } catch (e) {}
-  const parsedError = wbJsonParse(body)
-  const err = parsedError.ok && parsedError.value && parsedError.value.error
-  const msg = err && typeof err === 'object' ? err.message || '' : typeof err === 'string' ? err : ''
-  wbLiveEnd(live, answer.status || 200, answer.status >= 400 ? msg || 'Request failed' : '', live.stage === 'prepare' ? (answer.status >= 400 ? 'prepare' : 'complete') : live.stage)
+    if (await kettu.call('network.finish', event.id) === false) failure = 'Response delivery failed'
+  } catch (e) {
+    if (!body || !wbForwardHandleGone(e?.message || String(e))) failure = 'Response delivery failed'
+  }
+  if (!failure && answer.status >= 400) {
+    const err = wbJsonParse(body).value?.error
+    failure = (typeof err === 'object' ? err?.message : typeof err === 'string' ? err : '') || 'Request failed'
+  }
+  // The deferred headers already committed HTTP 200; only the delivery outcome can change.
+  wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete')
 }
 
 async function wbRelayFailSpeech(event, live, message) {
@@ -1335,9 +1327,7 @@ async function wbRelayDispatch(event, path, method, control) {
       // Slow path: acknowledge now, deliver in the background.
       job.then(async (answer) => {
         if (speech && (!answer || answer.status >= 400)) return await wbRelayFailSpeech(event, live, 'Speech generation failed')
-        if (!streamError(answer)) return await wbRelayLate(event, answer, live)
-        await wbForwardWriteTailThenFinish(event.id, wbResponsesFailure(answer))
-        wbLiveEnd(live, answer.status, 'Responses upstream request failed', live.stage)
+        return await wbRelayLate(event, answer && streamError(answer) ? asStreamError(answer) : answer, live)
       }, (e) => speech ? wbRelayFailSpeech(event, live, 'Speech generation failed') : wbRelayLateError(event, e, live)).catch(() => console.error('relay response cleanup failed'))
       resolve({ status: 200, headers: speech ? control.speechHeaders : headers, more: true, __deferred: true })
     }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)

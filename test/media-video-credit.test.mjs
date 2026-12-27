@@ -32,10 +32,15 @@ async function boot(now, storage) {
   return { p, polls }
 }
 
-async function poll(p, id = firstId) {
-  const [answer] = await p.emit('network.request', { id: 'fixture-poll-' + id, method: 'GET', path: '/v1/videos/' + id })
+let pollSequence = 0
+async function poll(p, id = firstId, onHead) {
+  const handle = 'fixture-poll-' + (++pollSequence)
+  const [answer] = await p.emit('network.request', { id: handle, method: 'GET', path: '/v1/videos/' + id })
   assert.equal(answer.status, 200, answer.body)
-  const task = JSON.parse(answer.body)
+  if (onHead) onHead(answer)
+  if (answer.more) await p.waitFor(() => p.finishes.some((f) => f.handle === handle))
+  const body = answer.more ? p.writes.filter((w) => w.handle === handle).map((w) => w.data).join('') : answer.body
+  const task = JSON.parse(body)
   assert.equal(task.completion, undefined)
   return task
 }
@@ -118,12 +123,15 @@ test('concurrent video completions wait for the ledger write covering their own 
     return orig(name, ...args)
   }
 
-  const a = poll(p)
+  let receiveHead
+  const firstHead = new Promise((resolve) => { receiveHead = resolve })
+  const a = poll(p, firstId, receiveHead)
   await firstWrite
   const b = poll(p, secondId)
   const duplicate = poll(p, secondId)
   try {
     await p.waitFor(() => p.store.get('media-tasks').every((r) => r.completion?.credit > 0))
+    assert.equal((await firstHead).more, true, 'the ledger gate forces a deferred answer')
     assert.deepEqual(terminalOrder, [])
   } finally { release() }
   assert.deepEqual((await Promise.all([a, b, duplicate])).map((t) => t.status), ['completed', 'completed', 'completed'])

@@ -331,6 +331,16 @@ for (const [tool, args, path, payload] of [
   assert.deepEqual(sent, [['www.workbuddy.ai', path]], 'no paid request to the other version')
 })
 
+test('MCP speech advertises only WAV and PCM and rejects unsupported formats', async () => {
+  const p = await boot({ open: async () => assert.fail('unsupported audio format reached upstream') })
+  const listed = await rpc(p, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  const tts = JSON.parse(listed.body).result.tools.find((tool) => tool.name === 'workbuddy_tts')
+  assert.deepEqual(tts.inputSchema.properties.format.enum, ['wav', 'pcm'])
+  const { result } = await callTool(p, 'workbuddy_tts', { text: 'Fixture', format: 'opus' })
+  assert.equal(result.isError, true)
+  assert.equal(p.requests.filter((r) => r.open).length, 0)
+})
+
 test('workbuddy_tts returns audio content; workbuddy_transcribe returns the transcript; workbuddy_embed returns vectors and tokens', async () => {
   const ttsSse = 'event: audio\ndata: ' + Buffer.from([1, 2, 3, 4]).toString('base64') + '\n\nevent: speech.audio.done\ndata: {}\n\n'
   let ttsSent = null
