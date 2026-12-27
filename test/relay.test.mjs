@@ -150,6 +150,38 @@ test('/v1/images/generations validates n, size and model kind; edits require ima
   assert.equal(JSON.parse(ok.body).data[0].b64_json, 'QUJD')
 })
 
+for (const kind of ['generations', 'edits']) test(`image ${kind} uses the same international catalog and route for bare and explicit models`, async () => {
+  const fetch = catalogFetch()
+  const catalogs = [], submissions = []
+  const p = await boot({
+    accounts: [makeAccount({ site: 'workbuddy-ai' })], prefs: { registerProviders: false },
+    fetch: async (url) => {
+      if (pathOf(url) === '/v3/config') catalogs.push(new URL(url).hostname)
+      return fetch(url)
+    },
+    open: async (url, init) => {
+      submissions.push({ host: new URL(url).hostname, path: pathOf(url), payload: JSON.parse(init.body) })
+      return { status: 200, body: '{"code":0,"data":{"data":[{"b64_json":"QUJD"}]}}' }
+    },
+  })
+  const model = kind === 'edits' ? 'hunyuan-image-alpha-edit' : 'hunyuan-image-alpha'
+  const req = async (prefix) => (await p.emit('network.request', {
+    id: 'fixture-image-' + kind + '-' + prefix, method: 'POST', path: '/v1/images/' + kind,
+    body: JSON.stringify({ model: prefix + model, prompt: 'Fixture', ...(kind === 'edits' ? { image: 'data:image/png;base64,QUJD' } : {}) }),
+  }))[0]
+  for (const prefix of ['', 'workbuddy-ai:']) {
+    const response = await req(prefix)
+    assert.equal(response.status, 200, response.body)
+    assert.equal(JSON.parse(response.body).model, model)
+  }
+  assert.equal((await req('workbuddy:')).status, 400, 'an explicit domestic prefix must not fall back to international')
+  assert.deepEqual([...new Set(catalogs)], ['www.workbuddy.ai'])
+  assert.equal(submissions.length, 2)
+  assert.deepEqual(submissions[0], submissions[1])
+  assert.equal(submissions[0].host, 'www.workbuddy.ai')
+  assert.equal(submissions[0].path, '/v2/images/' + kind)
+})
+
 // ---- videos -------------------------------------------------------------------
 
 test('video tasks: submit, poll to completion, cancel, and list', async () => {

@@ -390,21 +390,111 @@ test('a confirmed invalid_token refusal is released before trying another video 
   assert.equal(opens, 2)
 })
 
-test('video keeps the durable recovery record if upstream accepts but updating the task ID fails', async () => {
+test('video retention never evicts uncertain submissions, including when callers compete for the final safe slot', async () => {
   let opens = 0
-  const open = async () => { opens++; return { status: 200, handle: 'fixture-accepted' } }
-  const p = await boot({ open, read: async () => ({ data: '{"code":0,"data":{"id":"fixture-paid-task"}}', done: true }) })
+  const open = async () => { opens++; throw Error('fixture transport lost') }
+  const account = makeAccount()
+  const p = await boot({ storage: { ...storageWithAccounts([account]), 'media-tasks': [{ id: 'fixture-settled', status: 'completed' }] }, open })
+  const submit = async (plugin, prompt, id = prompt) => (await plugin.emit('network.request', videoReq(id, { prompt })))[0]
+  for (let n = 0; n < 59; n++) assert.equal((await submit(p, 'fixture-uncertain-' + n)).status, 502)
+  assert.equal(p.store.get('media-tasks').length, 60)
+  const reserved = p.store.get('media-tasks').filter((t) => t.submit_uncertain).map((t) => t.id)
+  assert.equal(reserved.length, 59)
+  const burst = await Promise.all([0, 1, 2].map((n) => submit(p, 'fixture-burst-' + n)))
+  assert.deepEqual(burst.map((r) => r.status).sort(), [409, 409, 502])
+  const rows = p.store.get('media-tasks')
+  assert.equal(rows.length, 60)
+  assert.ok(rows.every((t) => t.submit_uncertain))
+  assert.ok(reserved.every((id) => rows.some((t) => t.id === id)))
+  assert.equal(opens, 60)
+  const restarted = await boot({ storage: Object.fromEntries(p.store), open })
+  for (const [plugin, label] of [[p, 'live'], [restarted, 'restart']]) {
+    assert.equal((await submit(plugin, 'fixture-uncertain-0', label + '-oldest')).status, 409)
+    const blocked = await submit(plugin, 'unrelated fixture', label + '-new')
+    assert.equal(blocked.status, 409, blocked.body)
+    assert.equal(JSON.parse(blocked.body).error.code, 'video_recovery_table_full')
+    assert.deepEqual(plugin.store.get('media-tasks'), rows)
+  }
+  assert.equal(opens, 60)
+})
+
+for (const persistent of [false, true]) test(`accepted video only retries saving its ticket, persistent failure=${persistent}`, async () => {
+  let submissions = 0, polls = 0, saves = 0, refuse = true
+  const open = async (url, init) => {
+    if (pathOf(url) === '/v2/videos/tasks') {
+      polls++
+      assert.deepEqual(JSON.parse(init.body), { task_id: 'fixture-accepted-task' })
+      return { status: 200, body: '{"code":0,"data":{"status":"running","progress":40}}' }
+    }
+    assert.equal(pathOf(url), '/v2/videos/generations')
+    submissions++
+    return { status: 200, body: '{"code":0,"data":{"id":"fixture-accepted-task"}}' }
+  }
+  const p = await boot({ open })
   const orig = p.kettu.call
   p.kettu.call = async (name, ...args) => {
-    if (name === 'storage.set' && args[0] === 'media-tasks' && args[1].some((row) => row.status === 'queued')) return false
-    return await orig(name, ...args)
+    if (name === 'storage.set' && args[0] === 'media-tasks' && args[1].some((row) => row.upstreamId)) {
+      saves++
+      if (refuse && (persistent || saves === 1)) return false
+    }
+    return orig(name, ...args)
   }
   const [accepted] = await p.emit('network.request', videoReq('fixture-accept'))
-  assert.equal(accepted.status, 202)
-  assert.equal(p.store.get('media-tasks')[0].status, 'submitting')
-  const recovered = await boot({ storage: Object.fromEntries(p.store), open })
-  const [retry] = await recovered.emit('network.request', videoReq('fixture-reload'))
-  assert.equal(retry.status, 409)
-  assert.equal(recovered.store.get('media-tasks')[0].status, 'lost')
-  assert.equal(opens, 1)
+  assert.equal(saves, 2)
+  assert.equal(submissions, 1)
+  const restored = await boot({ storage: Object.fromEntries(p.store), open })
+  const poll = async (plugin, id) => (await plugin.emit('network.request', { id: 'fixture-poll', method: 'GET', path: '/v1/videos/' + id }))[0]
+  if (!persistent) {
+    assert.equal(accepted.status, 202, accepted.body)
+    assert.equal(p.store.get('media-tasks')[0].upstreamId, 'fixture-accepted-task')
+    assert.equal(JSON.parse((await poll(restored, JSON.parse(accepted.body).id)).body).status, 'in_progress')
+    assert.equal(polls, 1)
+  } else {
+    assert.equal(accepted.status, 409, accepted.body)
+    const error = JSON.parse(accepted.body).error
+    assert.equal(error.code, 'video_tracking_not_saved')
+    assert.match(error.message, /已受理.*保存失败.*不要重新提交/)
+    assert.equal(error.task_id, p.store.get('media-tasks')[0].id)
+    assert.equal(p.store.get('media-tasks')[0].status, 'submitting')
+    assert.equal(p.store.get('media-tasks')[0].submit_dispatched, true)
+    const [[stillUnsaved], [blocked]] = await Promise.all([
+      p.emit('network.request', videoReq('fixture-accept-duplicate')),
+      restored.emit('network.request', videoReq('fixture-accept-after-reload')),
+    ])
+    assert.equal(JSON.parse(stillUnsaved.body).error.code, 'video_tracking_not_saved')
+    assert.equal(blocked.status, 409)
+    assert.equal(JSON.parse((await poll(restored, error.task_id)).body).error.code, 'task_lost')
+    const unsaved = await poll(p, error.task_id)
+    assert.equal(unsaved.status, 409)
+    assert.equal(JSON.parse(unsaved.body).error.code, 'video_tracking_not_saved')
+    const panel = await p.sendFromPanel({ type: 'media.cancel', id: error.task_id }, (m) => m.type === 'media.tasks')
+    assert.match(panel.data[0].error.message, /追踪记录保存失败/)
+    assert.equal(polls, 0)
+    refuse = false
+    assert.equal(JSON.parse((await poll(p, error.task_id)).body).status, 'in_progress', 'polling by local ID recovers tracking once storage returns')
+    assert.equal(polls, 1)
+    assert.equal(p.store.get('media-tasks')[0].upstreamId, 'fixture-accepted-task')
+  }
+  assert.equal(submissions, 1)
+})
+
+test('a deferred video response carries the tracking error, not a queued ticket', async () => {
+  let submissions = 0, release
+  const upstream = new Promise((resolve) => { release = resolve })
+  const p = await boot({ timeoutCap: 100, open: async () => { submissions++; return upstream } })
+  const orig = p.kettu.call
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'storage.set' && args[0] === 'media-tasks' && args[1].some((row) => row.upstreamId)) return false
+    return orig(name, ...args)
+  }
+  const id = 'fixture-late-video'
+  const [head] = await p.emit('network.request', videoReq(id))
+  assert.equal(head.more, true)
+  assert.equal(head.headers['content-type'], 'application/json')
+  release({ status: 200, body: '{"code":0,"data":{"id":"fixture-late-task"}}' })
+  await p.waitFor(() => p.finishes.some((f) => f.handle === id))
+  const body = JSON.parse(p.writes.filter((w) => w.handle === id).map((w) => w.data).join(''))
+  assert.equal(body.status, undefined)
+  assert.equal(body.error.code, 'video_tracking_not_saved')
+  assert.equal(submissions, 1)
 })

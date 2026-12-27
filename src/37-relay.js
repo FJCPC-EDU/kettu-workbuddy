@@ -16,6 +16,7 @@ let wbMediaTasksMem = null
 let wbMediaTasksLoading = null
 const wbMediaPolls = new Map()
 const wbVideoSubmissions = new Map()
+const wbMediaTrackingPending = new Set()
 let wbMediaWrite = Promise.resolve()
 
 function wbAnthropicError(status, message, type) {
@@ -538,6 +539,15 @@ async function wbImageAnswer(outcome, modelId, mode, wantB64, account) {
   return body
 }
 
+async function wbRelayPickMedia(body, path) {
+  const picked = await wbForwardPick(body, path)
+  if (!picked.siteId) {
+    const [accounts, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    picked.siteId = wbRouteDefaultSite(accounts, prefs.routing)
+  }
+  return picked
+}
+
 async function wbRelayImage(event, method, control, kind) {
   if (method !== 'POST') return wbErrorResponse(405, 'Use POST for ' + (kind === 'edit' ? '/v1/images/edits' : '/v1/images/generations'))
   let text
@@ -549,7 +559,7 @@ async function wbRelayImage(event, method, control, kind) {
   const wantB64 = body.response_format === 'b64_json'
   wbLiveUpdate(control.live, { kind: 'image', requestedModel: String(body.model || ''), stream: false })
   let picked
-  try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbErrorResponse(400, e.message) }
+  try { picked = await wbRelayPickMedia(body, event.path || '') } catch (e) { return wbErrorResponse(e.status || 502, e.message) }
   let cached = null
   try { cached = await wbRelaySiteMediaModels(picked.siteId) } catch (e) {}
   const tag = kind === 'edit' ? 'image-to-image' : 'text-to-image'
@@ -681,14 +691,14 @@ function wbMediaTasksSave(task, patch) {
   const saved = wbMediaWrite.then(async () => {
     const list = wbMediaTasksMem || []
     while (list.length > WB_MEDIA_MAX_TASKS) {
-      let idx = list.findIndex((t) => !wbMediaTaskActive(t) && !t.submit_uncertain)
-      if (idx < 0) idx = list.findIndex((t) => !wbMediaTaskActive(t))
+      const idx = list.findIndex((t) => !wbMediaTaskProtected(t))
       if (idx < 0) break
       list.splice(idx, 1)
     }
     const rows = list.map((t) => t === task ? { ...t, ...patch } : { ...t })
     if (!await wbStoreSet(WB_MEDIA_TASKS_KEY, rows)) return false
     wbMediaTrackDurableCompletions(rows)
+    for (const row of rows) if (row.upstreamId) wbMediaTrackingPending.delete(row.id)
     if (task) Object.assign(task, patch)
     return true
   })
@@ -697,6 +707,7 @@ function wbMediaTasksSave(task, patch) {
 }
 
 function wbMediaTaskActive(t) { return t.status === 'submitting' || wbMediaTaskPending(t) }
+function wbMediaTaskProtected(t) { return wbMediaTaskActive(t) || !!t.submit_uncertain }
 
 function wbMediaTasksActive() {
   // submitting (reserved before the upstream call), queued and running all hold a slot.
@@ -715,10 +726,18 @@ async function wbVideoFingerprint(site, model, upstreamBody) {
   return 'v2:' + await hash('workbuddy-video-v2:' + digests.join(''))
 }
 
+const WB_VIDEO_TRACKING_ERROR = '上游已受理视频任务，但追踪记录保存失败。请查询已有任务，不要重新提交。'
+
+function wbVideoTrackingError(task) {
+  return wbErrorResponse(409, WB_VIDEO_TRACKING_ERROR + ' 本地任务 ID：' + task.id, { code: 'video_tracking_not_saved', task_id: task.id })
+}
+
 async function wbMediaTasksListPublic() {
   const list = await wbMediaTasksLoad()
   const out = []
-  for (const t of list.slice().sort((a, b) => (b.created_at || 0) - (a.created_at || 0)).slice(0, 50)) out.push(wbPublicMediaTask(t))
+  for (const t of list.slice().sort((a, b) => (b.created_at || 0) - (a.created_at || 0)).slice(0, 50)) {
+    out.push(wbPublicMediaTask(wbMediaTrackingPending.has(t.id) ? { ...t, status: 'failed', error: WB_VIDEO_TRACKING_ERROR } : t))
+  }
   return out
 }
 
@@ -750,6 +769,10 @@ async function wbMediaFinishVideo(task) {
 }
 
 async function wbMediaPollTaskOnce(task, now) {
+  if (wbMediaTrackingPending.has(task.id)) {
+    await wbMediaTasksSave()
+    if (wbMediaTrackingPending.has(task.id) || !wbMediaTaskPending(task)) return task
+  }
   task.lastPollAt = now
   if (task.completion) return wbMediaFinishVideo(task)
   const account = await wbLoadAccount(task.accountId)
@@ -829,11 +852,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   const body = parsed.value
   wbLiveUpdate(control.live, { kind: 'video', requestedModel: String(body.model || ''), stream: false })
   let picked
-  try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbErrorResponse(400, e.message) }
-  if (!picked.siteId) {
-    const [accounts, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
-    picked.siteId = wbRouteDefaultSite(accounts, prefs.routing)
-  }
+  try { picked = await wbRelayPickMedia(body, event.path || '') } catch (e) { return wbErrorResponse(e.status || 502, e.message) }
   const image = body.image || body.input_reference
   const refs = (() => { try { return wbReferenceList(body, 'reference_images') } catch (e) { return [] } })()
   const tag = image || refs.length ? 'image-to-video' : 'text-to-video'
@@ -872,7 +891,15 @@ async function wbRelayVideoSubmit(event, method, control) {
     return wbErrorResponse(409, '已有视频提交无法安全确认；请查看已有任务及上游状态，不要重复提交')
   }
   const same = activeNow.find((t) => t.site === picked.siteId && t.submit_fingerprint === fingerprint && t.upstreamId && wbMediaTaskPending(t))
-  if (same) { wbLiveUpdate(control.live, { diagnostic: true }); return wbMediaJson(202, wbPublicMediaTask(same)) }
+  if (same) {
+    wbLiveUpdate(control.live, { diagnostic: true })
+    if (wbMediaTrackingPending.has(same.id)) await wbMediaTasksSave()
+    return wbMediaTrackingPending.has(same.id) ? wbVideoTrackingError(same) : wbMediaJson(202, wbPublicMediaTask(same))
+  }
+  // Count in-memory reservations as well: no await separates admission from tasks.push().
+  if (tasks.filter(wbMediaTaskProtected).length >= WB_MEDIA_MAX_TASKS) {
+    return wbErrorResponse(409, '视频恢复记录已满，未向上游提交。请先查看未完成任务或确认上游提交状态。', { code: 'video_recovery_table_full' })
+  }
   if (activeNow.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + activeNow.length + ' 条未完成）；等一会儿再试')
   if (activeNow.length >= WB_MEDIA_CONCURRENCY) return wbErrorResponse(429, '同时进行的生视频任务已达上限 ' + WB_MEDIA_CONCURRENCY + '，请先等待已有任务完成')
   const createdAt = Math.floor(Date.now() / 1000)
@@ -974,7 +1001,10 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
           placeholder.accountName = (res.account || account).name || placeholder.accountId
           placeholder.status = 'queued'
           placeholder.created_at = Math.floor(now / 1000)
+          wbMediaTrackingPending.add(placeholder.id)
           await wbMediaTasksSave()
+          if (wbMediaTrackingPending.has(placeholder.id)) await wbMediaTasksSave()
+          if (wbMediaTrackingPending.has(placeholder.id)) return { answer: wbVideoTrackingError(placeholder) }
           if (target && control.live) wbLiveUpdate(control.live, { accountName: account.name || account.id, uidTail: String(account.uid || '').slice(-6) }, account)
           return { answer: wbMediaJson(202, wbPublicMediaTask(placeholder)) }
         } catch (e) {
@@ -1006,7 +1036,7 @@ async function wbRelayVideoGet(event, id, method, control) {
   if (!task) return wbErrorResponse(404, 'no such task: ' + id)
   if (method !== 'GET') return wbErrorResponse(405, 'Use GET for /v1/videos/{id}')
   await wbMediaPollTask(task)
-  return wbMediaJson(200, wbPublicMediaTask(task))
+  return wbMediaTrackingPending.has(task.id) ? wbVideoTrackingError(task) : wbMediaJson(200, wbPublicMediaTask(task))
 }
 
 async function wbRelayVideoCancel(event, id, method) {
@@ -1014,6 +1044,7 @@ async function wbRelayVideoCancel(event, id, method) {
   const tasks = await wbMediaTasksLoad()
   const task = tasks.find((t) => t.id === id)
   if (!task) return wbErrorResponse(404, 'no such task: ' + id)
+  if (wbMediaTrackingPending.has(task.id)) return wbVideoTrackingError(task)
   if (task.completion) return wbErrorResponse(409, '任务已完成，正在保存结果，无法取消')
   if (!wbMediaTaskPending(task)) return wbErrorResponse(409, '任务已结束，无法取消（当前状态 ' + wbMediaStatusOut(task.status) + '）')
   task.status = 'cancelled'
@@ -1253,7 +1284,8 @@ async function wbRelayDispatch(event, path, method, control) {
     catch (e) { return wbErrorResponse(e.status || 502, wbScrubText(e.message || String(e))) }
   }
   const job = run()
-  const headers = responses ? (control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' }) : {}
+  const videoSubmit = method === 'POST' && /^\/v1\/videos(?:\/generations)?\/?$/.test(path)
+  const headers = responses && control.responses.stream ? WB_RESPONSES_SSE : responses || videoSubmit ? { 'content-type': 'application/json' } : {}
   const streamError = (answer) => responses && control.responses.stream && !answer.more && answer.status >= 400
   const asStreamError = (answer) => ({ ...answer, headers: { ...answer.headers, ...WB_RESPONSES_SSE }, body: wbResponsesFailure(answer) })
   const deadline = new Promise((resolve) => {

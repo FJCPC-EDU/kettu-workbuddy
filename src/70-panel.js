@@ -261,15 +261,8 @@ async function wbHandleUiMessage(message, frame) {
   }
   if (type === 'media.cancel') {
     const id = String(msg.id || '')
-    const tasks = await wbMediaTasksLoad()
-    const task = tasks.find((t) => t.id === id)
-    if (!task) return await reply({ type: 'error', message: '任务不存在' })
-    if (task.status === 'queued' || task.status === 'running') {
-      task.status = 'cancelled'
-      task.error = 'cancelled before polling（上游已受理，仍可能跑完并计费）'
-      task.completed_at = Math.floor(Date.now() / 1000)
-      await wbMediaTasksSave()
-    }
+    const answer = await wbRelayVideoCancel(null, id, 'POST')
+    if (answer.status === 404) return await reply({ type: 'error', message: '任务不存在' })
     return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
   }
   if (type === 'live.poll') {

@@ -33,16 +33,17 @@ function wbResponsesToChat(body) {
       calls.push({ id: item.call_id, type: 'function', function: { name: item.name, arguments: item.arguments } })
       continue
     }
-    calls = null
     if (type === 'function_call_output') {
+      calls = null
       if (typeof item.output !== 'string' || !pending.delete(item.call_id)) invalid('function_call_output must be text and match a pending call_id')
       messages.push({ role: 'tool', tool_call_id: item.call_id, content: item.output })
       continue
     }
     if (type !== 'message') invalid('Unsupported Responses input item type')
-    if (pending.size) invalid('Provide results for all pending function calls before another message')
     if (!['user', 'assistant', 'system', 'developer'].includes(item.role)) invalid('Unsupported message role')
     const role = item.role === 'developer' ? 'system' : item.role
+    const sameAssistant = calls && role === 'assistant'
+    if (pending.size && !sameAssistant) invalid('Provide results for all pending function calls before another message')
     let content = item.content
     if (Array.isArray(content) && content.length) {
       const parts = content.map((p) => {
@@ -54,7 +55,13 @@ function wbResponsesToChat(body) {
       })
       content = parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('') : parts
     } else if (typeof content !== 'string') invalid('Message content must be text or supported content parts')
-    messages.push({ role, content })
+    if (sameAssistant) {
+      const last = messages[messages.length - 1]
+      last.content = (last.content || '') + content
+    } else {
+      calls = null
+      messages.push({ role, content })
+    }
   }
   if (pending.size) invalid('Provide function_call_output for every pending call_id')
   const chat = { model: body.model, messages, stream: body.stream === true }

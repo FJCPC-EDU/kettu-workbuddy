@@ -87,6 +87,37 @@ test('Responses rejects unsupported content, tools, missing or orphaned function
 })
 
 for (const stream of [true, false]) {
+  test(`Responses can replay its own tool-first output, stream=${stream}`, async () => {
+    const transcript = packet({ tool_calls: [call(0, 'call_fixture_a', option.name, '{}')] })
+      + packet({ content: 'Checking fixtures.' })
+      + packet({ tool_calls: [call(1, 'call_fixture_b', option.name, '{"n":2}')] }, 'tool_calls') + 'data: [DONE]\n\n'
+    const payloads = []
+    const p = await boot({
+      open: async (_, init) => { payloads.push(JSON.parse(init.body)); return { status: 200, handle: 'fixture-tool-first-' + payloads.length } },
+      read: async (h) => ({ data: h.endsWith('-1') ? transcript : packet({ content: 'Finished.' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+    })
+    const out = (wire) => stream ? events(wire).at(-1).response : JSON.parse(wire)
+    const id = 'fixture-tool-first'
+    assert.equal((await send(p, id, { stream })).status, 200)
+    const { output } = out(await final(p, id))
+    assert.deepEqual(output.map((i) => i.type), ['function_call', 'message', 'function_call'])
+    const [a, b] = output.filter((i) => i.type === 'function_call').map((i) => i.call_id)
+    const result = (call_id) => ({ type: 'function_call_output', call_id, output: 'result ' + call_id })
+    const history = ['Fixture prompt', ...output, result(b)]
+    for (const [i, next] of [[], ['Next user turn'], [{ type: 'message', role: 'assistant', content: 'Another assistant message' }]].entries()) {
+      const bad = await send(p, 'fixture-missing-' + i, { stream, input: [...history, ...next] })
+      assert.equal(bad.status, 400)
+      assert.match(JSON.parse(bad.body).error.message, /pending/)
+    }
+    assert.equal(payloads.length, 1)
+    const replay = 'fixture-replay'
+    assert.equal((await send(p, replay, { stream, input: [...history, result(a), 'Next user turn'] })).status, 200)
+    assert.equal(out(await final(p, replay)).output_text, 'Finished.')
+    assert.deepEqual(payloads[1].messages.slice(-4).map((m) => [m.role, m.tool_calls?.map((c) => c.id) || m.tool_call_id, m.content]), [
+      ['assistant', [a, b], 'Checking fixtures.'], ['tool', b, 'result ' + b], ['tool', a, 'result ' + a], ['user', undefined, 'Next user turn'],
+    ])
+  })
+
   test(`Responses rejects named and unsupported tool_choice before upstream, stream=${stream}`, async () => {
     const p = await boot({ open: async () => { assert.fail('unsupported choice must not reach upstream') } })
     for (const [i, tool_choice] of [
