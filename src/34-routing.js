@@ -806,6 +806,10 @@ function wbChatModelLike(model) {
   return true
 }
 
+function wbRouteDefaultSite(all, p) {
+  return all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai'
+}
+
 async function wbRouteSelect(body, path, tried, turnKey, opts) {
   const options = opts || {}
   const picked = await wbForwardPick(body, path)
@@ -816,7 +820,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
     const p = prefs.routing, now = Date.now()
     // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
-    const site = picked.siteId || (all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai')
+    const site = picked.siteId || wbRouteDefaultSite(all, p)
     const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
     let next = 0, routeDirty = false
     // Per-model quota reserve: if local usage reached 95% of a measured model window, keep the

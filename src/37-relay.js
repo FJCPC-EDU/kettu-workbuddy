@@ -1,6 +1,6 @@
 // kettu-workbuddy — non-chat relay endpoints on the same loopback listener:
 //   Anthropic  POST /v1/messages (+ /v1/cn/messages) — China build Claude models only
-//   Responses  POST /v1/responses — basic text bridge onto the chat pipeline
+//   Responses  POST /v1/responses — text and function-call bridge onto the chat pipeline
 //   Images     POST /v1/images/generations, /v1/images/edits
 //   Videos     POST /v1/videos[/generations], GET /v1/videos/{id}, POST /v1/videos/{id}/cancel
 //   Media list GET /v1/media/tasks, GET /v1/media/models
@@ -15,6 +15,8 @@ const WB_MEDIA_TASKS_KEY = 'media-tasks'
 let wbMediaTasksMem = null
 let wbMediaTasksLoading = null
 const wbMediaPolls = new Map()
+const wbVideoSubmissions = new Map()
+let wbMediaWrite = Promise.resolve()
 let wbMediaTaskSeq = 0
 
 function wbAnthropicError(status, message, type) {
@@ -90,6 +92,12 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs) {
       for (let i = 0; i < payload.length; i += WB_FORWARD_PART) {
         await kettu.call('network.write', handleOpen, payload.slice(i, i + WB_FORWARD_PART), { encoding: 'base64' })
       }
+      res = await kettu.call('network.finish', handleOpen, { timeoutMs: Math.min(60000, timeoutMs || 30000) })
+    } else if (body.length > 900000 || JSON.stringify(body).length > 900000 || wbForwardBytes(body) > 900000) {
+      const started = await kettu.call('network.start', url, { method: 'POST', headers })
+      handleOpen = started && started.handle
+      if (!handleOpen) throw wbErr('无法开始上传')
+      await wbForwardWrite(handleOpen, body)
       res = await kettu.call('network.finish', handleOpen, { timeoutMs: Math.min(60000, timeoutMs || 30000) })
     } else {
       res = await kettu.call('network.open', url, { method: 'POST', headers: headers, body: body, timeoutMs: Math.min(60000, timeoutMs || 30000) })
@@ -501,111 +509,6 @@ async function wbRelayLateError(event, error, live) {
   await wbRelayLate(event, wbErrorResponse(status, message), live)
 }
 
-// ---- Responses (basic bridge onto chat completions) --------------------------
-
-function wbResponsesToChat(body) {
-  const messages = []
-  if (typeof body.instructions === 'string' && body.instructions.trim()) messages.push({ role: 'system', content: body.instructions })
-  const pushContent = (role, content) => {
-    if (typeof content === 'string') { messages.push({ role: role, content: content }); return }
-    if (!Array.isArray(content)) return
-    const parts = []
-    for (const p of content) {
-      if (!p) continue
-      if (typeof p === 'string') parts.push({ type: 'text', text: p })
-      else if (p.type === 'input_text' || p.type === 'output_text' || p.type === 'text') parts.push({ type: 'text', text: String(p.text || '') })
-      else if (p.type === 'input_image' && typeof p.image_url === 'string') parts.push({ type: 'image_url', image_url: { url: p.image_url } })
-      else if (p.type === 'image_url' && p.image_url) parts.push({ type: 'image_url', image_url: typeof p.image_url === 'string' ? { url: p.image_url } : p.image_url })
-    }
-    if (role === 'assistant' && parts.every((p) => p.type === 'text')) messages.push({ role: 'assistant', content: parts.map((p) => p.text).join('') })
-    else if (parts.length) messages.push({ role: role, content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts })
-  }
-  const input = body.input
-  if (typeof input === 'string') pushContent('user', input)
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (!item) continue
-      if (typeof item === 'string') pushContent('user', item)
-      else if (item.type === 'message' || item.role) pushContent(item.role === 'assistant' ? 'assistant' : item.role === 'system' || item.role === 'developer' ? 'system' : 'user', item.content !== undefined ? item.content : '')
-      else if (item.type === 'function_call_output' && typeof item.output === 'string') messages.push({ role: 'tool', tool_call_id: item.call_id || item.id || 'call', content: item.output })
-    }
-  }
-  const chat = { model: String(body.model || ''), messages: messages, stream: false }
-  if (typeof body.max_output_tokens === 'number') chat.max_tokens = body.max_output_tokens
-  if (typeof body.temperature === 'number') chat.temperature = body.temperature
-  if (typeof body.top_p === 'number') chat.top_p = body.top_p
-  if (Array.isArray(body.tools)) {
-    const tools = []
-    for (const t of body.tools) {
-      if (t && t.type === 'function' && t.name && !t.function) tools.push({ type: 'function', function: { name: t.name, description: t.description || '', parameters: t.parameters || { type: 'object', properties: {} } } })
-      else if (t && t.type === 'function') tools.push(t)
-    }
-    if (tools.length) chat.tools = tools
-  }
-  return chat
-}
-
-async function wbRelayResponses(event, method, control) {
-  if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/responses')
-  let text
-  try { text = await wbListenerBody(event) } catch (e) { return wbErrorResponse(e.status || 400, e.message || String(e)) }
-  const parsed = wbJsonParse(text)
-  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbErrorResponse(400, 'Invalid JSON body')
-  const body = parsed.value
-  if (!body.model) return wbErrorResponse(400, 'model is required')
-  const chat = wbResponsesToChat(body)
-  if (!chat.messages.length) return wbErrorResponse(400, 'input is empty')
-  wbLiveUpdate(control.live, { kind: 'responses', requestedModel: String(body.model), messages: chat.messages.length, stream: body.stream === true })
-  // Bridge: run the chat pipeline with stream:false and capture the joined JSON, then re-shape as a Response.
-  const capture = { done: false }
-  capture.promise = new Promise((resolve) => { capture.resolve = resolve })
-  control.live.capture = capture
-  const answer = await wbForwardChat(event, chat, control)
-  if (!answer.more) {
-    // The Responses bridge owns the caller handle: the chat path ends the live row itself and
-    // the caller writes this body directly (see wbForwardRequest's __deliver path).
-    const st = answer.status || 400
-    const errEnv = wbJsonParse(answer.body || '')
-    const msg = errEnv.ok && errEnv.value && errEnv.value.error ? errEnv.value.error.message : 'chat request failed'
-    return Object.assign(wbErrorResponse(st, msg, { code: errEnv.ok && errEnv.value && errEnv.value.error ? errEnv.value.error.code : st }), { __deliver: 'direct' })
-  }
-  const got = await capture.promise
-  if (!got || !got.ok) {
-    const errEnv = wbJsonParse((got && got.output) || '')
-    const msg = errEnv.ok && errEnv.value && errEnv.value.error ? errEnv.value.error.message : (got && got.error) || 'WorkBuddy error'
-    return Object.assign(wbErrorResponse(502, msg), { __deliver: 'direct' })
-  }
-  const chatOut = wbJsonParse(got.output || '')
-  const value = chatOut.ok && chatOut.value ? chatOut.value : {}
-  const choice = value.choices && value.choices[0] ? value.choices[0] : {}
-  const message = choice.message || {}
-  const outText = typeof message.content === 'string' ? message.content : ''
-  const usage = value.usage || {}
-  const created = value.created || Math.floor(Date.now() / 1000)
-  const rid = 'resp_' + String(got.messageId || '').slice(0, 24)
-  const response = {
-    id: rid,
-    object: 'response',
-    created_at: created,
-    status: 'completed',
-    model: value.model || chat.model,
-    output: [
-      { type: 'message', id: 'msg_' + String(got.messageId || '').slice(0, 20), status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: outText, annotations: [] }] },
-    ],
-    output_text: outText,
-    usage: { input_tokens: Number(usage.prompt_tokens) || 0, output_tokens: Number(usage.completion_tokens) || 0, total_tokens: Number(usage.total_tokens) || (Number(usage.prompt_tokens) || 0) + (Number(usage.completion_tokens) || 0) },
-    error: null,
-  }
-  if (!body.stream) return Object.assign(wbMediaJson(200, response), { __deliver: 'direct' })
-  // Streamed Responses are synthesized after the answer is complete (basic bridge).
-  const events = [
-    'event: response.created\ndata: ' + JSON.stringify({ type: 'response.created', response: Object.assign({}, response, { status: 'in_progress', output: [], output_text: '' }) }) + '\n\n',
-    'event: response.output_text.delta\ndata: ' + JSON.stringify({ type: 'response.output_text.delta', item_id: response.output[0].id, output_index: 0, content_index: 0, delta: outText }) + '\n\n',
-    'event: response.completed\ndata: ' + JSON.stringify({ type: 'response.completed', response: response }) + '\n\n',
-  ].join('')
-  return { status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }, body: events, __deliver: 'direct' }
-}
-
 // ---- Images ------------------------------------------------------------------
 
 async function wbImageAnswer(outcome, modelId, mode, wantB64, account) {
@@ -746,7 +649,7 @@ async function wbMediaTasksLoad() {
 }
 
 async function wbMediaTasksRead() {
-  const saved = await wbStoreGet(WB_MEDIA_TASKS_KEY, [])
+  const saved = await wbStoreGet(WB_MEDIA_TASKS_KEY, [], true)
   wbMediaTasksMem = Array.isArray(saved) ? saved.filter((t) => t && t.id) : []
   // A "submitting" row left in storage means the plugin stopped while the submit request
   // was in flight: the upstream may already have accepted and billed it (hub media tasks
@@ -755,6 +658,7 @@ async function wbMediaTasksRead() {
   for (const t of wbMediaTasksMem) {
     if (t.status === 'submitting') {
       t.status = 'lost'
+      t.submit_uncertain = true
       t.error = '提交过程中插件重载，上游可能已扣费，请先确认再重试'
       t.completed_at = Math.floor(Date.now() / 1000)
       stale = true
@@ -764,34 +668,38 @@ async function wbMediaTasksRead() {
   return wbMediaTasksMem
 }
 
-async function wbMediaTasksSave() {
-  // Media tasks live for WB_MEDIA_TASK_TTL_MS after completion; expiry is checked on load by
-  // comparing stored wall-clock ms, so the task table survives restarts and clock moves.
-  const list = (wbMediaTasksMem || []).slice()
-  while (list.length > WB_MEDIA_MAX_TASKS) {
-    const idx = list.findIndex((t) => t.status !== 'queued' && t.status !== 'running')
-    if (idx < 0) break
-    list.splice(idx, 1)
-  }
-  wbMediaTasksMem = list
-  await wbStoreSet(WB_MEDIA_TASKS_KEY, list)
+function wbMediaTasksSave() {
+  const saved = wbMediaWrite.then(async () => {
+    const list = wbMediaTasksMem || []
+    while (list.length > WB_MEDIA_MAX_TASKS) {
+      let idx = list.findIndex((t) => !wbMediaTaskActive(t) && !t.submit_uncertain)
+      if (idx < 0) idx = list.findIndex((t) => !wbMediaTaskActive(t))
+      if (idx < 0) break
+      list.splice(idx, 1)
+    }
+    return await wbStoreSet(WB_MEDIA_TASKS_KEY, list.map((t) => ({ ...t })))
+  })
+  wbMediaWrite = saved.catch(() => {})
+  return saved
 }
+
+function wbMediaTaskActive(t) { return t.status === 'submitting' || wbMediaTaskPending(t) }
 
 function wbMediaTasksActive() {
   // submitting (reserved before the upstream call), queued and running all hold a slot.
-  return (wbMediaTasksMem || []).filter((t) => t.status === 'submitting' || t.status === 'queued' || t.status === 'running')
+  return (wbMediaTasksMem || []).filter(wbMediaTaskActive)
 }
 
-/** Bounded sha256 fingerprint of one video submission (never stores the prompt/image itself). */
-async function wbVideoFingerprint(model, upstreamBody) {
-  const text = JSON.stringify(upstreamBody || {})
-  const desc = text.length > 300000 ? model + '|' + text.length + '|' + text.slice(0, 2000) + '|' + text.slice(-4000) : model + '|' + text
-  try {
-    const digest = await kettu.call('crypto.sha256', { data: desc })
-    return String(digest && digest.hex ? digest.hex : '').slice(0, 64)
-  } catch (e) {
-    return ''
+/** Hash the whole effective payload, including images, with host-safe UTF-8 chunks. */
+async function wbVideoFingerprint(site, model, upstreamBody) {
+  const hash = async (data) => {
+    const result = await kettu.call('crypto.sha256', { data })
+    if (!result || !/^[0-9a-f]{64}$/.test(result.hex)) throw wbErr('无法生成完整的生视频请求指纹', { status: 503 })
+    return result.hex
   }
+  const digests = []
+  for (const chunk of wbForwardSplitParts(JSON.stringify([site, model, upstreamBody]))) digests.push(await hash(chunk))
+  return 'v2:' + await hash('workbuddy-video-v2:' + digests.join(''))
 }
 
 async function wbMediaTasksListPublic() {
@@ -904,9 +812,10 @@ async function wbRelayVideoSubmit(event, method, control) {
   wbLiveUpdate(control.live, { kind: 'video', requestedModel: String(body.model || ''), stream: false })
   let picked
   try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbErrorResponse(400, e.message) }
-  await wbMediaTasksLoad()
-  const earlyActive = wbMediaTasksActive()
-  if (earlyActive.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + earlyActive.length + ' 条未完成）；等一会儿再试')
+  if (!picked.siteId) {
+    const [accounts, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    picked.siteId = wbRouteDefaultSite(accounts, prefs.routing)
+  }
   const image = body.image || body.input_reference
   const refs = (() => { try { return wbReferenceList(body, 'reference_images') } catch (e) { return [] } })()
   const tag = image || refs.length ? 'image-to-video' : 'text-to-video'
@@ -929,22 +838,21 @@ async function wbRelayVideoSubmit(event, method, control) {
   if (typeof image === 'string' && !wbImageInputOk(image)) return wbErrorResponse(400, 'image 只接受 data:image/*;base64,... 或公网 http(s) URL')
   wbLiveUpdate(control.live, { model: modelRow.id, site: picked.siteId || 'workbuddy', modelRequested: String(body.model || '') })
   const startedAt = Date.now()
-  // Idempotency: an identical submission that is still in flight or unfinished returns the
-  // existing task instead of creating (and charging for) a second one.
-  const fingerprint = await wbVideoFingerprint(modelRow.id, upstreamBody)
-  // Authoritative limit check and slot reservation run in one synchronous block after this
-  // load, so a concurrent request can never slip past the gate before the slot is taken.
-  // The submitting row is saved before any upstream call (hub marks the task submitting
-  // and persists it for the same reason).
-  const tasks = await wbMediaTasksLoad()
+  let fingerprint, tasks
+  try {
+    fingerprint = await wbVideoFingerprint(picked.siteId, modelRow.id, upstreamBody)
+    tasks = await wbMediaTasksLoad()
+  } catch (e) { return wbErrorResponse(503, '无法确认视频请求或读取恢复记录；未向上游提交') }
+  const retry = wbVideoSubmissions.get(fingerprint)
+  if (retry) { wbLiveUpdate(control.live, { diagnostic: true }); return await retry }
   const activeNow = wbMediaTasksActive()
-  if (fingerprint) {
-    const same = activeNow.find((t) => t.submit_fingerprint === fingerprint)
-    if (same) {
-      wbLiveUpdate(control.live, { diagnostic: true })
-      return wbMediaJson(202, wbPublicMediaTask(same))
-    }
+  const uncertain = tasks.some((t) => t.submit_uncertain && (t.submit_fingerprint === fingerprint ||
+    (!String(t.submit_fingerprint || '').startsWith('v2:') && t.model === modelRow.id && (!t.site || t.site === picked.siteId))))
+  if (uncertain || activeNow.some((t) => !String(t.submit_fingerprint || '').startsWith('v2:') && t.model === modelRow.id && (!t.site || t.site === picked.siteId))) {
+    return wbErrorResponse(409, '已有视频提交无法安全确认；请查看已有任务及上游状态，不要重复提交')
   }
+  const same = activeNow.find((t) => t.site === picked.siteId && t.submit_fingerprint === fingerprint && t.upstreamId && wbMediaTaskPending(t))
+  if (same) { wbLiveUpdate(control.live, { diagnostic: true }); return wbMediaJson(202, wbPublicMediaTask(same)) }
   if (activeNow.length >= WB_MEDIA_MAX_PENDING) return wbErrorResponse(429, '生视频队列已满（' + activeNow.length + ' 条未完成）；等一会儿再试')
   if (activeNow.length >= WB_MEDIA_CONCURRENCY) return wbErrorResponse(429, '同时进行的生视频任务已达上限 ' + WB_MEDIA_CONCURRENCY + '，请先等待已有任务完成')
   const createdAt = Math.floor(Date.now() / 1000)
@@ -973,7 +881,24 @@ async function wbRelayVideoSubmit(event, method, control) {
     submit_fingerprint: fingerprint,
   }
   tasks.push(placeholder)
-  await wbMediaTasksSave()
+  const submit = (async () => {
+    try {
+      if (!await wbMediaTasksSave()) throw wbErr('video recovery record was not saved')
+    } catch (e) {
+      const i = tasks.indexOf(placeholder)
+      if (i >= 0) tasks.splice(i, 1)
+      return wbErrorResponse(503, '无法保存视频恢复记录；未向上游提交')
+    }
+    return await wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder)
+  })()
+  wbVideoSubmissions.set(fingerprint, submit)
+  try { return await submit } finally {
+    wbVideoSubmissions.delete(fingerprint)
+    wbLiveUpdate(control.live, { outputChars: 0, durationMs: Date.now() - startedAt })
+  }
+}
+
+async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder) {
   // ambiguous: the upstream may have accepted (and billed) the task even though no task id
   // reached us (5xx, transport error, unreadable 2xx answer). Clean 4xx rejections are not.
   let ambiguous = false
@@ -994,12 +919,12 @@ async function wbRelayVideoSubmit(event, method, control) {
           }))
           if (res.status >= 400) {
             const f = wbRelayStatusError(res, 'video', 'submit')
-            if (f.code === 'UPSTREAM') ambiguous = true
+            if (res.status >= 500 || f.code === 'UPSTREAM') ambiguous = true
             const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
             if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal, 'video')
             // Submission 4xx means no task was created and no credit was spent (rejected).
             const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
-            return { refusal: refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
+            return { refusal: !ambiguous && refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
           }
           const env = wbJsonParse(res.text || '')
           let sub
@@ -1030,6 +955,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   if (placeholder.status === 'submitting') {
     if (ambiguous) {
       placeholder.status = 'failed'
+      placeholder.submit_uncertain = true
       placeholder.error = '提交结果不确定（上游可能已受理并扣费），请先确认再重试'
       placeholder.completed_at = Math.floor(Date.now() / 1000)
     } else {
@@ -1038,7 +964,6 @@ async function wbRelayVideoSubmit(event, method, control) {
     }
     await wbMediaTasksSave()
   }
-  wbLiveUpdate(control.live, { outputChars: 0, durationMs: Date.now() - startedAt })
   return answer
 }
 
@@ -1278,7 +1203,25 @@ async function wbRelayDispatch(event, path, method, control) {
   let timer
   let settled = false
   const messages = /^\/v1\/(?:cn\/|intl\/)?messages(?:\/|$)/.test(path)
-  const job = wbRelayDispatchInner(event, path, method, control)
+  const responses = /^\/v1\/responses\/?$/.test(path)
+  if (responses) {
+    if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/responses')
+    try {
+      const parsed = wbJsonParse(await wbListenerBody(event))
+      if (!parsed.ok || !parsed.value || Array.isArray(parsed.value)) return wbErrorResponse(400, 'Invalid JSON body')
+      control.responses = wbResponsesToChat(parsed.value)
+      wbLiveUpdate(live, { kind: 'responses', requestedModel: control.responses.model, messages: control.responses.messages.length, stream: control.responses.stream })
+    } catch (e) { return wbErrorResponse(e.status || 400, e.message || String(e)) }
+  }
+  const run = async () => {
+    if (!responses) return await wbRelayDispatchInner(event, path, method, control)
+    try { return await wbForwardChat(event, control.responses, control) }
+    catch (e) { return wbErrorResponse(e.status || 502, wbScrubText(e.message || String(e))) }
+  }
+  const job = run()
+  const headers = responses ? (control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' }) : {}
+  const streamError = (answer) => responses && control.responses.stream && !answer.more && answer.status >= 400
+  const asStreamError = (answer) => ({ ...answer, headers: { ...answer.headers, ...WB_RESPONSES_SSE }, body: wbResponsesFailure(answer) })
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => {
       if (settled) return
@@ -1289,8 +1232,12 @@ async function wbRelayDispatch(event, path, method, control) {
         return resolve(wbAnthropicError(504, 'WorkBuddy 响应头等待超时'))
       }
       // Slow path: acknowledge now, deliver in the background.
-      job.then((answer) => wbRelayLate(event, answer, live)).catch((e) => wbRelayLateError(event, e, live))
-      resolve({ status: 200, headers: {}, more: true, __deferred: true })
+      job.then(async (answer) => {
+        if (!streamError(answer)) return await wbRelayLate(event, answer, live)
+        await wbForwardWriteTailThenFinish(event.id, wbResponsesFailure(answer))
+        wbLiveEnd(live, answer.status, 'Responses upstream request failed', live.stage)
+      }, (e) => wbRelayLateError(event, e, live)).catch(() => console.error('relay response cleanup failed'))
+      resolve({ status: 200, headers, more: true, __deferred: true })
     }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)
   })
   try {
@@ -1299,7 +1246,7 @@ async function wbRelayDispatch(event, path, method, control) {
       settled = true
       clearTimeout(timer)
     }
-    return answer
+    return streamError(answer || {}) ? asStreamError(answer) : answer
   } finally {
     clearTimeout(timer)
   }
@@ -1313,7 +1260,6 @@ async function wbRelayDispatchInner(event, path, method, control) {
     return wbRelayMessages(event, method, control)
   }
   if (path === '/v1/messages/count_tokens' || path === '/v1/messages/count_tokens/') return wbAnthropicError(404, 'WorkBuddy does not serve /v1/messages/count_tokens')
-  if (path === '/v1/responses' || path === '/v1/responses/') return wbRelayResponses(event, method, control)
   if (path === '/v1/images/generations' || path === '/v1/images/generations/') return wbRelayImage(event, method, control, 'generate')
   if (path === '/v1/images/edits' || path === '/v1/images/edits/') return wbRelayImage(event, method, control, 'edit')
   if (path === '/v1/videos' || path === '/v1/videos/' || path === '/v1/videos/generations' || path === '/v1/videos/generations/') return wbRelayVideoSubmit(event, method, control)

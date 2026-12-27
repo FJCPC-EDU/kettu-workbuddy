@@ -1067,7 +1067,7 @@ function wbJoinSse(text, model, ids) {
 
 // Validate SSE across arbitrary network.read boundaries. A clean transport EOF is
 // not a successful model response unless a completion terminator was received.
-function wbForwardSse(state, data, done) {
+function wbForwardSse(state, data, done, onChunk) {
   for (const line of wbSseLines(state, data, done, 1024 * 1024)) {
     if (!line.startsWith('data:')) continue
     const raw = line.slice(5).trim()
@@ -1094,6 +1094,7 @@ function wbForwardSse(state, data, done) {
       throw wbErr('WorkBuddy 返回流内错误')
     }
     if (state.join) wbJoinChunk(state.join, chunk)
+    if (onChunk) onChunk(chunk)
     for (const choice of chunk.choices || []) {
       state.choices = true
       if (choice.finish_reason) state.terminal = true
@@ -1147,14 +1148,14 @@ function wbForwardHandleGone(message) {
   return /handle is unknown|what it stood for has ended|(?:other side|caller|connection|stream|handle).*(?:closed|ended|disconnected)/i.test(String(message || ''))
 }
 
-function wbForwardRespond(event, answer, account, messageId, site, model, live) {
+function wbForwardRespond(event, answer, account, messageId, site, model, live, responses) {
   const streaming = answer.more
   // Both modes start their answer before reading the body. Aggregating a slow
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
     let size = 0, success = false, disconnected = false, ended = false, terminalWritten = false, heartbeat, failure = ''
-    let firstByte = false, whole = null
-    const state = { rest: '', choices: false, terminal: false, join: streaming ? null : wbJoinState() }
+    let firstByte = false
+    const state = { rest: '', choices: false, terminal: false, join: streaming || responses ? null : wbJoinState() }
     // Terminal bytes are held back instead of written the moment they arrive, so
     // the final write and network.finish can be issued back to back (see
     // wbForwardWriteTailThenFinish). A caller that stops at the terminator closes
@@ -1195,8 +1196,19 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live) 
           // First upstream bytes: tFirstByteMs is elapsed ms from the live row's startedAt.
           wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
         }
-        wbForwardSse(state, data, done)
-        if (streaming && data) {
+        if (!streaming || responses) {
+          size += wbForwardBytes(data)
+          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
+        }
+        let frames = ''
+        wbForwardSse(state, data, done, responses ? (packet) => { frames += responses.chunk(packet) } : null)
+        if (responses && frames) {
+          if (done) tail += frames
+          else {
+            try { await write(frames) }
+            catch (e) { disconnected = true; throw e }
+          }
+        } else if (!responses && streaming && data) {
           if (state.terminal) {
             // Everything from the terminator on is written together with finish.
             tail += data
@@ -1206,15 +1218,10 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live) 
             catch (e) { disconnected = true; throw e }
           }
         }
-        if (!streaming) {
-          size += wbForwardBytes(data)
-          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
-        }
         if (done) break
       }
-      if (!streaming) {
-        whole = wbJoinFinish(state.join, model, { messageId: messageId })
-        tail = JSON.stringify(whole)
+      if (responses || !streaming) {
+        tail += responses ? responses.end(state.usage) : JSON.stringify(wbJoinFinish(state.join, model, { messageId: messageId }))
         terminalWritten = true
       }
       success = true
@@ -1224,9 +1231,10 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live) 
       failure = wbForwardStats.lastError
       await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
       // No error event once the caller is gone or the terminator already arrived.
-      if (!disconnected && !state.terminal) {
-        const error = wbErrorResponse(502, 'WorkBuddy 回答中断：' + wbScrubText(e.message, account), { type: 'upstream_error' }).body
-        tail += streaming ? 'data: ' + error + '\n\n' : error
+      if (!disconnected && (responses || !state.terminal)) {
+        const message = 'WorkBuddy 回答中断：' + wbScrubText(e.message, account)
+        const error = wbErrorResponse(502, message, { type: 'upstream_error' }).body
+        tail = responses ? (streaming ? responses.error(message) : error) : tail + (streaming ? 'data: ' + error + '\n\n' : error)
       }
       await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
     } finally {
@@ -1266,9 +1274,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live) 
       wbRouteSpeed(account, model, live, facts.usage, success).catch(() => {})
       if (success) wbForwardStats.finished++
       else { wbForwardCountFailure(live); wbForwardStats.lastError = failure || 'Response interrupted' }
-      if (live && live.capture) {
-        try { live.capture.resolve({ ok: success, output: success && whole ? JSON.stringify(whole) : '', messageId: messageId || '', error: failure }) } catch (e) {}
-      }
+
     }
   }
   // network.write waits for this handler to return.
@@ -1340,7 +1346,7 @@ async function wbForwardChat(event, body, control) {
   const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = control && control.live && control.live.capture ? { ignoreCatalog: true, context: contextStats } : { context: contextStats }
+    const selectOpts = { context: contextStats }
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
@@ -1394,7 +1400,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
 
   // prepared(): systemOn → fitTools → toolChoiceOn, in the official plugin's order.
   await wbSystemOn(chat)
-  wbFitTools(chat)
+  const toolNames = wbFitTools(chat).names
   wbFitToolChoice(chat)
   // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
   let catalog = null
@@ -1432,8 +1438,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   let renewed = false
   let headers = {}
   let identityIds
-  // A Responses-bridge call always aggregates upstream (chat.completions joined to JSON).
-  const wantStream = control && control.live && control.live.capture ? false : body.stream !== false
+  const wantStream = body.stream !== false
   for (;;) {
     try {
       account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
@@ -1524,7 +1529,9 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   }
   wbForwardCheck(control)
   wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, headers['X-Conversation-Message-ID'], site, chat.model, control.live)
+  const messageId = headers['X-Conversation-Message-ID']
+  const responses = control.responses ? wbResponsesOutput(chat.model, messageId, wantStream, toolNames) : null
+  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, messageId, site, chat.model, control.live, responses)
 }
 
 function wbDropUnsignedThinking(chat) {
@@ -1648,12 +1655,6 @@ async function wbForwardRequest(event) {
       if (!relayed) { wbLiveEnd(liveExtra, 404, 'not found', 'prepare'); return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models') }
       // Streaming / deferred answers end their own live record when the body finishes.
       if (relayed.more) return relayed
-      // A response that owns its handle (Responses bridge) writes the body directly. Its chat
-      // path ended the live record itself (success) or returned before starting (sync error).
-      if (relayed.__deliver === 'direct') {
-        if (relayed.status >= 400) wbLiveEnd(liveExtra, relayed.status, (relayed.body || '').slice(0, 120), liveExtra.stage === 'prepare' ? 'prepare' : liveExtra.stage)
-        return relayed
-      }
       const parsedError = wbJsonParse(relayed.body && typeof relayed.body === 'string' ? relayed.body : typeof relayed.body === 'object' && relayed.body && typeof relayed.body.base64 !== 'string' ? JSON.stringify(relayed.body) : '')
       const err = parsedError.ok && parsedError.value && (parsedError.value.error || parsedError.value.message)
       const errMsg = err && typeof err === 'object' ? err.message || '' : typeof err === 'string' ? err : ''

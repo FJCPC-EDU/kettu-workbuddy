@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { deflateSync } from 'node:zlib'
 import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const pathOf = (url) => new URL(url).pathname
@@ -31,6 +32,10 @@ async function boot(opts = {}) {
     fetch: opts.fetch || catalogFetch(),
     open: opts.open,
     read: opts.read,
+    start: opts.start,
+    write: opts.write,
+    finish: opts.finish,
+    timeoutCap: opts.timeoutCap,
   })
   await p.settle()
   return p
@@ -51,11 +56,12 @@ test('B6: concurrent identical video submissions share one task and one upstream
   })
   const first = p.emit('network.request', videoReq('v-a'))
   await p.waitFor(() => opens === 1)
-  // The first submission is still in flight (awaiting upstream): the duplicate returns its task.
-  const [second] = await p.emit('network.request', videoReq('v-b'))
-  assert.equal(second.status, 202)
+  // Do not expose the reservation ID before the upstream acknowledges the task.
+  const duplicate = p.emit('network.request', videoReq('v-b'))
+  await p.waitFor(() => p.requests.filter((r) => r.url.endsWith('/v3/config')).length > 0)
   release()
-  const [firstAnswer] = await first
+  const [[firstAnswer], [second]] = await Promise.all([first, duplicate])
+  assert.equal(second.status, 202)
   assert.equal(firstAnswer.status, 202)
   assert.equal(opens, 1, 'the duplicate never reached the upstream')
   assert.equal(JSON.parse(second.body).id, JSON.parse(firstAnswer.body).id)
@@ -165,4 +171,165 @@ test('B6: a submitting row left by a plugin reload is normalized to lost with an
   // A submitting task cannot be cancelled from the panel/API.
   const [cancel] = await p.emit('network.request', { id: 'c', method: 'POST', path: '/v1/videos/video_stale/cancel' })
   assert.equal(cancel.status, 409)
+})
+
+
+function fixtureImage(side, pixel) {
+  // Valid grayscale PNG, uncompressed scanlines and an identical ancillary tail.
+  const scanlines = Buffer.alloc(side * (side + 1))
+  scanlines[Math.floor(side / 2) * (side + 1) + 17] = pixel
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b }
+  const pngChunk = (type, data) => {
+    const content = Buffer.concat([Buffer.from(type), data])
+    let crc = -1
+    for (const octet of content) {
+      crc ^= octet
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)
+    }
+    return Buffer.concat([u32(data.length), content, u32(~crc)])
+  }
+  return 'data:image/png;base64,' + Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', Buffer.concat([u32(side), u32(side), Buffer.from([8, 0, 0, 0, 0])])),
+    pngChunk('IDAT', deflateSync(scanlines, { level: 0 })),
+    pngChunk('tEXt', Buffer.from('Comment\0' + 'fixture'.repeat(1000))), pngChunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
+
+for (const side of [512, 896]) test('video fingerprints distinguish valid PNGs with identical length, head and tail: ' + side, async () => {
+  const a = fixtureImage(side, 11), b = fixtureImage(side, 22), uploads = []
+  assert.ok(a.length > (side === 896 ? 1024 * 1024 : 300000))
+  assert.equal(a.length, b.length)
+  assert.equal(a.slice(0, 2000), b.slice(0, 2000))
+  assert.equal(a.slice(-4000), b.slice(-4000))
+  assert.notEqual(a, b)
+  const p = await boot({
+    timeoutCap: 500,
+    open: async (_, init) => { uploads.push(init.body); return { status: 200, handle: 'fixture-upload-' + uploads.length } },
+    start: async () => { uploads.push(''); return { handle: 'fixture-upload-' + uploads.length } },
+    write: async (handle, data) => { assert.ok(data.length <= 65536); uploads[Number(handle.split('-').at(-1)) - 1] += data },
+    finish: async (handle) => ({ status: 200, handle: handle + '-return' }),
+    read: async (handle) => ({ data: JSON.stringify({ code: 0, data: { id: 'fixture-task-' + handle } }), done: true }),
+  })
+  let digestCalls = 0
+  const call = p.kettu.call
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'crypto.sha256') { digestCalls++; assert.ok(JSON.stringify(args).length < 1024 * 1024) }
+    return await call(name, ...args)
+  }
+  const answer = async (id, image) => {
+    const [result] = await p.emit('network.request', videoReq(id, { image }))
+    assert.equal(result.status, 202, result.body)
+    return JSON.parse(result.body).id
+  }
+  const [one, two] = await Promise.all([answer('fixture-image-a', a), answer('fixture-image-b', b)])
+  assert.notEqual(one, two)
+  assert.equal(await answer('fixture-image-retry', a), one)
+  assert.deepEqual(uploads.map((s) => JSON.parse(s).image_url).sort(), [a, b].sort())
+  assert.ok(digestCalls > 6)
+  assert.equal(p.requests.filter((r) => r.start).length, side === 896 ? 2 : 0)
+  assert.ok(p.store.get('media-tasks').every((row) => /^v2:[a-f0-9]{64}$/.test(row.submit_fingerprint)))
+  assert.ok(!JSON.stringify(p.store.get('media-tasks')).includes('data:image'))
+})
+
+test('video dedupe pins the selected build and spans HTTP and MCP', async () => {
+  const hosts = []
+  const p = await boot({ accounts: [makeAccount(), makeAccount({ id: 'wb_fixture_intl', site: 'workbuddy-ai' })], timeoutCap: 400,
+    open: async (url) => { hosts.push(new URL(url).hostname); return { status: 200, handle: 'fixture-submit-' + hosts.length } },
+    read: async (h) => ({ data: JSON.stringify({ code: 0, data: { id: 'fixture-upstream-' + h } }), done: true }),
+  })
+  const cn = p.emit('network.request', videoReq('fixture-cn', { model: 'workbuddy:kling-video-v3' }))
+  const intl = p.emit('network.request', videoReq('fixture-intl', { model: 'workbuddy-ai:kling-video-v3' }))
+  const mcp = p.emit('network.request', { id: 'fixture-mcp', method: 'POST', path: '/mcp', body: JSON.stringify({
+    jsonrpc: '2.0', id: 'fixture-tool', method: 'tools/call', params: { name: 'workbuddy_generate_video', arguments: { model: 'kling-video-v3', site: 'workbuddy-ai', seconds: 5, prompt: 'sunset' } },
+  }) })
+  const [[a], [b], [c]] = await Promise.all([cn, intl, mcp])
+  assert.equal(a.status, 202); assert.equal(b.status, 202); assert.equal(c.status, 200)
+  const cnId = JSON.parse(a.body).id, intlId = JSON.parse(b.body).id
+  assert.notEqual(cnId, intlId)
+  const result = JSON.parse(c.body).result
+  assert.ok(!result.isError)
+  assert.equal(JSON.parse(result.content[0].text.split('\n')[0]).id, intlId)
+  assert.deepEqual(hosts.sort(), ['copilot.tencent.com', 'www.workbuddy.ai'])
+})
+
+for (const failure of ['false', 'exception']) test(`video reservation storage ${failure}: both callers fail without an upstream submission`, async () => {
+  let opens = 0, attempts = 0, entered, release, duplicateHashed = false
+  const waiting = new Promise((r) => { entered = r })
+  const hold = new Promise((r) => { release = r })
+  const p = await boot({ timeoutCap: 400,
+    open: async () => { opens++; return { status: 200, handle: 'fixture-charge' } },
+    read: async () => ({ data: '{"code":0,"data":{"id":"fixture-task"}}', done: true }),
+  })
+  const orig = p.kettu.call
+  let watching = false
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'crypto.sha256' && watching) duplicateHashed = true
+    if (name === 'storage.set' && args[0] === 'media-tasks' && ++attempts === 1) {
+      entered(); await hold
+      if (failure === 'false') return false
+      throw Error('fixture write failure')
+    }
+    return await orig(name, ...args)
+  }
+  const first = p.emit('network.request', videoReq('fixture-failed-save'))
+  await waiting
+  watching = true
+  const second = p.emit('network.request', videoReq('fixture-overlap'))
+  try { await p.waitFor(() => duplicateHashed); assert.equal(opens, 0) } finally { release() }
+  for (const [answer] of await Promise.all([first, second])) {
+    assert.equal(answer.status, 503, answer.body)
+    assert.equal(JSON.parse(answer.body).id, undefined)
+  }
+  assert.equal(opens, 0)
+  assert.equal(p.store.get('media-tasks'), undefined)
+  const [retry] = await p.emit('network.request', videoReq('fixture-safe-retry'))
+  assert.equal(retry.status, 202, retry.body)
+  assert.equal(opens, 1)
+})
+
+test('video hash failure fails closed and a legacy task without build or full fingerprint is not reused', async () => {
+  let opens = 0
+  const base = makeAccount()
+  const p = await boot({ storage: { ...storageWithAccounts([base]), 'media-tasks': [{ id: 'fixture-legacy-task', upstreamId: 'fixture-old', accountId: base.id, model: 'kling-video-v3', status: 'queued' }] }, open: async () => { opens++; return { status: 200, handle: 'fixture-unexpected' } } })
+  const [legacy] = await p.emit('network.request', videoReq('fixture-legacy'))
+  assert.equal(legacy.status, 409, legacy.body)
+  assert.equal(JSON.parse(legacy.body).id, undefined)
+  const orig = p.kettu.call
+  p.kettu.call = async (name, ...args) => name === 'crypto.sha256' ? { hex: '' } : await orig(name, ...args)
+  const [failed] = await p.emit('network.request', videoReq('fixture-hash-failure'))
+  assert.equal(failed.status, 503)
+  assert.equal(opens, 0)
+})
+
+test('an ambiguous video submission blocks an identical retry after reload without a second paid call', async () => {
+  let opens = 0
+  const open = async () => { opens++; return { status: 200, handle: 'fixture-malformed' } }
+  const p = await boot({ open, read: async () => ({ data: '{}', done: true }) })
+  assert.equal((await p.emit('network.request', videoReq('fixture-uncertain')))[0].status, 502)
+  assert.equal(p.store.get('media-tasks')[0].submit_uncertain, true)
+  const afterRestart = await boot({ storage: Object.fromEntries(p.store), open })
+  const [again] = await afterRestart.emit('network.request', videoReq('fixture-uncertain-retry'))
+  assert.equal(again.status, 409, again.body)
+  assert.equal(opens, 1)
+})
+
+
+test('video keeps the durable recovery record if upstream accepts but updating the task ID fails', async () => {
+  let opens = 0
+  const open = async () => { opens++; return { status: 200, handle: 'fixture-accepted' } }
+  const p = await boot({ open, read: async () => ({ data: '{"code":0,"data":{"id":"fixture-paid-task"}}', done: true }) })
+  const orig = p.kettu.call
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'storage.set' && args[0] === 'media-tasks' && args[1].some((row) => row.status === 'queued')) return false
+    return await orig(name, ...args)
+  }
+  const [accepted] = await p.emit('network.request', videoReq('fixture-accept'))
+  assert.equal(accepted.status, 202)
+  assert.equal(p.store.get('media-tasks')[0].status, 'submitting')
+  const recovered = await boot({ storage: Object.fromEntries(p.store), open })
+  const [retry] = await recovered.emit('network.request', videoReq('fixture-reload'))
+  assert.equal(retry.status, 409)
+  assert.equal(recovered.store.get('media-tasks')[0].status, 'lost')
+  assert.equal(opens, 1)
 })

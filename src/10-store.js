@@ -42,7 +42,7 @@ async function wbStoreSet(key, value, options) {
   const force = !!(options && options.force)
   if (!force && WB_STORE_RETRY_KEYS[key] && wbStoreBackoffActive(key)) return false
   try {
-    await kettu.call('storage.set', key, value)
+    if (await kettu.call('storage.set', key, value) === false) throw wbErr('storage write refused')
     if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
