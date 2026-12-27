@@ -22,11 +22,11 @@ async function readContinuation(p, id) {
 const asrPath = '/v1/audio/transcriptions'
 const embedPath = '/v1/embeddings'
 
-for (const mode of ['embedding', 'json', 'text', 'text-error']) test(`fast and delayed media reply agree on type and body: ${mode}`, async () => {
+for (const mode of ['embedding', 'json', 'json-error', 'text', 'text-error']) test(`fast and delayed media delivery keeps the response format and outcome: ${mode}`, async () => {
   const asr = mode !== 'embedding', path = asr ? asrPath : embedPath
-  const payload = asr ? { audio: 'AQIDBA==', response_format: mode === 'json' ? 'json' : 'text' } : { input: 'Fixture' }
-  const type = mode.startsWith('text') ? 'text/plain; charset=utf-8' : 'application/json'
-  const failed = mode === 'text-error'
+  const plain = mode.startsWith('text'), failed = mode.endsWith('-error')
+  const payload = asr ? { audio: 'AQIDBA==', response_format: plain ? 'text' : 'json' } : { input: 'Fixture' }
+  const type = plain ? 'text/plain; charset=utf-8' : 'application/json'
   const result = { status: failed ? 500 : 200, body: JSON.stringify(asr ? { code: 0, text: '转写 😀' } : { code: 0, data: [{ embedding: [0.25] }] }) }
   let reply = result, release
   const p = await boot({ open: async () => reply, start: async () => ({ handle: 'fixture-type-upload' }),
@@ -39,14 +39,30 @@ for (const mode of ['embedding', 'json', 'text', 'text-error']) test(`fast and d
   const id = 'fixture-type-slow'
   const head = await send(p, id, path, payload)
   try {
-    assert.equal(head.more, true)
-    assert.equal(head.status, 200)
-    assert.equal(head.headers['content-type'], type)
+    if (plain) {
+      assert.equal(head.more, undefined)
+      assert.equal(head.status, 504)
+      assert.equal(head.headers['content-type'], 'application/json')
+      assert.equal(JSON.parse(head.body).error.code, 'transcription_timeout')
+    } else {
+      assert.equal(head.more, true)
+      assert.equal(head.status, 200)
+      assert.equal(head.headers['content-type'], type)
+    }
   } finally { release(result) }
-  assert.equal(await readContinuation(p, id), fast.body)
+  if (plain) {
+    await p.settle()
+    assert.ok(!p.writes.some((w) => w.handle === id))
+    assert.ok(!p.finishes.some((f) => f.handle === id))
+    assert.equal(p.requests.filter((r) => r.start).length, 2, 'no replay after timeout')
+  } else {
+    const body = await readContinuation(p, id)
+    assert.equal(body, fast.body)
+    if (failed) assert.ok(JSON.parse(body).error.message)
+  }
   await p.waitFor(() => p.store.get('forward-live')?.filter((r) => r.state !== 'running').length === 2)
   assert.deepEqual(p.store.get('forward-live').map(({ status, state }) => [status, state]),
-    [[200, failed ? 'failed' : 'done'], [fast.status, failed ? 'failed' : 'done']])
+    [[plain ? 504 : 200, plain || failed ? 'failed' : 'done'], [fast.status, failed ? 'failed' : 'done']])
 })
 
 test('transcription does not commit a success header or submit while its format is unknown', async () => {

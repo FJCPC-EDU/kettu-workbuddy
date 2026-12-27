@@ -35,6 +35,7 @@ async function boot(opts = {}) {
     read: opts.read,
     start: opts.start,
     finish: opts.finish,
+    timeoutCap: opts.timeoutCap,
   })
   await p.waitFor(() => p.listeners.has('WorkBuddy models'))
   await p.settle()
@@ -329,6 +330,70 @@ for (const [tool, args, path, payload] of [
   assert.equal(missing.result.isError, true)
   assert.match(missing.result.content[0].text, /HTTP 503/)
   assert.deepEqual(sent, [['www.workbuddy.ai', path]], 'no paid request to the other version')
+})
+
+for (const trigger of ['deadline', 'size']) for (const refuse of [false, true]) test(`MCP ${trigger} continuation accounts only for delivered results (refuse=${refuse})`, async () => {
+  const data = Array.from({ length: trigger === 'size' ? 48 : 1 }, (_, index) => ({ index,
+    embedding: Array.from({ length: trigger === 'size' ? 1024 : 1 }, (_, i) => 0.0012345678901234567 + (i + index) * 1e-20) }))
+  const upstream = { status: 200, body: JSON.stringify({ code: 0, data, usage: { total_tokens: 3 } }) }
+  let release, enter, allowWrite
+  const delayed = new Promise((r) => { release = r })
+  const entered = new Promise((r) => { enter = r })
+  const gate = new Promise((r) => { allowWrite = r })
+  let opens = 0
+  const p = await boot({ timeoutCap: 500, open: async () => { opens++; return trigger === 'deadline' ? await delayed : upstream } })
+  const id = 'fixture-mcp-continuation', orig = p.kettu.call, chunks = []
+  let committed = false, busy = false, attempts = 0
+  p.kettu.call = async (name, ...args) => {
+    if (args[0] === id && name === 'network.write') {
+      enter()
+      assert.equal(committed, true, 'writes cannot start before the listener commits headers')
+      assert.equal(busy, false, 'writes must be awaited in order')
+      assert.ok(Buffer.byteLength(args[1]) <= 512 * 1024)
+      busy = true
+      try {
+        await gate
+        attempts++
+        if (refuse) throw Error('fixture refused write')
+        chunks.push(args[1])
+      } finally { busy = false }
+    }
+    if (args[0] === id && name === 'network.finish') assert.equal(busy, false)
+    return orig(name, ...args)
+  }
+  const request = { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'workbuddy_embed', arguments: { input: data.map(() => 'fixture') } } }
+  const [head] = await p.emit('network.request', { id, path: '/mcp', method: 'POST', body: JSON.stringify(request) })
+  committed = true
+  release(upstream)
+  try {
+    assert.equal(head.more, true)
+    assert.equal(head.status, 200)
+    assert.match(head.headers['content-type'], /^application\/json/)
+    await entered
+    await p.settle()
+    assert.ok(!p.store.get('forward-live')?.some((r) => r.state === 'done'))
+    assert.equal(p.store.get('credit-daily')?.calls.total || 0, 0)
+  } finally { allowWrite() }
+  await p.waitFor(() => p.store.get('credit-daily')?.metrics?.[refuse ? 'failed' : 'done'] === 1)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === (refuse ? 'failed' : 'done'))
+  const row = p.store.get('forward-live')[0], ledger = p.store.get('credit-daily')
+  assert.equal(row.source, 'mcp')
+  assert.equal(ledger.calls.total, refuse ? 0 : 1)
+  assert.equal(ledger.tokens.total, refuse ? 0 : 3)
+  assert.equal(opens, 1, 'delivery failure does not resend the upstream request')
+  assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
+  if (refuse) {
+    assert.match(row.error, /delivery failed/i)
+    assert.equal(attempts, 1)
+    assert.deepEqual(chunks, [])
+  } else {
+    const payload = JSON.parse(chunks.join(''))
+    assert.equal(payload.jsonrpc, '2.0')
+    assert.equal(payload.id, 19)
+    assert.ok(!payload.result.isError)
+    assert.deepEqual(JSON.parse(payload.result.content[0].text).data, data.map((item) => ({ object: 'embedding', ...item })))
+    assert.equal(attempts > 1, trigger === 'size')
+  }
 })
 
 test('MCP speech advertises only WAV and PCM and rejects unsupported formats', async () => {

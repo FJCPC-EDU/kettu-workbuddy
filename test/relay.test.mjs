@@ -401,9 +401,9 @@ test('/v1/audio/transcriptions sends multipart audio and answers json or text', 
   assert.equal(tr.status, 400)
 })
 
-for (const mode of ['text', 'json', 'throw', 'false']) test(`deferred relay writes UTF-8 in order and accounts for delivery: ${mode}`, async () => {
+for (const mode of ['json', 'throw', 'false']) test(`deferred relay writes UTF-8 in order and accounts for delivery: ${mode}`, async () => {
   const id = 'fixture-late-' + mode
-  const asr = mode === 'text' || mode === 'json'
+  const asr = mode === 'json'
   const text = '字'.repeat(65535) + '😀' + '字'.repeat(120000)
   const result = asr ? JSON.stringify({ code: 0, text }) : '{"code":0,"data":[{"embedding":[1]}],"usage":{"total_tokens":3}}'
   let release
@@ -442,7 +442,7 @@ for (const mode of ['text', 'json', 'throw', 'false']) test(`deferred relay writ
   assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
   if (asr) {
     assert.equal(row.state, 'done')
-    const expected = Buffer.from(mode === 'text' ? text : JSON.stringify({ text }))
+    const expected = Buffer.from(JSON.stringify({ text }))
     assert.ok(expected.length > 512 * 1024 && attempts > 1)
     assert.deepEqual(Buffer.concat(sent), expected)
   } else {
@@ -559,21 +559,36 @@ test('/v1/messages refuses non-Claude models and the international build with a 
   assert.equal(ct.status, 404)
 })
 
-test('/v1/messages stream:false joins the Anthropic SSE into one message JSON', async () => {
+for (const retry of [false, true]) for (const stream of [undefined, false, true]) test(`Messages downstream mode ${stream} survives upstream SSE (retry=${retry})`, async () => {
   const native = 'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_9","type":"message","role":"assistant","model":"claude-opus-5.5","usage":{"input_tokens":3}}}\n\nevent: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}\n\nevent: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
+  const sent = []
   const p = await boot({
     prefs: { registerProviders: false },
-    open: async () => ({ status: 200, handle: 'up-m', headers: { 'content-type': 'text/event-stream' } }),
-    read: async () => ({ data: native, done: true }),
+    open: async (_, init) => {
+      sent.push(JSON.parse(init.body))
+      return retry && sent.length === 1 ? { status: 400, handle: 'fixture-signature-error' }
+        : { status: 200, handle: 'up-m', headers: { 'content-type': 'text/event-stream' } }
+    },
+    read: async (h) => ({ data: h === 'fixture-signature-error' ? '{"error":{"message":"thinking_signature_invalid"}}' : native, done: true }),
   })
-  const [answer] = await p.emit('network.request', { id: 'm-agg', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'claude-opus-5.5', max_tokens: 64, stream: false, messages: [{ role: 'user', content: 'hi' }] }) })
+  const messages = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'thinking', thinking: 'Fixture', signature: 'fixture-signed' }] }, { role: 'user', content: 'continue' }]
+  const [answer] = await p.emit('network.request', { id: 'm-agg', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'claude-opus-5.5', max_tokens: 64, stream, messages }) })
   assert.equal(answer.status, 200)
+  assert.equal(answer.headers['content-type'], stream === true ? 'text/event-stream' : 'application/json')
+  assert.equal(sent.length, retry ? 2 : 1)
+  assert.ok(sent.every((payload) => payload.stream === true), 'both upstream attempts must use SSE')
+  if (retry) assert.equal(sent[1].messages[1].content[0].type, 'text')
   await p.waitFor(() => p.finishes.some((f) => f.handle === 'm-agg'))
-  const out = JSON.parse(writeText(p))
-  assert.equal(out.type, 'message')
-  assert.equal(out.content[0].text, 'hello')
-  assert.equal(out.stop_reason, 'end_turn')
-  assert.equal(out.usage.output_tokens, 2)
+  if (stream === true) assert.equal(writeText(p), native)
+  else {
+    const out = JSON.parse(writeText(p))
+    assert.equal(out.type, 'message')
+    assert.equal(out.content[0].text, 'hello')
+    assert.equal(out.stop_reason, 'end_turn')
+    assert.equal(out.usage.output_tokens, 2)
+  }
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.equal(p.store.get('forward-live')[0].stream, stream === true)
 })
 
 // ---- Responses bridge --------------------------------------------------------

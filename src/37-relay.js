@@ -224,7 +224,8 @@ async function wbRelayMessages(event, method, control) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbAnthropicError(400, 'Invalid JSON body')
   const body = parsed.value
-  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens) || 0 })
+  const streaming = body.stream === true
+  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
   let picked
   try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbAnthropicError(400, e.message) }
   if (!picked.model) return wbAnthropicError(400, 'model is required')
@@ -304,7 +305,7 @@ async function wbRelayMessages(event, method, control) {
     }
     if (res.status < 400) {
       wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-      return wbRelayStreamRespond(event, { streaming: body.stream !== false, upstreamHandle: res.handle, model: picked.model }, account, control.live)
+      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model }, account, control.live)
     }
     let errText = ''
     try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : '' } catch (e) { errText = '' }
@@ -323,7 +324,7 @@ async function wbRelayMessages(event, method, control) {
           const again = await wbForwardOpen(site.endpoint + '/v1/messages', headers, JSON.stringify(chat), control)
           if (again.status < 400) {
             wbLiveUpdate(control.live, { stage: 'response', status: again.status }, account)
-            return wbRelayStreamRespond(event, { streaming: body.stream !== false, upstreamHandle: again.handle, model: picked.model }, account, control.live)
+            return wbRelayStreamRespond(event, { streaming, upstreamHandle: again.handle, model: picked.model }, account, control.live)
           }
           errText = again.handle ? await wbForwardReadAll(again.handle, 256 * 1024).catch(() => '') : ''
           res = again
@@ -492,16 +493,23 @@ async function wbRelayLate(event, answer, live, status = 200) {
     return
   }
   if (typeof body !== 'string') body = body === undefined || body === null ? '' : JSON.stringify(body)
-  let failure = ''
-  try { await wbForwardWrite(event.id, body) } catch (e) { failure = 'Response delivery failed' }
-  try {
-    if (await kettu.call('network.finish', event.id) === false) failure = 'Response delivery failed'
-  } catch (e) {
-    if (!body || !wbForwardHandleGone(e?.message || String(e))) failure = 'Response delivery failed'
-  }
-  if (!failure && answer.status >= 400) failure = wbRelayAnswerError(answer)
+  const deliveryError = await wbRelayWriteText(event.id, body)
+  const failure = deliveryError || (answer.status >= 400 ? wbRelayAnswerError(answer) : '')
   // The wire status is already committed; only the delivery outcome can change.
   wbLiveEnd(live, status, failure, failure ? 'response' : 'complete')
+}
+
+// Both HTTP media and MCP use the same ordered continuation and delivery checks.
+async function wbRelayWriteText(id, body) {
+  const failed = 'Response delivery failed'
+  let failure = ''
+  try { await wbForwardWrite(id, body) } catch (e) { failure = failed }
+  try {
+    if (await kettu.call('network.finish', id) === false) failure = failed
+  } catch (e) {
+    if (!body || !wbForwardHandleGone(e?.message || String(e))) failure = failed
+  }
+  return failure
 }
 
 function wbRelayAnswerError(answer) {
@@ -1185,14 +1193,11 @@ async function wbRelayTranscribe(event, method, control) {
     liveModel: 'workbuddy-transcribe',
     run: async (account, target) => {
       try {
-        const res = await wbRelayAuthed(account, 'speech', async (a, st) => ({
-          url: st.endpoint + '/agenttool/v1/asr',
-          payload: null,
-          raw: built.base64,
-          multipart: built.contentType,
-          model: '',
-          timeoutMs: 50000,
-        }))
+        const res = await wbRelayAuthed(account, 'speech', async (a, st) => {
+          wbForwardCheck(control)
+          return { url: st.endpoint + '/agenttool/v1/asr', raw: built.base64, multipart: built.contentType, timeoutMs: 50000 }
+        })
+        wbForwardCheck(control)
         if (res.status >= 400) {
           const f = wbRelayStatusError(res, 'asr', 'asr')
           const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
@@ -1309,11 +1314,12 @@ async function wbRelayDispatch(event, path, method, control) {
   const transcribe = method === 'POST' && /^\/v1\/audio\/transcriptions\/?$/.test(path)
   const responseHeaders = () => control.speechHeaders || control.transcribeHeaders ||
     (responses && control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' })
+  const plainTranscription = () => control.transcribeHeaders?.['content-type'].startsWith('text/plain')
   const formatError = (answer) => {
     if (!answer || answer.more || answer.status < 400) return answer
     const headers = responseHeaders()
     if (responses && control.responses.stream) return { ...answer, headers, body: wbResponsesFailure(answer) }
-    if (transcribe && headers['content-type'].startsWith('text/plain')) return { ...answer, headers, body: wbRelayAnswerError(answer) }
+    if (transcribe && plainTranscription()) return { ...answer, headers, body: wbRelayAnswerError(answer) }
     return answer
   }
   const job = run().then(formatError, (e) => formatError(wbErrorResponse(e?.status || 502, wbScrubText(e?.message || String(e)))))
@@ -1329,6 +1335,11 @@ async function wbRelayDispatch(event, path, method, control) {
       if ((speech && !control.speechHeaders) || (transcribe && !control.transcribeHeaders)) {
         control.cancelled = true
         return resolve(wbErrorResponse(504, 'Audio request body timed out'))
+      }
+      if (transcribe && plainTranscription()) {
+        // A plain-text 200 body cannot distinguish a late error from transcript text.
+        control.cancelled = true
+        return resolve(wbErrorResponse(504, 'Transcription did not finish before the response deadline', { code: 'transcription_timeout' }))
       }
       const headers = responseHeaders()
       // Slow path: acknowledge now, deliver in the background.

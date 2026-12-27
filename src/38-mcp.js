@@ -153,7 +153,7 @@ function wbMcpSpeechSummary() {
 }
 
 /** Runs one relay handler as an MCP tool call: source "mcp", live row and usage counted. */
-async function wbMcpRelay(path, body, method, handler, finish) {
+async function wbMcpRelay(delivery, path, body, method, handler, finish) {
   const call = {
     id: 'mcp-' + (++wbMcpSeq),
     method: method || 'POST',
@@ -185,8 +185,10 @@ async function wbMcpRelay(path, body, method, handler, finish) {
     }
   } catch (e) {}
   const stage = status >= 400 ? live.stage : live.stage === 'prepare' ? 'complete' : live.stage
-  wbLiveEnd(live, status, status >= 400 ? errMsg || 'Request failed' : '', stage)
-  if (answer.__deferred) return { answer: answer, live: live }
+  delivery.end = (writeError, toolFailed) => {
+    const error = writeError || (status >= 400 || toolFailed ? errMsg || 'Request failed' : '')
+    wbLiveEnd(live, status, error, writeError ? 'response' : stage)
+  }
   return { answer: answer, live: live }
 }
 
@@ -236,7 +238,8 @@ function wbMcpAnswerResult(answer, opts) {
 
 // ---- tool catalogue ---------------------------------------------------------
 
-function wbMcpToolDefs(summary) {
+function wbMcpToolDefs(summary, delivery) {
+  const relay = (...args) => wbMcpRelay(delivery, ...args)
   const catalogNote = 'Available media models from the real /v3/config catalogue — ' + summary + '; ' + wbMcpSpeechSummary() + '. Use the model id, optionally prefixed "workbuddy:" (China) or "workbuddy-ai:" (International); omit to use the first matching catalogue model.'
   const siteProp = { type: 'string', enum: ['workbuddy', 'workbuddy-ai'], description: 'Build to use: workbuddy (China) or workbuddy-ai (International). Optional; overrides the model prefix.' }
   const imageOut = 'Returns the generated image as MCP image content (base64) when available, plus a JSON text summary with model, credit (when returned upstream) and created time.'
@@ -261,7 +264,7 @@ function wbMcpToolDefs(summary) {
         if (!model && site) model = await wbMcpDefaultModel(site, ['text-to-image'])
         const body = { prompt: args.prompt, size: args.size || '1024x1024', response_format: 'b64_json' }
         if (model) body.model = model
-        const r = await wbMcpRelay('/v1/images/generations', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'generate'))
+        const r = await relay('/v1/images/generations', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'generate'))
         return wbMcpAnswerResult(r.answer, { kind: 'image' })
       },
       errorText: true,
@@ -288,7 +291,7 @@ function wbMcpToolDefs(summary) {
         if (!model && site) model = await wbMcpDefaultModel(site, ['image-to-image'])
         const body = { prompt: args.prompt, image: images, size: args.size || '1024x1024', response_format: 'b64_json' }
         if (model) body.model = model
-        const r = await wbMcpRelay('/v1/images/edits', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'edit'))
+        const r = await relay('/v1/images/edits', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'edit'))
         return wbMcpAnswerResult(r.answer, { kind: 'image' })
       },
       errorText: true,
@@ -326,7 +329,7 @@ function wbMcpToolDefs(summary) {
         for (const k of ['seconds', 'resolution', 'aspect_ratio', 'enable_audio', 'negative_prompt', 'image', 'last_image', 'reference_images']) {
           if (args[k] !== undefined && args[k] !== null && args[k] !== '') body[k] = args[k]
         }
-        const r = await wbMcpRelay('/v1/videos', body, 'POST', (event, control) => wbRelayVideoSubmit(event, 'POST', control))
+        const r = await relay('/v1/videos', body, 'POST', (event, control) => wbRelayVideoSubmit(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)
         let task
         try { task = JSON.parse(r.answer.body) } catch (e) { return wbMcpToolOk(String(r.answer.body || '')) }
@@ -387,7 +390,7 @@ function wbMcpToolDefs(summary) {
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
         const format = args.format === undefined ? 'wav' : args.format
         const body = { model: wbMcpModelArg('workbuddy-tts', site), input: text, response_format: format }
-        const r = await wbMcpRelay('/v1/audio/speech', body, 'POST', (event, control) => wbRelaySpeech(event, 'POST', control))
+        const r = await relay('/v1/audio/speech', body, 'POST', (event, control) => wbRelaySpeech(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)
         const mime = String((r.answer.headers && (r.answer.headers['content-type'] || r.answer.headers['Content-Type'])) || (format === 'pcm' ? 'audio/pcm' : 'audio/wav'))
         const b64 = r.answer.body && typeof r.answer.body === 'object' ? r.answer.body.base64 : ''
@@ -419,7 +422,7 @@ function wbMcpToolDefs(summary) {
         const body = { model: wbMcpModelArg('workbuddy-transcribe', site), audio: args.audio, response_format: 'json' }
         if (typeof args.filename === 'string' && args.filename) body.filename = args.filename
         if (typeof args.mime === 'string' && args.mime) body.mime = args.mime
-        const r = await wbMcpRelay('/v1/audio/transcriptions', body, 'POST', (event, control) => wbRelayTranscribe(event, 'POST', control))
+        const r = await relay('/v1/audio/transcriptions', body, 'POST', (event, control) => wbRelayTranscribe(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)
         try {
           const out = JSON.parse(r.answer.body)
@@ -448,7 +451,7 @@ function wbMcpToolDefs(summary) {
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
         const model = wbMcpModelArg(String(args.model || '').trim() || WB_EMBEDDING_MODEL, site)
         const body = { model: model, input: args.input }
-        const r = await wbMcpRelay('/v1/embeddings', body, 'POST', (event, control) => wbRelayEmbeddings(event, 'POST', control), (answer, live) => {
+        const r = await relay('/v1/embeddings', body, 'POST', (event, control) => wbRelayEmbeddings(event, 'POST', control), (answer, live) => {
           if (!live || answer.status >= 400) return
           try {
             const out = JSON.parse(answer.body)
@@ -494,9 +497,9 @@ async function wbMcpToolsList() {
 }
 
 /** Runs a tool call. Unknown tools return { rpcError } (JSON-RPC -32602); tool failures are MCP isError results. */
-async function wbMcpRunTool(name, args) {
+async function wbMcpRunTool(name, args, delivery) {
   const summary = await wbMcpCatalogSummary()
-  const defs = wbMcpToolDefs(summary)
+  const defs = wbMcpToolDefs(summary, delivery)
   const def = defs.find((d) => d.name === name)
   if (!def) return { rpcError: { code: -32602, message: 'Unknown tool: ' + name } }
   if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) return { rpcError: { code: -32602, message: 'args must be an object' } }
@@ -516,23 +519,17 @@ async function wbMcpRunTool(name, args) {
   }
 }
 
-async function wbMcpWriteDeferred(event, payload) {
-  const body = JSON.stringify(payload)
-  try {
-    await wbForwardWrite(event.id, body)
-    await kettu.call('network.finish', event.id)
-  } catch (e) {
-    console.error('mcp deferred write failed')
-  }
+async function wbMcpWriteDeferred(event, reply) {
+  reply.end(await wbRelayWriteText(event.id, reply.body))
 }
 
-function wbMcpRespond(event, payload) {
-  const body = JSON.stringify(payload)
-  if (body.length > WB_MCP_DIRECT_LIMIT) {
-    wbMcpWriteDeferred(event, payload).catch(() => {})
+function wbMcpRespond(event, reply) {
+  if (wbTextOverLimit(reply.body, WB_MCP_DIRECT_LIMIT)) {
+    setTimeout(() => wbMcpWriteDeferred(event, reply).catch(() => console.error('mcp deferred delivery failed')), 0)
     return { status: 200, headers: wbMcpHeaders(), more: true }
   }
-  return { status: 200, headers: wbMcpHeaders(), body: body }
+  reply.end('')
+  return { status: 200, headers: wbMcpHeaders(), body: reply.body }
 }
 
 async function wbMcpHandleMessage(event, msg) {
@@ -560,24 +557,19 @@ async function wbMcpHandleMessage(event, msg) {
     const params = msg.params && typeof msg.params === 'object' ? msg.params : {}
     const name = typeof params.name === 'string' ? params.name : ''
     if (!name) return wbMcpHttp(200, wbMcpError(id, -32602, 'tools/call needs params.name'))
-    const job = wbMcpRunTool(name, params.arguments)
-    let timer = null
-    const outcome = await Promise.race([
-      job.then((r) => ({ done: true, r: r }), (e) => ({ done: true, r: { result: wbMcpToolError(wbMcpScrub(e && e.message ? e.message : e)) } })),
-      new Promise((resolve) => { timer = setTimeout(() => resolve({ done: false }), WB_MCP_DEADLINE_MS) }),
-    ])
-    if (timer) clearTimeout(timer)
-    if (!outcome.done) {
-      // Slow media call: start the answer now, write the JSON-RPC reply when it finishes.
-      job.then((r) => {
-        const payload = r && r.rpcError ? wbMcpError(id, r.rpcError.code, r.rpcError.message) : wbMcpJsonRpc(id, r && r.result ? r.result : wbMcpToolError('empty result'))
-        return wbMcpWriteDeferred(event, payload)
-      }).catch(() => wbMcpWriteDeferred(event, wbMcpError(id, -32603, 'Internal error')))
-      return { status: 200, headers: wbMcpHeaders(), more: true }
-    }
-    const r = outcome.r
-    if (r && r.rpcError) return wbMcpHttp(200, wbMcpError(id, r.rpcError.code, r.rpcError.message))
-    return wbMcpRespond(event, wbMcpJsonRpc(id, r && r.result ? r.result : wbMcpToolError('empty result')))
+    const delivery = {}
+    const job = wbMcpRunTool(name, params.arguments, delivery).catch((e) => ({ result: wbMcpToolError(wbMcpScrub(e?.message || e)) })).then((r) => {
+      const result = r?.result || wbMcpToolError('empty result')
+      const payload = r?.rpcError ? wbMcpError(id, r.rpcError.code, r.rpcError.message) : wbMcpJsonRpc(id, result)
+      return { body: JSON.stringify(payload), end: (error) => delivery.end?.(error, result.isError) }
+    })
+    let timer
+    const reply = await Promise.race([job, new Promise((resolve) => { timer = setTimeout(() => resolve(null), WB_MCP_DEADLINE_MS) })])
+      .finally(() => clearTimeout(timer))
+    if (reply) return wbMcpRespond(event, reply)
+    // The listener must register the continuation before the first write.
+    setTimeout(() => job.then((answer) => wbMcpWriteDeferred(event, answer)).catch(() => console.error('mcp deferred delivery failed')), 0)
+    return { status: 200, headers: wbMcpHeaders(), more: true }
   }
   return wbMcpHttp(200, wbMcpError(id, -32601, 'Method not found: ' + method))
 }
