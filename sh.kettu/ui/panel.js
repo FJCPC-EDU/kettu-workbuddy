@@ -112,7 +112,7 @@ const STR = {
     providerPlaceholderNone: '已注入（未勾选模型）',
     providerPlaceholderError: '已注入（模型目录读取失败）',
     providerCatalogStale: '已注入（目录刷新失败）',
-    providerWaitingConfirm: '待注入',
+    providerPortBusy: '端口被占用',
     providerOff: '未启用',
     providerFailed: '注入失败',
     models: '已注入模型',
@@ -189,8 +189,8 @@ const STR = {
       anthropic: 'Anthropic',
       other: '其他',
     },
-    needConfirmTitle: '还差一步，模型才能注入',
-    needConfirmBody: '本机转发已经开好了（{origin}）。打开 市场 → WorkBuddy → 设置，在「本机模型转发地址」末尾加个 /，再点一下别处，模型就会自动注入到 Kettu。',
+    needConfirmTitle: '本机转发端口被占用',
+    needConfirmBody: '本机转发端口 {origin} 被其他程序占用，模型供应商暂时无法注入。关闭占用该端口的程序后会自动重试，无需修改插件设置。',
     relayRunning: '本机转发已启动：{origin}',
     relayStopped: '本机转发尚未启动',
     failReason: '原因：{reason}',
@@ -388,7 +388,7 @@ const STR = {
     providerPlaceholderNone: 'Injected (no model ticked)',
     providerPlaceholderError: 'Injected (catalogue read failed)',
     providerCatalogStale: 'Injected (catalogue refresh failed)',
-    providerWaitingConfirm: 'Not injected yet',
+    providerPortBusy: 'Port busy',
     providerOff: 'Off',
     providerFailed: 'Injection failed',
     models: 'Injected models',
@@ -465,8 +465,8 @@ const STR = {
       anthropic: 'Anthropic',
       other: 'Other',
     },
-    needConfirmTitle: 'One step left to inject the models',
-    needConfirmBody: 'The local relay is already running at {origin}. Open Marketplace → WorkBuddy → Settings, add a "/" at the end of "Loopback model relay origin", then click anywhere else — the models are injected into Kettu automatically.',
+    needConfirmTitle: 'Local relay port is busy',
+    needConfirmBody: 'The local relay port {origin} is used by another program, so the model providers cannot be injected yet. Close that program and the plugin retries automatically — no plugin setting needs editing.',
     relayRunning: 'Loopback relay is running at {origin}',
     relayStopped: 'Loopback relay is not running',
     failReason: 'Reason: {reason}',
@@ -1630,7 +1630,7 @@ function renderCheckin(panel) {
 function providerStatus(p) {
   if (!p.enabled) return { text: t('providerOff'), cls: '' }
   if (!p.registered) {
-    if (p.needsRelayOrigin) return { text: t('providerWaitingConfirm'), cls: 'warning' }
+    if (p.relayConflict) return { text: t('providerPortBusy'), cls: 'warning' }
     return { text: t('providerFailed'), cls: 'danger' }
   }
   if (p.placeholder === 'login') return { text: t('providerPlaceholderLogin'), cls: 'info' }
@@ -1641,8 +1641,9 @@ function providerStatus(p) {
 }
 
 function needsRelayConfirm(snap) {
+  if (snap && snap.relay && snap.relay.blocked) return true
   const providers = (snap && snap.providers) || {}
-  return Object.keys(providers).some((k) => providers[k].enabled && providers[k].needsRelayOrigin)
+  return Object.keys(providers).some((k) => providers[k].enabled && providers[k].relayConflict)
 }
 
 // ---- model picker: grouped by developer, click-to-toggle pills --------------
@@ -2081,7 +2082,7 @@ function renderProvider(panel) {
   const kids = []
   const fwd = snap.forward || {}
   const stats = fwd.stats || {}
-  const origin = (snap.relay && snap.relay.origin) || fwd.address || ''
+  const origin = (snap.relay && (snap.relay.preferredOrigin || snap.relay.origin)) || fwd.address || ''
 
   if (needsRelayConfirm(snap)) {
     kids.push(
@@ -2157,7 +2158,7 @@ function renderProvider(panel) {
       if (p.catalogAttemptAt && p.catalogTtlMinutes) dl.append(el('dt', { text: t('catalogNext') }), el('dd', { text: fmtTime(p.catalogAttemptAt + p.catalogTtlMinutes * 60000) }))
     }
     card.append(dl)
-    if (p.lastError && !p.needsRelayOrigin && (p.placeholder === 'error' || p.catalogStale)) {
+    if (p.lastError && !p.needsRelayOrigin && !p.relayConflict && (p.placeholder === 'error' || p.catalogStale)) {
       card.append(
         el(
           'div',

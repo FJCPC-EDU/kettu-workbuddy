@@ -8,7 +8,8 @@
 // with no random secret segment (the legacy listener URLs keep working too).
 //
 // What is bound (least exposure):
-// - LAN access off: the proxy is NOT started at all; only the Kettu listener works.
+// - LAN access off: the LAN proxy is NOT started at all; only the Kettu listener works
+//   (a loopback helper may front a random listener when the pinned port is busy).
 // - LAN access on (`prefs.access.lan`): the proxy binds the real LAN IPv4 on the
 //   fixed port (127.0.0.1:<port> stays Kettu's listener for this computer). Other
 //   devices can only reach it when the host's own "Allow from your local network"
@@ -28,6 +29,93 @@
 'use strict'
 
 const WB_REVERSE_ID = 'fixed'
+const WB_LOOP_REVERSE_ID = 'fixed-loop'
+
+let wbLoopReverseToken = ''
+const wbNativeLoop = { wanted: false, listen: '', upstream: '', port: 0, event: '', error: '', at: 0 }
+
+function wbLoopReverseActive() {
+  return !!(wbNativeLoop.wanted && wbNativeLoop.event === 'listening' && wbNativeLoop.listen)
+}
+
+async function wbNativeProbePort(host, port, timeoutMs) {
+  try {
+    const res = await wbNativeRequest('probe', { host: String(host || '127.0.0.1'), port: Number(port) || 0, timeoutMs: Number(timeoutMs) || 800 }, 2500)
+    if (!res || typeof res !== 'object') return null
+    return { ok: res.ok === true, error: String(res.error || '') }
+  } catch (e) {
+    return null
+  }
+}
+
+async function wbLoopReverseStop() {
+  const r = wbNativeLoop
+  const was = r.wanted || r.event === 'listening' || r.listen
+  r.wanted = false
+  r.event = ''
+  r.listen = ''
+  r.port = 0
+  r.error = ''
+  r.at = Date.now()
+  wbLoopReverseToken = ''
+  if (!was) return
+  if (wbNativeRunning()) {
+    try {
+      await wbNativeRequest('reverseStop', { key: WB_LOOP_REVERSE_ID }, 2000)
+    } catch (e) {}
+  }
+}
+
+async function wbLoopReverseEnsure(listen, upstream, token) {
+  if (!listen || !upstream || !token) return false
+  if (!wbNativeRunning()) {
+    try {
+      await wbNativeStart()
+    } catch (e) {
+      return false
+    }
+  }
+  if (!wbNativeRunning()) return false
+  const r = wbNativeLoop
+  if (r.wanted && r.event === 'listening' && r.listen === listen && r.upstream === upstream) return true
+  const host = String(listen).slice(0, String(listen).lastIndexOf(':'))
+  const port = Number(String(listen).slice(String(listen).lastIndexOf(':') + 1)) || 0
+  const probe = await wbNativeProbePort(host, port, 800)
+  if (probe && probe.ok) return false
+  await wbLoopReverseStop()
+  r.wanted = true
+  r.listen = listen
+  r.upstream = upstream
+  r.port = port
+  r.event = ''
+  r.error = ''
+  r.at = Date.now()
+  wbLoopReverseToken = token
+  try {
+    const res = await wbNativeRequest('reverse', { key: WB_LOOP_REVERSE_ID, listen: listen, upstream: upstream, token: token }, 4000)
+    if (res && typeof res === 'object') {
+      r.port = Number(res.port) || port
+      r.event = 'listening'
+      r.error = ''
+      return true
+    }
+  } catch (e) {
+    r.event = 'error'
+    r.error = wbScrubText(e && e.message ? e.message : String(e), null)
+    r.wanted = false
+    r.listen = ''
+    wbLoopReverseToken = ''
+  }
+  return false
+}
+
+async function wbLoopReverseReapply() {
+  if (!wbNativeRunning()) return
+  const r = wbNativeLoop
+  if (!r.wanted || !wbLoopReverseToken) return
+  r.event = ''
+  await wbLoopReverseEnsure(r.listen, r.upstream, wbLoopReverseToken)
+}
 
 function wbReverseSecret() {
   const path = typeof wbAccessSecretPath === 'function' ? wbAccessSecretPath() : ''
@@ -136,6 +224,7 @@ async function wbReverseSync(settings) {
 /** Re-applies the proxy after the companion restarted. */
 async function wbReverseReapply() {
   if (!wbNativeRunning()) return
+  if (wbNativeLoop.wanted) await wbLoopReverseReapply()
   if (!wbNative.reverse.wanted) return
   wbNative.reverse.event = ''
   await wbReverseSync()
@@ -146,7 +235,20 @@ function wbReverseOnEvent(msg) {
   const r = wbNative.reverse
   const ev = String(msg && msg.event ? msg.event : '')
   const id = String(msg && msg.id ? msg.id : '')
-  // Only the LAN proxy's events drive the public state; the loopback helper is silent.
+  if (id === WB_LOOP_REVERSE_ID) {
+    const l = wbNativeLoop
+    if (ev === 'listening') {
+      l.event = 'listening'
+      l.error = ''
+      l.port = Number(msg.port) || l.port
+      l.at = Date.now()
+    } else if (ev === 'error' || ev === 'stopped') {
+      l.event = ev
+      l.error = msg && msg.error ? wbScrubText(msg.error, null) : ''
+      l.at = Date.now()
+    }
+    return
+  }
   if (id && id !== WB_REVERSE_ID) return
   if (ev === 'listening') {
     r.event = 'listening'
@@ -208,4 +310,8 @@ async function wbNativeTick() {
     }
   }
   await wbReverseSync()
+  if (wbNativeLoop.wanted && !wbLoopReverseActive()) await wbLoopReverseReapply()
+  if (typeof wbForwardBlocked === 'function' && wbForwardBlocked() && typeof wbForwardStart === 'function') {
+    await wbForwardStart().catch(() => {})
+  }
 }

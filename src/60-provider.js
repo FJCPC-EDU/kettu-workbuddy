@@ -4,8 +4,8 @@
 // model so Kettu already lists WorkBuddy. After a sign-in the real model
 // catalogue is written (only the models the user ticked in the panel). All
 // options live in plugin storage (`prefs`), edited from the WorkBuddy panel;
-// the only plugin-page setting is `relay_origin`, which Kettu requires to allow
-// the loopback provider URL.
+// the hidden default `relay_origin` setting lets Kettu allow the loopback
+// provider URL without asking the user to edit any address.
 
 'use strict'
 
@@ -182,6 +182,22 @@ async function wbSyncProviders(opts) {
       }
       continue
     }
+    if (typeof wbForwardBlocked === 'function' && wbForwardBlocked()) {
+      if (record.registered) {
+        try {
+          await kettu.call('providers.unregister', site.providerId)
+        } catch (e) {}
+      }
+      result[siteId] = Object.assign({}, record, {
+        registered: false,
+        baseUrl: wbRelayBaseUrl(site),
+        updatedAt: now,
+        lastError: wbForwardConflictText(),
+        needsRelayOrigin: false,
+        relayConflict: true,
+      })
+      continue
+    }
     const baseUrl = wbRelayBaseUrl(site)
     if (!baseUrl) {
       result[siteId] = Object.assign({}, record, { updatedAt: now, lastError: '本机转发监听尚未启动' })
@@ -280,10 +296,12 @@ async function wbSyncProviders(opts) {
         catalog: catalog,
         lastError: errorText,
         needsRelayOrigin: false,
+        relayConflict: false,
         keyOnly: !catalogAccounts.length && usable.length > 0,
       }
     } catch (e) {
       const message = wbScrubText(e.message || String(e), null)
+      const originRejected = /private network|network\.custom|url setting|not among the domains/i.test(message)
       result[siteId] = Object.assign({}, record, {
         registered: false,
         baseUrl: baseUrl,
@@ -295,8 +313,9 @@ async function wbSyncProviders(opts) {
         catalogAttemptAt: catalogAttemptAt,
         catalogError: catalogError,
         catalog: catalog,
-        lastError: message,
-        needsRelayOrigin: /private network|network\.custom|url setting|not among the domains/i.test(message),
+        lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：' + message : message,
+        needsRelayOrigin: false,
+        relayConflict: false,
       })    }
   }
   const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
@@ -376,6 +395,7 @@ function wbProviderPublic(state, settings, now) {
       updatedAt: Number(record.updatedAt) || 0,
       lastError: record.lastError ? String(record.lastError) : '',
       needsRelayOrigin: !!record.needsRelayOrigin,
+      relayConflict: !!record.relayConflict,
       keyOnly: !!record.keyOnly,
       // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
       media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],

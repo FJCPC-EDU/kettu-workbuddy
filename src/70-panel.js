@@ -189,6 +189,9 @@ async function wbBuildSnapshot() {
     relay: {
       origin: wbForwardOrigin(),
       defaultOrigin: 'http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT,
+      preferredOrigin: typeof wbForwardPreferredText === 'function' ? wbForwardPreferredText() : 'http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT,
+      blocked: typeof wbForwardBlocked === 'function' ? wbForwardBlocked() : false,
+      error: typeof wbForwardConflictText === 'function' ? wbForwardConflictText() : '',
     },
     // LAN access summary without the key or the listener secret (the Settings page asks for the
     // full addresses + key with `access.get`, which returns them in an `access` message only).
