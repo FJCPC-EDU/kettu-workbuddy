@@ -71,7 +71,7 @@ function loadWithNative(opts = {}) {
         if (frame.type === 'exportWrite') {
           native.exportCalls.push(frame)
           if (native.exportFail) { reply(frame.id, null, false, native.exportFail); return null }
-          const path = 'C:\\Users\\fixture\\Downloads\\' + frame.name
+          const path = 'C:\\fixture\\home\\Downloads\\' + frame.name
           native.exports.push({ path, frame })
           reply(frame.id, { path, name: frame.name, bytes: frame.data.length })
           return null
@@ -162,7 +162,7 @@ test('one-click export writes full credentials to Downloads and round-trips idem
   assert.equal(rowExpired.expired, true)
   assert.equal(rowExpired.expiredReason, '导入的访问令牌已过期')
 
-  const fullPath = 'C:\\Users\\fixture\\Downloads\\workbuddy-accounts-20261228-101112.json'
+  const fullPath = 'C:\\fixture\\home\\Downloads\\workbuddy-accounts-20261228-101112.json'
   const toast = latestToast(p)
   assert.equal(toast.tone, 'ok')
   assert.ok(toast.message.includes(fullPath), 'toast carries the full export path')
@@ -233,9 +233,9 @@ test('one-click export writes full credentials to Downloads and round-trips idem
 
 test('one-click auto import parses desktop/CLI credentials and Downloads exports; live credentials win and tokens stay out of logs', async () => {
   const cnJwt = fakeJwt({ uid: 'u-live-cn', exp: Math.floor((NOW + 3600e3) / 1000), iat: Math.floor((NOW - 600e3) / 1000), iss: 'https://www.workbuddy.cn' })
-  const cnPath = 'C:\\Users\\fixture\\AppData\\Local\\CodeBuddyExtension\\Data\\Public\\auth\\workbuddy-desktop.info'
-  const aiPath = 'C:\\Users\\fixture\\.workbuddy-ai\\auth\\workbuddy-desktop-ai.info'
-  const exportPath = 'C:\\Users\\fixture\\Downloads\\workbuddy-accounts-20261228-101112.json'
+  const cnPath = 'C:\\fixture\\home\\AppData\\Local\\CodeBuddyExtension\\Data\\Public\\auth\\workbuddy-desktop.info'
+  const aiPath = 'C:\\fixture\\home\\.workbuddy-ai\\auth\\workbuddy-desktop-ai.info'
+  const exportPath = 'C:\\fixture\\home\\Downloads\\workbuddy-accounts-20261228-101112.json'
   const cnInfo = JSON.stringify({
     auth: { accessToken: cnJwt, refreshToken: 'refresh-live-cn-123456', expiresAt: NOW + 3600e3, domain: 'copilot.tencent.com' },
     account: { uid: 'u-live-cn', nickname: '本机国内', enterpriseId: 'ent-live' },
@@ -259,7 +259,7 @@ test('one-click auto import parses desktop/CLI credentials and Downloads exports
     { path: exportPath, name: 'workbuddy-accounts-20261228-101112.json', kind: 'export', size: exportDoc.length, mtimeMs: NOW - 3000 },
     { path: cnPath, name: 'duplicate.info', kind: 'credential', size: cnInfo.length, mtimeMs: NOW },
     { path: 42 },
-    { path: 'C:\\Users\\fixture\\Downloads\\too-big.json', name: 'too-big.json', kind: 'export', size: 5 * 1024 * 1024 },
+    { path: 'C:\\fixture\\home\\Downloads\\too-big.json', name: 'too-big.json', kind: 'export', size: 5 * 1024 * 1024 },
   ]
   native.files = { [cnPath]: cnInfo, [aiPath]: aiInfo, [exportPath]: exportDoc }
   const { p } = await boot({ native, accounts: [] })
@@ -307,7 +307,7 @@ test('one-click auto import parses desktop/CLI credentials and Downloads exports
 })
 
 test('auto import falls back to manual when only encrypted credentials or no candidates exist', async () => {
-  const encPath = 'C:\\Users\\fixture\\AppData\\Local\\CodeBuddyExtension\\Data\\Public\\auth\\workbuddy-desktop.info'
+  const encPath = 'C:\\fixture\\home\\AppData\\Local\\CodeBuddyExtension\\Data\\Public\\auth\\workbuddy-desktop.info'
   const encText = JSON.stringify({
     auth: { accessToken: { $wbEncrypted: 'v1', envelope: 'BIGENVELOPE-fixture' }, refreshToken: { $wbEncrypted: 'v1', envelope: 'BIGENVELOPE-refresh' } },
     account: { uid: 'u-enc', nickname: { $wbEncrypted: 'v1', envelope: 'BIGENVELOPE-name' } },
