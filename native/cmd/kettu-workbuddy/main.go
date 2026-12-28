@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -245,20 +246,29 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
 }
 
+// deviceTokenScript is embedded so a Marketplace install needs no extra folder.
+//
+//go:embed device_token.cjs
+var deviceTokenScriptSource string
+
 func deviceTokenScript() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
+	base, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = os.TempDir()
+	}
+	dir := filepath.Join(base, "kettu-workbuddy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	candidate := filepath.Join(filepath.Dir(exe), "..", "device-token", "generate.cjs")
-	abs, err := filepath.Abs(candidate)
-	if err != nil {
+	target := filepath.Join(dir, "device-token-"+version+".cjs")
+	info, statErr := os.Stat(target)
+	if statErr == nil && !info.IsDir() && info.Size() == int64(len(deviceTokenScriptSource)) {
+		return target, nil
+	}
+	if err := os.WriteFile(target, []byte(deviceTokenScriptSource), 0o600); err != nil {
 		return "", err
 	}
-	if info, statErr := os.Stat(abs); statErr != nil || info.IsDir() {
-		return "", errors.New("设备令牌脚本缺失，请重新安装插件")
-	}
-	return abs, nil
+	return target, nil
 }
 
 // findWorkbuddyInstalls returns official desktop installs that ship native/turing-sdk.
