@@ -11,18 +11,21 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.3"
+const version = "0.5.4"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
@@ -160,6 +163,20 @@ func (a *app) handle(req protocol.Request) {
 			return
 		}
 		a.reply(req.ID, true, res, "")
+	case "stateadopt":
+		res, err := stateAdopt(req.MaxBytes)
+		if err != nil {
+			a.reply(req.ID, false, nil, err.Error())
+			return
+		}
+		a.reply(req.ID, true, res, "")
+	case "devicetoken":
+		res, err := deviceToken(req.Path, req.Name, req.TimeoutMs)
+		if err != nil {
+			a.reply(req.ID, false, nil, err.Error())
+			return
+		}
+		a.reply(req.ID, true, res, "")
 	case "shutdown":
 		a.reply(req.ID, true, map[string]any{"bye": true}, "")
 		go func() {
@@ -173,6 +190,284 @@ func (a *app) handle(req protocol.Request) {
 			a.reply(req.ID, false, nil, "unknown request type: "+req.Type)
 		}
 	}
+}
+
+const maxDeviceTokenBytes = 512 * 1024
+
+type workbuddyInstall struct {
+	electron string
+	sdk      string
+}
+
+// deviceToken runs the shipped feeder through the official WorkBuddy Electron binary in
+// Node mode, using the SDK that install already carries. Nothing is downloaded or faked.
+func deviceToken(sdkArg, client string, timeoutMs int) (protocol.DeviceTokenResult, error) {
+	if timeoutMs < 2000 || timeoutMs > 60000 {
+		timeoutMs = 20000
+	}
+	if client == "" {
+		client = "workbuddy"
+	}
+	script, err := deviceTokenScript()
+	if err != nil {
+		return protocol.DeviceTokenResult{}, err
+	}
+	installs := findWorkbuddyInstalls()
+	if len(installs) == 0 {
+		return protocol.DeviceTokenResult{}, errors.New("未找到本机 WorkBuddy 客户端，无法生成设备令牌")
+	}
+	var lastErr error
+	tried := 0
+	for _, install := range installs {
+		if sdkArg != "" && !samePath(install.sdk, sdkArg) {
+			continue
+		}
+		tried++
+		res, runErr := runDeviceToken(install, script, timeoutMs)
+		if runErr == nil {
+			res.Client = client
+			return res, nil
+		}
+		lastErr = runErr
+	}
+	if tried == 0 {
+		return protocol.DeviceTokenResult{}, errors.New("指定的 Turing SDK 目录不在已安装的 WorkBuddy 客户端中")
+	}
+	return protocol.DeviceTokenResult{}, lastErr
+}
+
+func samePath(a, b string) bool {
+	left, err1 := filepath.Abs(a)
+	right, err2 := filepath.Abs(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
+}
+
+func deviceTokenScript() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	candidate := filepath.Join(filepath.Dir(exe), "..", "device-token", "generate.cjs")
+	abs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", err
+	}
+	if info, statErr := os.Stat(abs); statErr != nil || info.IsDir() {
+		return "", errors.New("设备令牌脚本缺失，请重新安装插件")
+	}
+	return abs, nil
+}
+
+// findWorkbuddyInstalls returns official desktop installs that ship native/turing-sdk.
+func findWorkbuddyInstalls() []workbuddyInstall {
+	var roots []string
+	seen := map[string]bool{}
+	for _, env := range []string{"LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"} {
+		base := strings.TrimSpace(os.Getenv(env))
+		if base == "" {
+			continue
+		}
+		for _, name := range []string{"WorkBuddy", "WorkBuddy AI", "WorkBuddyAI", "CodeBuddy"} {
+			for _, dir := range []string{filepath.Join(base, "Programs", name), filepath.Join(base, name)} {
+				key := strings.ToLower(filepath.Clean(dir))
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				roots = append(roots, dir)
+			}
+		}
+	}
+	out := make([]workbuddyInstall, 0, len(roots))
+	for _, root := range roots {
+		sdk := filepath.Join(root, "resources", "app.asar.unpacked", "native", "turing-sdk")
+		if !hasTuringEntry(sdk) {
+			continue
+		}
+		electron := ""
+		for _, name := range []string{"WorkBuddy-app.exe", "WorkBuddy.exe", "WorkBuddyAI.exe", "WorkBuddy AI.exe"} {
+			candidate := filepath.Join(root, name)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				electron = candidate
+				break
+			}
+		}
+		if electron == "" {
+			continue
+		}
+		out = append(out, workbuddyInstall{electron: electron, sdk: sdk})
+	}
+	return out
+}
+
+func hasTuringEntry(dir string) bool {
+	for _, name := range []string{"index.cjs", "turing_sdk.node", filepath.Join("build", "Release", "turing_sdk.node")} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func runDeviceToken(install workbuddyInstall, script string, timeoutMs int) (protocol.DeviceTokenResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+8000)*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, install.electron, script, "--sdk", install.sdk, "--timeout-ms", strconv.Itoa(timeoutMs))
+	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		reason := strings.TrimSpace(stderr.String())
+		if len(reason) > 300 {
+			reason = reason[:300]
+		}
+		if reason == "" {
+			reason = err.Error()
+		}
+		return protocol.DeviceTokenResult{}, fmt.Errorf("生成设备令牌失败：%s", reason)
+	}
+	if stdout.Len() == 0 || stdout.Len() > maxDeviceTokenBytes {
+		return protocol.DeviceTokenResult{}, errors.New("设备令牌输出为空或过大")
+	}
+	var parsed struct {
+		Token string `json:"token"`
+		Bytes int    `json:"bytes"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
+		return protocol.DeviceTokenResult{}, errors.New("设备令牌输出不是有效 JSON")
+	}
+	token := strings.TrimSpace(parsed.Token)
+	if token == "" || len(token) > 131072 {
+		return protocol.DeviceTokenResult{}, errors.New("设备令牌为空或超过 128 KiB")
+	}
+	for _, r := range token {
+		if r < 0x21 || r > 0x7e {
+			return protocol.DeviceTokenResult{}, errors.New("设备令牌含不可见字符")
+		}
+	}
+	return protocol.DeviceTokenResult{Ready: true, Bytes: len(token), SDK: install.sdk, Token: token}, nil
+}
+
+const maxAdoptStorageBytes = 8 * 1024 * 1024
+
+// stateAdopt returns the account records of the newest kettu-workbuddy install under
+// Kettu's plugin storage that still has accounts. It is read-only and bounded, used once
+// when a freshly installed plugin id finds its own storage empty.
+func stateAdopt(maxBytes int) (protocol.StateAdoptResult, error) {
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		return protocol.StateAdoptResult{}, err
+	}
+	return stateAdoptAt(filepath.Join(cfg, "Kettu", "marketplace", "kettu-plugins"), maxBytes)
+}
+
+// stateAdoptAt is the testable core of stateAdopt for a given plugin storage root.
+func stateAdoptAt(root string, maxBytes int) (protocol.StateAdoptResult, error) {
+	limit := maxAdoptStorageBytes
+	if maxBytes > 0 && maxBytes < limit {
+		limit = maxBytes
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return protocol.StateAdoptResult{}, nil
+		}
+		return protocol.StateAdoptResult{}, err
+	}
+	type candidate struct {
+		from   string
+		values map[string]json.RawMessage
+		count  int
+		mtime  time.Time
+	}
+	var best *candidate
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		if !isWorkbuddyPluginDir(dir) {
+			continue
+		}
+		storage := filepath.Join(dir, "storage.json")
+		info, statErr := os.Stat(storage)
+		if statErr != nil || info.IsDir() || info.Size() <= 2 || info.Size() > int64(limit) {
+			continue
+		}
+		raw, readErr := os.ReadFile(storage)
+		if readErr != nil {
+			continue
+		}
+		var all map[string]json.RawMessage
+		if json.Unmarshal(raw, &all) != nil {
+			continue
+		}
+		index, ok := all["account-index"]
+		if !ok {
+			continue
+		}
+		var ids []string
+		if json.Unmarshal(index, &ids) != nil || len(ids) == 0 {
+			continue
+		}
+		values := map[string]json.RawMessage{"account-index": index}
+		for _, id := range ids {
+			if id == "" || strings.ContainsAny(id, "/\\ ") {
+				continue
+			}
+			if value, found := all["account:"+id]; found {
+				values["account:"+id] = value
+			}
+		}
+		if len(values) <= 1 {
+			continue
+		}
+		count := len(values) - 1
+		if best == nil || count > best.count || (count == best.count && info.ModTime().After(best.mtime)) {
+			best = &candidate{from: storage, values: values, count: count, mtime: info.ModTime()}
+		}
+	}
+	if best == nil {
+		return protocol.StateAdoptResult{}, nil
+	}
+	return protocol.StateAdoptResult{Found: true, From: best.from, Count: best.count, Values: best.values}, nil
+}
+
+// isWorkbuddyPluginDir reports whether dir holds a kettu-workbuddy install, so storage of
+// any other plugin is never read.
+func isWorkbuddyPluginDir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "v-") {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(dir, entry.Name(), "plugin.json"))
+		if readErr != nil || len(raw) > 2*1024*1024 {
+			continue
+		}
+		var meta struct {
+			Name       string                     `json:"name"`
+			Extensions map[string]json.RawMessage `json:"extensions"`
+		}
+		if json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if meta.Name == "kettu-workbuddy" {
+			return true
+		}
+		if _, ok := meta.Extensions["sh.kettu"]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func clampInt(v, min, max, fallback int) int {

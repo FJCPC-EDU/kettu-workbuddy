@@ -389,6 +389,17 @@ function wbNativeExportWrite(name, text, maxBytes) {
   }, 8000)
 }
 
+/** Tier 3: one real X-Device-Token from the installed official client's Turing SDK. */
+function wbNativeDeviceToken(sdkPath) {
+  const fields = sdkPath ? { path: String(sdkPath) } : {}
+  return wbNativeRequest('deviceToken', fields, 32000)
+}
+
+/** Tier 3: read account records kept by an earlier install of this plugin (read-only, bounded). */
+function wbNativeStateAdopt() {
+  return wbNativeRequest('stateAdopt', {}, 1500)
+}
+
 /** One-time top-level listeners; registered synchronously because Kettu requires it. */
 kettu.on('native.message', (payload) => {
   try {

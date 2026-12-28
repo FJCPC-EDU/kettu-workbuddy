@@ -144,6 +144,33 @@ async function wbLoadAccount(id, strict = false) {
   return a && typeof a === 'object' && a.id ? a : null
 }
 
+/**
+ * When this install has no accounts (a new plugin id from a new install path), adopt the
+ * account records of the previous kettu-workbuddy install once. Only account keys are copied;
+ * settings and logs are left alone, and nothing is written when an account already exists.
+ */
+async function wbAdoptAccountsOnce() {
+  if ((await wbAccountIds()).length) return 0
+  const done = await wbStoreGet('adopt-done', null)
+  if (done && done.at) return 0
+  const res = await wbNativeStateAdopt().catch(() => null)
+  const values = res && res.found && res.values && typeof res.values === 'object' ? res.values : null
+  const ids = values && Array.isArray(values['account-index']) ? values['account-index'].filter((id) => typeof id === 'string' && id) : []
+  if (!ids.length) return 0
+  let copied = 0
+  for (const id of ids) {
+    const account = values['account:' + id]
+    if (!account || typeof account !== 'object') continue
+    if (!await wbStoreSet('account:' + id, account)) continue
+    copied++
+  }
+  if (!copied) return 0
+  if (!await wbStoreSet('account-index', ids)) return 0
+  await wbStoreSet('adopt-done', { at: Date.now(), from: String(res.from || ''), count: copied })
+  await wbLog('已从上一个安装恢复 ' + copied + ' 个账号', 'ok', null)
+  return copied
+}
+
 async function wbListAccounts() {
   const ids = await wbAccountIds()
   const out = []

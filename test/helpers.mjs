@@ -140,6 +140,7 @@ export function loadPlugin(options = {}) {
           if (options.close) return await options.close(args[0])
           return null
         case 'providers.register':
+          if (options.providerError) throw new Error(options.providerError)
           providerMap.set(args[0].id, clone(args[0]))
           return { provider: 'pv:' + args[0].id }
         case 'providers.update': {

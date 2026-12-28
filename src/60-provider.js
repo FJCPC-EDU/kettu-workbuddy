@@ -16,12 +16,24 @@ const WB_PREFS_KEY = 'prefs'
 // never once per background wake.
 const WB_CATALOG_TTL_MS = 60 * 60 * 1000
 
+/** Opt-in post-login warm-up (hub `login_warmup_minutes`), 0 keeps it off. */
+function wbLoginWarmupMinutesOf(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.min(WB_LOGIN_WARMUP_MAX_MINUTES, Math.floor(n)) : 0
+}
+
+async function wbLoginWarmupMs() {
+  const prefs = await wbLoadPrefs()
+  return wbLoginWarmupMinutesOf(prefs.loginWarmupMinutes) * 60000
+}
+
 const WB_PREFS_DEFAULT = {
   autoCheckin: true,
   checkinTime: '09:05',
   notify: true,
   registerProviders: true,
   statusbarPin: true,
+  loginWarmupMinutes: 0,
   liveLimit: 200,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
@@ -42,6 +54,7 @@ function wbNormalizePrefs(saved) {
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
+  prefs.loginWarmupMinutes = wbLoginWarmupMinutesOf(src.loginWarmupMinutes === undefined ? WB_PREFS_DEFAULT.loginWarmupMinutes : src.loginWarmupMinutes)
   // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
   prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
   prefs.media = { models: !(src.media && src.media.models === false) }
@@ -314,7 +327,7 @@ async function wbSyncProviders(opts) {
         catalogError: catalogError,
         catalog: catalog,
         lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：' + message : message,
-        needsRelayOrigin: false,
+        needsRelayOrigin: originRejected,
         relayConflict: false,
       })    }
   }

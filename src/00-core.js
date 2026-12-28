@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.3'
+const WB_VERSION = '0.5.4'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
@@ -236,8 +236,8 @@ function wbIsRestricted(status, payload) {
 const WB_DEVICE_TOKEN_MAX_BYTES = 131072
 /** One-account pause after an unconfirmed 401 / 12153 refusal (never a batch expiry). */
 const WB_AUTH_PAUSE_MS = 5 * 60 * 1000
-/** New browser sign-ins start in a low-priority warm-up window. */
-const WB_LOGIN_WARMUP_MS = 30 * 60 * 1000
+/** New browser sign-ins start in an optional low-priority warm-up window (hub default: off). */
+const WB_LOGIN_WARMUP_MAX_MINUTES = 10080
 /** Optional official desktop session presence (/sessions/report + /heartbeat), off by default. */
 const WB_SESSION_HEARTBEAT_MIN_SEC = 10
 const WB_SESSION_HEARTBEAT_MAX_SEC = 3600

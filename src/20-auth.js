@@ -585,12 +585,16 @@ async function wbLoginPoll(login) {
   })
   const gotDeviceToken = wbCleanDeviceToken(token.deviceToken || token.device_token || '')
   if (gotDeviceToken) account.deviceToken = gotDeviceToken
-  // Post-login warm-up: new (or previously expired) sign-ins end their warm-up at a random
-  // offset so accounts logged in together do not resume in lockstep; an existing live
-  // warm-up window is preserved across re-login.
-  if (!(existing && Number(existing.loginWarmupUntil) > now)) {
+  // Post-login warm-up is opt-in (hub login_warmup_minutes defaults to 0). When enabled,
+  // accounts signed in together end their warm-up at a random offset so they do not resume
+  // in lockstep; an existing live window is preserved across re-login.
+  const warmMs = await wbLoginWarmupMs()
+  if (warmMs > 0 && !(existing && Number(existing.loginWarmupUntil) > now)) {
     account.loginStaggerMs = 150 + Math.floor(Math.random() * 850)
-    account.loginWarmupUntil = now + WB_LOGIN_WARMUP_MS + account.loginStaggerMs
+    account.loginWarmupUntil = now + warmMs + account.loginStaggerMs
+  } else if (warmMs <= 0) {
+    delete account.loginWarmupUntil
+    delete account.loginStaggerMs
   }
   delete account.expiredReason
   delete account.expiredAt
@@ -613,6 +617,8 @@ async function wbLoginPoll(login) {
   delete account.kind
   delete account.key
   await wbSaveAccount(account)
+  // A fresh CN sign-in may need a real device token; ask the companion after the account is saved.
+  wbAutoDeviceTokenEnsure(true).catch(() => {})
   // Signing in again clears an automatic routing-off left by an earlier revoked sign-in.
   await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
   await wbRemoveLogin(login.id)

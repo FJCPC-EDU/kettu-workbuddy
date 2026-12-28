@@ -109,6 +109,7 @@ const STR = {
     providerHint: '安装后即向 Kettu 注入 WorkBuddy 模型供应商；未登录时是占位模型，登录后自动写入模型目录。在 Kettu 的 设置 → 模型供应商 里为智能体开启后生效。',
     providerRegistered: '已注入',
     providerNotRegistered: '未注入',
+    relayOriginNeeded: 'Kettu 要求本机回环地址由你亲手保存一次。打开本插件页的「设置」，地址已填好，点一次「保存」就会自动注入（之后升级不再询问）。',
     providerPlaceholderLogin: '已注入（等待登录）',
     providerPlaceholderNone: '已注入（未勾选模型）',
     providerPlaceholderError: '已注入（模型目录读取失败）',
@@ -266,6 +267,8 @@ const STR = {
     accessKeyMissing: '还没有生成密钥，点击「重新生成」创建。',
     setRegisterProviders: '向 Kettu 注入 WorkBuddy 模型供应商',
     setRegisterProvidersDesc: '关闭后会从 Kettu 移除 WorkBuddy 供应商，重新打开即恢复注入。',
+    setLoginWarmup: '登录预热（分钟，0 为关闭）',
+    setLoginWarmupDesc: '仅影响刚登录账号的路由优先级，不阻止签到。默认 0 关闭；与 hub 的 login_warmup_minutes 一致。',
     saveSettings: '保存设置',
     resetDefaults: '恢复默认',
     settingsSaved: '设置已保存',
@@ -386,6 +389,7 @@ const STR = {
     providerHint: 'The WorkBuddy providers are injected into Kettu right after install: a placeholder model until you sign in, then the real catalogue. Enable them for an agent in Settings → Model providers.',
     providerRegistered: 'Injected',
     providerNotRegistered: 'Not injected',
+    relayOriginNeeded: 'Kettu lets a plugin provider reach a loopback address only after you save it once. Open this plugin\'s page, Settings, press Save with the filled address, and the models are injected; later upgrades keep it.',
     providerPlaceholderLogin: 'Injected (waiting for sign-in)',
     providerPlaceholderNone: 'Injected (no model ticked)',
     providerPlaceholderError: 'Injected (catalogue read failed)',
@@ -542,6 +546,8 @@ const STR = {
     accessKeyMissing: 'No key yet — click "Regenerate" to create one.',
     setRegisterProviders: 'Inject WorkBuddy model providers into Kettu',
     setRegisterProvidersDesc: 'Turning it off removes the WorkBuddy providers from Kettu; turning it on injects them again.',
+    setLoginWarmup: 'Login warm-up (minutes, 0 is off)',
+    setLoginWarmupDesc: 'Only lowers routing priority for a freshly signed-in account and never blocks check-in. Default 0 (off), matching the hub login_warmup_minutes.',
     saveSettings: 'Save settings',
     resetDefaults: 'Restore defaults',
     settingsSaved: 'Settings saved',
@@ -2224,6 +2230,7 @@ function renderProvider(panel) {
         ),
       )
     } else if (p.lastError) card.append(el('div', { class: 'account-error', text: t('failReason', { reason: p.lastError }) }))
+    if (p.needsRelayOrigin) card.append(el('div', { class: 'account-error provider-error' }, el('span', { text: t('relayOriginNeeded') })))
 
     if (p.available && p.available.length) card.append(el('p', { class: 'hint provider-fetch hint', text: t('providerFetchModelsHint') }))
     if (!p.enabled) {
@@ -2280,6 +2287,7 @@ const PREF_DEFAULTS = {
   notify: true,
   registerProviders: true,
   mediaCatalog: true,
+  loginWarmupMinutes: 0,
 }
 
 function prefsFromSnapshot(snap) {
@@ -2290,6 +2298,7 @@ function prefsFromSnapshot(snap) {
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
     mediaCatalog: s.mediaCatalog !== false,
+    loginWarmupMinutes: Number(s.loginWarmupMinutes) > 0 ? Number(s.loginWarmupMinutes) : 0,
   }
 }
 
@@ -2371,10 +2380,19 @@ function renderSettings(panel, section = 'general') {
   if (section === 'models') {
     genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
     genCard.append(switchRow('mediaCatalog', 'providerMediaToggle', 'providerMediaToggleDesc'))
+    const warmInput = el('input', { class: 'input', type: 'number', min: '0', max: '10080', step: '1', value: String(Number(draft.loginWarmupMinutes) || 0), 'aria-label': t('setLoginWarmup') })
+    warmInput.addEventListener('input', () => {
+      draft.loginWarmupMinutes = warmInput.value
+      state.prefsDirtyKeys.add('loginWarmupMinutes')
+      state.prefsDirty = true
+    })
+    genCard.append(el('div', { class: 'pref-row' },
+      el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setLoginWarmup') }), el('div', { class: 'pref-desc', text: t('setLoginWarmupDesc') })),
+      warmInput))
   }
   if (section !== 'checkin') kids.push(genCard)
 
-  const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
+  const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
   const save = () => {
     const res1 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.checkinTime || '').trim())
     if (section === 'checkin' && !res1) {

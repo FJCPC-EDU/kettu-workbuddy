@@ -333,6 +333,7 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
 kettu.on('background.wake', async () => {
   try {
     await wbTick()
+    wbAutoDeviceTokenEnsure(false).catch(() => {})
   } catch (e) {
     console.error('wake: ' + (e && e.message))
   }
@@ -464,7 +465,7 @@ exports.status = async () => {
     const stateText = !p.enabled
       ? '未启用'
       : !p.registered
-        ? '未注入' + (p.needsRelayOrigin ? '（打开 市场 → WorkBuddy → 设置，在「本机模型转发地址」末尾加个 / 再点一下别处，就会自动注入：' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
+        ? '未注入' + (p.needsRelayOrigin ? '（在 WorkBuddy 插件页的「设置」里点一次「保存」即可，地址已填好：' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
         : p.placeholder === 'login'
           ? '已注入占位（等待登录账号）'
           : p.placeholder === 'no-model'
@@ -488,15 +489,20 @@ exports.status = async () => {
 
 // ---- boot --------------------------------------------------------------------
 
+wbStoreSet('boot-version', WB_VERSION).catch(() => {})
 wbBootJobPending = wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message))).finally(() => { wbBootJobPending = null })
 wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
-// The listener must be open before anything else: providers.register validates baseUrl
-// against the server the user typed in `relay_origin`, so start it first and then inject.
-wbForwardStart()
+// The native companion starts first so an empty new install can adopt the previous install's
+// accounts; then the listener opens, because providers.register validates its baseUrl.
+wbNativeStart()
+  .catch((e) => console.error('native boot: ' + (e && e.message)))
+  .then(() => wbForwardStart())
   .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
-  .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))
-  .then(() => wbNativeStart().then(() => wbNativeRefreshNet(false)).then(() => wbReverseSync()).catch(() => {}))
   .catch((e) => {
     console.error('boot forwarder: ' + (e && e.message))
     return wbEnsureProviders(false)
   })
+  .then(() => wbNativeRefreshNet(false))
+  .then(() => wbReverseSync())
+  .catch((e) => console.error('native sync: ' + (e && e.message)))
+  .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))

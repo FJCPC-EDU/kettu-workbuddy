@@ -271,6 +271,7 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   const accounts = Array.from({ length: 4 }, (_, i) => makeAccount({ id: 'acc' + i, uid: 'u' + i }))
   const saved = Array.from({ length: 80 }, (_, i) => ({ id: 'r' + i, state: 'done', startedAt: Date.now() - i * 1000, endedAt: Date.now() - i * 1000 + 500, durationMs: 500, accountName: 'acc' + i, usage: {} }))
   const p = await boot({ storage: { ...storageWithAccounts(accounts), 'forward-live': saved } })
+  await p.settle()
   const before = p.calls.filter((c) => c.name === 'storage.get').length
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.live.length, 50)
@@ -280,7 +281,8 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   // At most one account-index read and one read per account for the whole load.
   const gets = p.calls.slice(before).filter((c) => c.name === 'storage.get').map((c) => c.args[0])
   assert.ok(gets.filter((k) => k === 'account-index').length <= 2, 'account-index reads: ' + JSON.stringify(gets))
-  assert.ok(gets.filter((k) => k.startsWith('account:')).length <= accounts.length * 2 + 2, 'account reads: ' + JSON.stringify(gets))
+  // Account rows are bounded: the snapshot list plus one concurrent quota/live pass.
+  assert.ok(gets.filter((k) => k.startsWith('account:')).length <= accounts.length * 3, 'account reads: ' + JSON.stringify(gets))
   // Repeated hello does not rewrite the status line when nothing changed.
   const statusBefore = p.calls.filter((c) => c.name === 'status.set').length
   await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')

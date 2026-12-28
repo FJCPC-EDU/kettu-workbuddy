@@ -135,6 +135,25 @@ type ExportWriteResult struct {
 	Bytes int    `json:"bytes"`
 }
 
+// StateAdoptResult is the result of a `stateAdopt` request: account records kept by
+// an earlier install of this plugin on the same computer, when the current install has none.
+type StateAdoptResult struct {
+	Found  bool                       `json:"found"`
+	From   string                     `json:"from,omitempty"`
+	Count  int                        `json:"count"`
+	Values map[string]json.RawMessage `json:"values,omitempty"`
+}
+
+// DeviceTokenResult is the result of a `deviceToken` request: one real token made by the
+// installed official WorkBuddy Turing SDK. Token travels only over the local stdio pipe.
+type DeviceTokenResult struct {
+	Ready  bool   `json:"ready"`
+	Bytes  int    `json:"bytes"`
+	SDK    string `json:"sdk,omitempty"`
+	Client string `json:"client,omitempty"`
+	Token  string `json:"token,omitempty"`
+}
+
 // ParseRequest decodes one line of JSON. A line that is not a JSON object is reported
 // as unknown (ignored), never as an error that could crash the loop.
 func ParseRequest(line []byte) (Request, bool) {

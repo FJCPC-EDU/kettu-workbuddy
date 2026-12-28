@@ -48,6 +48,18 @@ test('fixed relay port: retries the pinned port instead of immediately falling b
   assert.equal(snap.data.providers.workbuddy.relayConflict, false)
 })
 
+test('a Kettu loopback refusal is reported as needsRelayOrigin with an actionable message', async () => {
+  const plugin = loadPlugin({
+    settings: { relay_origin: FIXED },
+    providerError: '127.0.0.1 is on this computer or a private network, which "network:*" leaves out. The user has to enter the address in one of the plugin settings of type "url", with the permission "network.custom".',
+  })
+  await plugin.settle()
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.providers.workbuddy.registered, false)
+  assert.equal(snap.data.providers.workbuddy.needsRelayOrigin, true)
+  assert.ok(snap.data.providers.workbuddy.lastError.startsWith('模型供应商转发地址未被 Kettu 允许：'), snap.data.providers.workbuddy.lastError)
+})
+
 test('busy relay port with native companion: probe + loopback reverse keeps the allowed origin', async () => {
   const state = { fixed: 0, random: 0, busy: true }
   const native = { reverse: [], running: false, starts: 0 }

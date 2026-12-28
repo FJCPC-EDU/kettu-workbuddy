@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "将 WorkBuddy 国内版与 WorkBuddy AI 接入 Kettu。支持浏览器登录及续期、API Key 账号、账号路由、官方每日签到、积分与额度用量、本机模型供应商与媒体 MCP。可选 LAN 访问默认为关闭，启用后需使用自己的访问密钥。本源码快照不包含成长/运营活动自动化或活动遥测。原生伴随程序需从源码构建；请参阅仓库 README。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",
@@ -24,12 +24,12 @@
     "zh-CN": {
       "title": "WorkBuddy",
       "description": "多账号、额度与用量、模型和媒体转发",
-      "about": "将 WorkBuddy 国内版与 WorkBuddy AI 接入 Kettu。支持浏览器登录及续期、API Key 账号、账号路由、官方每日签到、积分与额度用量、本机模型供应商与媒体 MCP。可选 LAN 访问默认为关闭，启用后需使用自己的访问密钥。本源码快照不包含成长/运营活动自动化或活动遥测。原生伴随程序需从源码构建；请参阅仓库 README。\n\nResponses 支持原样回传同轮函数调用与助手文本，并支持流式参数，不执行工具或指定某个函数。图片和视频共用默认版本规则，MCP 显式 site 优先，语音、转写、嵌入同样固定版本；图片转码失败保留原 URL，语音仅支持 WAV（默认）和 PCM，纯文本转写超时返回 504 并关闭未提交的上传或尚未读完的上游响应，不能撤销已受理的请求或产生的费用。媒体与 MCP 分块回复投递失败不计入本地成功用量。Messages 默认 JSON，仅 stream: true 返回 SSE；两种模式都按累计值统计本地用量，计入缓存创建及读取，并单列缓存读取。视频保护结果不明的恢复记录，记录满时拒绝新提交，已受理但追踪保存失败时提示查询而非重提。账号过期或读取失败只暂停查询；取消只在保存成功后停止本地追踪，不取消上游任务。本地积分按任务去重。模型页支持按目录搜索、查找；GET `/v1/models` 可列出媒体服务。局域网访问使用固定 `/workbuddy` 路径与可修改的访问密钥。已知余额低于 20 积分的账号不参与路由；额度用量独立保存在 `quota-usage` 中。实时用量面板和 `statusbar.item` 支持查看用量，可选择固定到输入框下方。设置 → 状态是 Kettu 原生状态视图。本机转发自动占用默认端口 127.0.0.1:57675 并自动注入模型供应商，无需在设置页手工填写转发地址。原生伴随程序使用 Tier 3 权限。"
+      "about": "将 WorkBuddy 国内版与 WorkBuddy AI 接入 Kettu。支持浏览器登录及续期、API Key 账号、账号路由、官方每日签到、积分与额度用量、本机模型供应商与媒体 MCP。可选 LAN 访问默认为关闭，启用后需使用自己的访问密钥。本源码快照不包含成长/运营活动自动化或活动遥测。原生伴随程序需从源码构建；请参阅仓库 README。\n\nResponses 支持原样回传同轮函数调用与助手文本，并支持流式参数，不执行工具或指定某个函数。图片和视频共用默认版本规则，MCP 显式 site 优先，语音、转写、嵌入同样固定版本；图片转码失败保留原 URL，语音仅支持 WAV（默认）和 PCM，纯文本转写超时返回 504 并关闭未提交的上传或尚未读完的上游响应，不能撤销已受理的请求或产生的费用。媒体与 MCP 分块回复投递失败不计入本地成功用量。Messages 默认 JSON，仅 stream: true 返回 SSE；两种模式都按累计值统计本地用量，计入缓存创建及读取，并单列缓存读取。视频保护结果不明的恢复记录，记录满时拒绝新提交，已受理但追踪保存失败时提示查询而非重提。账号过期或读取失败只暂停查询；取消只在保存成功后停止本地追踪，不取消上游任务。本地积分按任务去重。模型页支持按目录搜索、查找；GET `/v1/models` 可列出媒体服务。局域网访问使用固定 `/workbuddy` 路径与可修改的访问密钥。已知余额低于 20 积分的账号不参与路由；额度用量独立保存在 `quota-usage` 中。实时用量面板和 `statusbar.item` 支持查看用量，可选择固定到输入框下方。设置 → 状态是 Kettu 原生状态视图。本机转发自动占用默认端口 127.0.0.1:57675。地址已预填，首次安装后在插件设置点一次「保存」即注入模型供应商；覆盖升级保留地址与账号。国内版会从本机官方客户端自动刷新 X-Device-Token 以降低被风控下线。原生伴随程序使用 Tier 3 权限。"
     },
     "en": {
       "title": "WorkBuddy",
       "description": "WorkBuddy accounts, usage, model and media relay",
-      "about": "Connect WorkBuddy China and WorkBuddy AI to Kettu. Supports browser sign-in and renewal, API key accounts, account routing, official daily check-in, credit and quota usage, local providers and media MCP. Optional LAN access is off by default and requires your own access key when enabled. This source snapshot does not include growth/campaign automation or activity telemetry. Build the native companion from source as described in the README.\n\nResponses accepts same-turn function calls and assistant text as history and streams arguments without executing tools or forcing a named function. Images and videos share the default-build rule; an explicit MCP site also pins speech, transcription, and embeddings to that build. Image conversion falls back to the original URL. Speech supports only WAV (default) and PCM. Plain-text transcription returns HTTP 504 on timeout and closes any unfinished upload or response reader; it cannot undo an accepted upstream request or its charges. Failed chunked delivery of HTTP media and MCP results does not count as successful local usage. Messages defaults to JSON and streams only with stream: true. Both modes count cumulative cache creation and reads in local input usage, and report cache reads separately. Video recovery records block ambiguous retries and cannot be evicted by new submissions. If saving an accepted ticket fails, poll rather than resubmit. Expired sign-in or a temporary account read failure pauses polling. Cancellation stops local tracking only after it is saved; it does not cancel the upstream job. Local video credits are counted once per task. The model picker uses the account catalogue. `GET /v1/models` can list media services. LAN access uses the fixed `/workbuddy` path and an editable key. Accounts with a known balance below 20 credits are skipped; model windows persist in `quota-usage`. Live Usage and the `statusbar.item` summary show usage; use “Pin under composer” to keep the “Under composer” summary visible. Settings → Status is Kettu's native status view. The loopback relay uses the default port 127.0.0.1:57675 automatically and injects the model providers without editing any setting. The native companion uses Tier 3 permissions."
+      "about": "Connect WorkBuddy China and WorkBuddy AI to Kettu. Supports browser sign-in and renewal, API key accounts, account routing, official daily check-in, credit and quota usage, local providers and media MCP. Optional LAN access is off by default and requires your own access key when enabled. This source snapshot does not include growth/campaign automation or activity telemetry. Build the native companion from source as described in the README.\n\nResponses accepts same-turn function calls and assistant text as history and streams arguments without executing tools or forcing a named function. Images and videos share the default-build rule; an explicit MCP site also pins speech, transcription, and embeddings to that build. Image conversion falls back to the original URL. Speech supports only WAV (default) and PCM. Plain-text transcription returns HTTP 504 on timeout and closes any unfinished upload or response reader; it cannot undo an accepted upstream request or its charges. Failed chunked delivery of HTTP media and MCP results does not count as successful local usage. Messages defaults to JSON and streams only with stream: true. Both modes count cumulative cache creation and reads in local input usage, and report cache reads separately. Video recovery records block ambiguous retries and cannot be evicted by new submissions. If saving an accepted ticket fails, poll rather than resubmit. Expired sign-in or a temporary account read failure pauses polling. Cancellation stops local tracking only after it is saved; it does not cancel the upstream job. Local video credits are counted once per task. The model picker uses the account catalogue. `GET /v1/models` can list media services. LAN access uses the fixed `/workbuddy` path and an editable key. Accounts with a known balance below 20 credits are skipped; model windows persist in `quota-usage`. Live Usage and the `statusbar.item` summary show usage; use “Pin under composer” to keep the “Under composer” summary visible. Settings → Status is Kettu's native status view. The loopback relay uses the default port 127.0.0.1:57675 with the address pre-filled; one Save on the plugin settings page after the first install injects the providers, and upgrades over the same install keep the address and accounts. On the China build a real X-Device-Token is refreshed from the installed official client to reduce risk-control sign-outs. The native companion uses Tier 3 permissions."
     }
   },
   "extensions": {
@@ -91,42 +91,22 @@
       },
       "settings": [
         {
-          "key": "relay_origin_editable",
-          "type": "boolean",
-          "default": false,
-          "title": {
-            "en": "Customize loopback relay address (advanced)",
-            "zh": "自定义本机转发地址（高级）",
-            "zh-CN": "自定义本机转发地址（高级）"
-          },
-          "description": {
-            "en": "Off by default: the loopback relay binds http://127.0.0.1:57675 automatically and injects the WorkBuddy model providers. Turn on only if another program permanently occupies port 57675.",
-            "zh": "默认关闭：本机转发自动占用 http://127.0.0.1:57675 并注入 WorkBuddy 模型供应商。仅在 57675 被其他程序长期占用时才需要开启并修改下方地址。",
-            "zh-CN": "默认关闭：本机转发自动占用 http://127.0.0.1:57675 并注入 WorkBuddy 模型供应商。仅在 57675 被其他程序长期占用时才需要开启并修改下方地址。"
-          }
-        },
-        {
           "key": "relay_origin",
           "type": "url",
           "default": "http://127.0.0.1:57675",
           "required": true,
-          "showWhen": {
-            "key": "relay_origin_editable",
-            "is": true
-          },
           "title": {
             "en": "Loopback model relay origin",
             "zh": "本机模型转发地址",
             "zh-CN": "本机模型转发地址"
           },
           "description": {
-            "en": "Only used when the advanced option above is on. Normally leave this untouched: the relay binds the default port automatically and injects the models without editing any plugin setting.",
-            "zh": "仅在上方高级选项开启时使用。通常无需改动：插件会自动占用默认端口并注入模型，不需要在设置页手工保存。",
-            "zh-CN": "仅在上方高级选项开启时使用。通常无需改动：插件会自动占用默认端口并注入模型，不需要在设置页手工保存。"
+            "en": "Already filled in. Kettu allows a plugin's model provider to reach a loopback address only after the user saves it once on this page, so press Save once after the first install (no typing needed). Later versions installed over this one keep the address and the accounts.",
+            "zh": "已经填好，不用输入。Kettu 要求本机回环地址由用户亲手保存一次，插件供应商才被允许注入；首次安装后在本页点一次「保存」即可。之后在同一条安装上覆盖升级会保留该地址与账号，不再询问。",
+            "zh-CN": "已经填好，不用输入。Kettu 要求本机回环地址由用户亲手保存一次，插件供应商才被允许注入；首次安装后在本页点一次「保存」即可。之后在同一条安装上覆盖升级会保留该地址与账号，不再询问。"
           }
         }
-      ],
-      "views": [
+      ],      "views": [
         {
           "id": "panel",
           "kind": "custom",

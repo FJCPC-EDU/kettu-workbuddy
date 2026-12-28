@@ -551,12 +551,12 @@ for (const mode of ['success', 'revoked']) test('a late renewal (' + mode + ') n
   assert.notEqual(opt && opt.autoDisabled, true)
 })
 
-test('a fresh browser sign-in gets a warm-up window, clears auth pause and skips immediate check-in', async () => {
+test('login warm-up is opt-in: default off, never blocks check-in, and clears auth pause', async () => {
   const now = Date.now()
   const a = makeAccount({ id: 'wb_warm', uid: 'u-warm', name: '预热号', expired: true, expiredReason: '401', authPauseUntil: now + 60000, authPauseReason: 'invalid_token', heartbeatStopped: true })
   let statusCalls = 0
   const p = await boot(a, {
-    prefs: { registerProviders: false, autoCheckin: false },
+    prefs: { registerProviders: false, autoCheckin: false, loginWarmupMinutes: 5 },
     fetch: async (url) => {
       if (url.includes('/v2/plugin/auth/state')) return apiResponse({ state: 'st-warm', authUrl: 'https://copilot.tencent.com/login' })
       if (url.includes('/v2/plugin/auth/token?')) return apiResponse({ accessToken: 'warm-access', refreshToken: 'warm-refresh', expiresIn: 3600, domain: 'copilot.tencent.com' })
@@ -572,13 +572,13 @@ test('a fresh browser sign-in gets a warm-up window, clears auth pause and skips
   assert.equal(stored.expired, false)
   assert.equal(stored.authPauseUntil, undefined, 're-login clears the old pause')
   assert.equal(stored.heartbeatStopped, undefined)
-  assert.ok(stored.loginWarmupUntil > now, 'new sign-in has a warm-up window')
+  assert.ok(stored.loginWarmupUntil > now, 'opt-in warm-up window is set')
   assert.ok(stored.loginStaggerMs >= 150 && stored.loginStaggerMs <= 1000)
   assert.equal(stored.nextHeartbeatAt, stored.loginWarmupUntil)
   const claimsBefore = p.requests.filter((r) => r.url.endsWith('/daily-checkin')).length
   const text = await p.exports.checkin({})
-  assert.ok(text.includes('预热'), text)
-  assert.equal(p.requests.filter((r) => r.url.endsWith('/daily-checkin')).length, claimsBefore, 'warm-up skips the immediate claim')
+  assert.ok(!text.includes('预热中'), text)
+  assert.ok(p.requests.filter((r) => r.url.endsWith('/daily-checkin')).length > claimsBefore, 'warm-up never blocks check-in')
 })
 
 test('optional desktop session heartbeat: one report, server interval, 404/501 backoff, 401 stop', async () => {

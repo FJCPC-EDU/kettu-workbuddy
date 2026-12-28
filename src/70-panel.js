@@ -105,6 +105,8 @@ async function wbSidebarUsage() {
   }
 }
 
+let wbAdoptTask = null
+
 async function wbBuildSnapshot() {
   const now = Date.now()
   // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
@@ -148,6 +150,14 @@ async function wbBuildSnapshot() {
       userAgent: wbIdentityUserAgent(a),
     })
   })
+  // A fresh install id with no accounts adopts the previous install's records once, without
+  // slowing the relay boot: it runs here, after the snapshot is built, only when it is empty.
+  if (!accounts.length && !wbAdoptTask && !(await wbStoreGet('adopt-done', null))) {
+    wbAdoptTask = wbAdoptAccountsOnce()
+      .then((count) => { if (count > 0) return wbEnsureProviders(true) })
+      .catch((e) => console.error('adopt accounts: ' + (e && e.message)))
+      .finally(() => { wbAdoptTask = null })
+  }
   const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
@@ -179,6 +189,7 @@ async function wbBuildSnapshot() {
       registerProviders: settings.registerProviders,
       statusbarPin: settings.statusbarPin !== false,
       liveLimit: wbLiveLimitOf(settings.liveLimit),
+      loginWarmupMinutes: wbLoginWarmupMinutesOf(settings.loginWarmupMinutes),
       mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
       nonChatTitles: {
@@ -635,7 +646,7 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { checkin: ['autoCheckin', 'checkinTime'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'], live: ['liveLimit'] }
+    const scopes = { checkin: ['autoCheckin', 'checkinTime'], models: ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'], general: ['notify'], live: ['liveLimit'] }
     const allowed = scopes[msg.scope]
     if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
       const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
@@ -643,6 +654,11 @@ async function wbHandleUiMessage(message, frame) {
       patch.liveLimit = wbLiveLimitOf(n)
     }
     for (const key of ['autoCheckin', 'notify', 'registerProviders']) {
+    if ((!allowed || allowed.includes('loginWarmupMinutes')) && input.loginWarmupMinutes !== undefined) {
+      const minutes = Number(String(input.loginWarmupMinutes).trim())
+      if (!Number.isFinite(minutes) || minutes < 0 || minutes > WB_LOGIN_WARMUP_MAX_MINUTES || Math.floor(minutes) !== minutes) return await reply({ type: 'error', message: '登录预热需为 0–' + WB_LOGIN_WARMUP_MAX_MINUTES + ' 之间的整数分钟' })
+      patch.loginWarmupMinutes = minutes
+    }
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
     if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }

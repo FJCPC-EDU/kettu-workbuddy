@@ -36,11 +36,8 @@ async function wbCheckin(account) {
     const hint = site.ai ? '' : '；国内版请确认 X-Device-Token 有效后重新登录'
     return mk('ineligible', { message: '账号鉴权暂时失败，已暂停本次操作' + hint })
   }
-  // Post-login warm-up (hub login_warmup_minutes): a freshly signed-in account skips
-  // check-in for its short warm-up window instead of adding more calls right away.
-  if (Number(account.loginWarmupUntil) > Date.now()) {
-    return mk('ineligible', { message: '新登录账号预热中，稍后再执行签到' })
-  }
+  // Post-login warm-up only deprioritizes routing in the hub; it never blocks check-in.
+  // Manual or scheduled check-in may run as soon as the account is signed in.
   let status
   try {
     status = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
