@@ -312,7 +312,7 @@ async function wbForwardChatHeaders(site, account, ids, model) {
     Accept: 'application/json',
     Authorization: 'Bearer ' + account.access,
     'X-User-Id': account.uid || '',
-    'X-Domain': wbDomainOf(account),
+    'X-Domain': wbHostOf(site.endpoint),
     'X-Product': 'SaaS',
     'X-IDE-Type': 'WorkBuddy',
     'User-Agent': wbCliAgent(site),
@@ -350,6 +350,7 @@ async function wbForwardChatHeaders(site, account, ids, model) {
   headers['X-Agent-Core'] = 'agent-cli'
   Object.assign(headers, wbClientHeaders(site), await wbIdentityTrace(false))
   headers.baggage = 'buddyId=,buddyName=,codebuddy.session_id=' + ids.conv + ',codebuddy.conversation_request_id=' + ids.turn
+  await wbAttachDeviceToken(headers, site, account)
   return headers
 }
 
@@ -1477,6 +1478,9 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
           wbForwardStats.lastError = wbScrubText(errorBody || e.message, account).slice(0, 200)
         return wbUpstreamError(401, res.headers || {}, errorBody || e.message || String(e), account)
       }
+    }
+    if (res && res.status === 401 && renewed && !wbSite(account.site).ai) {
+      await wbPauseAccountAuth(account, 'invalid_token', '上游连续拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
     }
     break
   }

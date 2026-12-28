@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { loadPlugin, apiResponse, apiError, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
 const permissions = manifest.extensions['sh.kettu'].permissions
@@ -87,18 +87,29 @@ function assertProfile(h, a, model, aux = false, now) {
     assert.equal(h['X-Root-Request-ID'], h['X-Conversation-Request-ID'])
     assert.equal(h['X-Private-Data'], id === 'cli' ? a.enterpriseId ? 'true' : 'false' : 'true')
     assert.equal(h['X-Agent-Core'], 'agent-cli')
-    const sdk = { 'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': '7.39.0', 'X-Stainless-OS': 'Windows', 'X-Stainless-Arch': 'x64', 'X-Stainless-Runtime': 'node', 'X-Stainless-Runtime-Version': 'v22.21.1', 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '1200' }
+    const cliCN = id === 'cli' && !intl
+    const sdk = { 'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': '7.39.0', 'X-Stainless-OS': cliCN ? 'Linux' : 'Windows', 'X-Stainless-Arch': 'x64', 'X-Stainless-Runtime': 'node', 'X-Stainless-Runtime-Version': cliCN ? 'v24.21.0' : 'v22.21.1', 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '1200' }
     for (const [key, value] of Object.entries(sdk)) assert.equal(h[key], value, key)
     assert.equal(h['Content-Encoding'], undefined)
+    assert.equal(h['X-Domain'], intl ? 'www.workbuddy.ai' : 'copilot.tencent.com', 'desktop/CLI X-Domain follows the endpoint, never a saved console domain')
+    assert.equal(h['X-Device-Token'], undefined, 'no fake device token is invented')
     if (id === 'desktop') {
       assert.equal(h['X-Client-Version'], app)
       assert.equal(h['X-Client-Platform'], 'windows')
       assert.equal(h['X-Client-Product'], intl ? 'workbuddy-ai' : 'WorkBuddy')
       assert.equal(h.baggage, 'buddyId=,buddyName=,codebuddy.session_id=' + h['X-Conversation-ID'] + ',codebuddy.conversation_request_id=' + h['X-Conversation-Request-ID'])
+    } else if (cliCN) {
+      assert.equal(h['X-Client-Version'], '2.191.9')
+      assert.equal(h['X-Client-Platform'], 'linux')
+      assert.equal(h['X-Client-Product'], 'CodeBuddy')
+      assert.equal(h['X-Codebuddy-Request'], '1')
+      assert.equal(h['X-Feature-Module'], 'cli_local')
+      assert.equal(h.baggage, undefined)
     } else {
       assert.equal(h['X-Client-Version'], undefined)
       assert.equal(h.baggage, undefined)
     }
+    if (id === 'vscode' && !intl && !a.enterpriseId) assert.equal(h['X-Device-Token-Error'], 'sdk_not_initialized')
   }
 }
 
@@ -292,4 +303,361 @@ test('refresh request carries desktop X-Client-* and link headers; device token 
       assert.equal(typeof value, 'string')
     }
   }
+})
+
+test('CN device token layers resolve in order, cap at 128 KiB, and shared layers never reach Intl', async () => {
+  const requestWith = async (account, storageExtra) => {
+    let chatHeaders = null
+    let configHeaders = null
+    const storage = Object.assign(storageWithAccounts([account]), storageExtra || {})
+    const p = loadPlugin({
+      storage,
+      prefs: { registerProviders: false },
+      fetch: async (url, init) => {
+        if (url.endsWith('/v3/config')) configHeaders = init.headers
+        return apiResponse({})
+      },
+      open: async (url, init) => {
+        chatHeaders = init.headers
+        return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'up-dev' }
+      },
+      read: async () => ({ data: '', done: true }),
+    })
+    await p.settle()
+    await p.emit('network.request', chatEvent())
+    return { headers: chatHeaders, config: configHeaders, posted: JSON.stringify(p.posted), logs: JSON.stringify(p.logs) }
+  }
+  const account = (over) => makeAccount(Object.assign({ id: 'wb_dev', uid: 'u-dev', domain: 'www.workbuddy.cn' }, over))
+  const huge = 'D'.repeat(131072)
+  const tooBig = 'D'.repeat(131073)
+
+  // 1. per-uid push > account login > legacy > global push > global static
+  let got = await requestWith(account({ deviceToken: 'account-token-1' }), {
+    'device-tokens': { accounts: { 'u-dev': { token: 'push-uid-token' } }, global: { token: 'push-global-token' } },
+    'device-token': 'static-global-token',
+  })
+  assert.equal(got.headers['X-Device-Token'], 'push-uid-token')
+  assert.equal(got.config['X-Device-Token'], 'push-uid-token')
+  assert.equal(got.headers['X-Domain'], 'copilot.tencent.com', 'chat X-Domain follows the endpoint, not a saved console domain')
+  assert.equal(got.config['X-Domain'], 'copilot.tencent.com')
+  assert.ok(!got.posted.includes('push-uid-token'))
+  assert.ok(!got.logs.includes('push-uid-token'))
+
+  got = await requestWith(account({ deviceToken: 'account-token-1', device_token: 'legacy-token' }), {
+    'device-tokens': { global: { token: 'push-global-token' } },
+  })
+  assert.equal(got.headers['X-Device-Token'], 'account-token-1')
+
+  got = await requestWith(account({ device_token: 'legacy-token' }), { 'device-token': 'static-global-token' })
+  assert.equal(got.headers['X-Device-Token'], 'legacy-token')
+
+  got = await requestWith(account({}), {
+    'device-tokens': { accounts: { 'u-dev': { token: 'expired-token', expiresAt: Date.now() - 1 } }, global: { token: 'push-global-token' } },
+    'device-token': 'static-global-token',
+  })
+  assert.equal(got.headers['X-Device-Token'], 'push-global-token')
+
+  got = await requestWith(account({}), { 'device-token': 'static-global-token' })
+  assert.equal(got.headers['X-Device-Token'], 'static-global-token')
+
+  // 128 KiB accepted; one byte over, newlines and control characters are rejected.
+  got = await requestWith(account({}), { 'device-token': huge })
+  assert.equal(got.headers['X-Device-Token'], huge)
+  got = await requestWith(account({}), { 'device-token': tooBig })
+  assert.equal(got.headers['X-Device-Token'], undefined)
+  got = await requestWith(account({ deviceToken: 'bad\ntoken' }), { 'device-token': 'static-global-token' })
+  assert.equal(got.headers['X-Device-Token'], 'static-global-token')
+
+  // Intl sends an account-level token but never a shared global layer (no cross-account link).
+  got = await requestWith(makeAccount({ site: 'workbuddy-ai', id: 'wb_ai', uid: 'u-ai', deviceToken: 'intl-account-token' }), { 'device-token': 'static-global-token' })
+  assert.equal(got.headers['X-Device-Token'], 'intl-account-token')
+  got = await requestWith(makeAccount({ site: 'workbuddy-ai', id: 'wb_ai', uid: 'u-ai' }), {
+    'device-token': 'static-global-token',
+    'device-tokens': { global: { token: 'push-global-token' } },
+  })
+  assert.equal(got.headers['X-Device-Token'], undefined)
+})
+
+test('CN CLI uses Linux CLI headers and CN refresh sends {}, plugin source and no Origin/Referer', async () => {
+  const a = makeAccount({ identity: 'cli', expires: Date.now() + 10_000 })
+  let refreshHeaders = null
+  let refreshBody = null
+  const p = await boot(a, {
+    fetch: async (url, init) => {
+      if (url.endsWith('/v2/plugin/auth/token/refresh')) {
+        refreshHeaders = init.headers
+        refreshBody = init.body
+        return apiResponse({ accessToken: 'new-cli-token', refreshToken: 'new-cli-refresh', expiresIn: 3600 })
+      }
+      if (url.endsWith('/v2/billing/meter/checkin-activity-status')) return apiResponse({ active: true, today_checked_in: true })
+      return apiResponse({})
+    },
+  })
+  await p.exports.checkin({})
+  assert.ok(refreshHeaders)
+  assert.equal(refreshBody, '{}')
+  assert.equal(refreshHeaders['X-Auth-Refresh-Source'], 'plugin')
+  assert.equal(refreshHeaders['X-Client-Version'], '2.191.9')
+  assert.equal(refreshHeaders['X-Client-Platform'], 'linux')
+  assert.equal(refreshHeaders['X-Client-Product'], 'CodeBuddy')
+  assert.equal(refreshHeaders['User-Agent'], 'CLI/2.191.9 CodeBuddy/2.191.9')
+  assert.equal(refreshHeaders['X-Device-Token'], undefined)
+  assert.equal(refreshHeaders['Origin'], undefined)
+  assert.equal(refreshHeaders['Referer'], undefined)
+  assert.equal(refreshHeaders['X-Domain'], 'copilot.tencent.com')
+})
+
+test('concurrent CN 401 invalid_token shares one renewal and each request retries once on the same account', async () => {
+  const a = makeAccount({ id: 'wb_shared', uid: 'u-shared', expires: Date.now() + 3600 * 1000 })
+  let refreshes = 0
+  const auths = []
+  const p = await boot(a, {
+    fetch: async (url) => {
+      if (url.endsWith('/v2/plugin/auth/token/refresh')) {
+        refreshes++
+        return apiResponse({ accessToken: 'shared-fresh-token', refreshToken: 'shared-fresh-refresh', expiresIn: 3600 })
+      }
+      return apiResponse({})
+    },
+    open: async (url, init) => {
+      auths.push(init.headers.Authorization)
+      if (init.headers.Authorization === 'Bearer ' + a.access) return { status: 401, headers: { 'www-authenticate': 'Bearer realm="copilot", error="invalid_token"' }, handle: 'shared-401-' + auths.length }
+      return { status: 200, headers: { 'content-type': 'text/event-stream' }, handle: 'shared-ok-' + auths.length }
+    },
+    read: async (h) => ({ data: String(h).startsWith('shared-401') ? JSON.stringify({ msg: 'invalid token' }) : sse, done: true }),
+  })
+  const event = (id) => ({ id, listener: 'WorkBuddy models', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'glm-identity', stream: false, messages: [{ role: 'user', content: 'hi ' + id }] }) })
+  const answers = await Promise.all([p.emit('network.request', event('one')), p.emit('network.request', event('two'))])
+  assert.deepEqual(answers.map((x) => x[0].status), [200, 200])
+  assert.equal(refreshes, 1, 'the rotating refresh token is only spent once')
+  assert.equal(auths.filter((v) => v === 'Bearer ' + a.access).length, 2)
+  assert.equal(auths.filter((v) => v === 'Bearer shared-fresh-token').length, 2, 'each request retried once with the new token')
+  const stored = p.store.get('account:wb_shared')
+  assert.equal(stored.expired, false)
+  assert.equal(stored.authPauseUntil, undefined)
+})
+
+test('a transient CN 12153 shares one renewal, pauses only that account, and batch check-in makes no further request', async () => {
+  const now = Date.now()
+  const bad = makeAccount({ id: 'wb_bad', uid: 'u-bad', name: '坏号', expires: now + 10_000 })
+  const good = makeAccount({ id: 'wb_good', uid: 'u-good', name: '好号' })
+  let refreshes = 0
+  let statusCalls = 0
+  const p = await boot(bad, {
+    storage: storageWithAccounts([bad, good]),
+    prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async (url) => {
+      if (url.endsWith('/v2/plugin/auth/token/refresh')) {
+        refreshes++
+        return apiError(401, { code: 12153, msg: 'refresh failed temporarily' })
+      }
+      if (url.endsWith('/v2/billing/meter/checkin-activity-status')) {
+        statusCalls++
+        return apiResponse({ active: true, today_checked_in: true, today_credit: 5, streak_days: 2 })
+      }
+      if (url.endsWith('/activity/growth/streak')) return apiResponse({ streak: { days: 2 } })
+      return apiResponse({})
+    },
+  })
+  const first = await p.exports.checkin({})
+  assert.ok(first.includes('坏号') && first.includes('好号'), first)
+  assert.equal(refreshes, 1, 'the transient 12153 is not retried in a loop')
+  const storedBad = p.store.get('account:wb_bad')
+  const storedGood = p.store.get('account:wb_good')
+  assert.equal(storedBad.expired, false, '12153 without revocation wording pauses instead of expiring')
+  assert.ok(storedBad.authPauseUntil > Date.now())
+  assert.equal(storedBad.authPauseReason, 'refresh_failed')
+  assert.equal(storedGood.expired, false)
+  assert.equal(storedGood.authPauseUntil, undefined)
+  const requestsBefore = p.requests.length
+  const statusBefore = statusCalls
+  const second = await p.exports.checkin({})
+  assert.ok(second.includes('好号'), second)
+  assert.equal(p.requests.slice(requestsBefore).filter((r) => r.url.includes('/token/refresh')).length, 0, 'the paused account never retries renewal')
+  assert.ok(statusCalls > statusBefore, 'the healthy account still checks in')
+})
+
+test('a CN chat that stays 401 invalid_token after one renewal retries once then pauses without expiring', async () => {
+  const a = makeAccount({ id: 'wb_401', uid: 'u-401' })
+  let opens = 0
+  let refreshes = 0
+  const p = await boot(a, {
+    fetch: async (url) => {
+      if (url.endsWith('/v2/plugin/auth/token/refresh')) {
+        refreshes++
+        return apiResponse({ accessToken: 'still-refused-token', refreshToken: 'still-refused-refresh', expiresIn: 3600 })
+      }
+      return apiResponse({})
+    },
+    open: async () => {
+      opens++
+      return { status: 401, headers: { 'www-authenticate': 'Bearer realm="copilot", error="invalid_token"' }, handle: 'still-401-' + opens }
+    },
+    read: async () => ({ data: JSON.stringify({ msg: 'invalid token' }), done: true }),
+  })
+  const event = (id) => ({ id, listener: 'WorkBuddy models', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'glm-identity', messages: [{ role: 'user', content: 'hi ' + id }] }) })
+  const [answer] = await p.emit('network.request', event('x'))
+  assert.equal(answer.status, 401)
+  assert.equal(refreshes, 1, 'one shared renewal for the rejected access token')
+  assert.equal(opens, 2, 'exactly one retry on the same account')
+  const stored = p.store.get('account:wb_401')
+  assert.equal(stored.expired, false, 'an unconfirmed invalid_token pauses instead of expiring')
+  assert.ok(stored.authPauseUntil > Date.now())
+  assert.equal(stored.authPauseReason, 'invalid_token')
+  const opensBefore = opens
+  const [again] = await p.emit('network.request', event('y'))
+  assert.notEqual(again.status, 200)
+  assert.equal(opens, opensBefore, 'the paused account makes no further upstream chat call')
+})
+
+for (const mode of ['success', 'revoked']) test('a late renewal (' + mode + ') never overwrites or disables a fresh re-login', async () => {
+  const old = makeAccount({ id: 'wb_race', uid: 'u-race', name: '旧登录', access: 'old-access-token', refresh: 'old-refresh-token', expires: Date.now() + 10_000 })
+  let releaseRefresh = null
+  let refreshStarted = null
+  const started = new Promise((resolve) => { refreshStarted = resolve })
+  const p = loadPlugin({
+    storage: storageWithAccounts([old]),
+    prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async (url) => {
+      if (url.endsWith('/v2/plugin/auth/token/refresh')) {
+        refreshStarted()
+        await new Promise((resolve) => { releaseRefresh = resolve })
+        return mode === 'success'
+          ? apiResponse({ accessToken: 'stale-refreshed-access', refreshToken: 'stale-refreshed-refresh', expiresIn: 3600 })
+          : apiError(401, { code: 12153, msg: 'refresh token revoked' })
+      }
+      if (url.includes('/v2/plugin/auth/state')) return apiResponse({ state: 'st-race', authUrl: 'https://copilot.tencent.com/login' })
+      if (url.includes('/v2/plugin/auth/token?')) return apiResponse({ accessToken: 'new-login-access', refreshToken: 'new-login-refresh', expiresIn: 3600 })
+      if (url.includes('/v2/plugin/login/account')) return apiResponse({ uid: 'u-race', nickname: '重登账号', type: 'personal' })
+      if (url.endsWith('/v2/billing/meter/checkin-activity-status')) return apiResponse({ active: false })
+      return apiResponse({})
+    },
+  })
+  await p.settle()
+  const renewal = p.exports.checkin({})
+  await started
+  const startedLogin = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, (m) => m.type === 'login.started')
+  const done = await p.sendFromPanel({ type: 'login.poll', id: startedLogin.login.id }, (m) => m.type === 'login.done' || m.type === 'login.error')
+  assert.equal(done.type, 'login.done')
+  assert.equal(p.store.get('account:wb_race').access, 'new-login-access')
+  releaseRefresh()
+  await renewal
+  const stored = p.store.get('account:wb_race')
+  assert.equal(stored.access, 'new-login-access', 'the old renewal must not overwrite the new sign-in')
+  assert.equal(stored.refresh, 'new-login-refresh')
+  assert.equal(stored.expired, false, 'a late revoked reply must not expire the new sign-in')
+  assert.equal(stored.authPauseUntil, undefined)
+  const opt = p.store.get('prefs').routing.accounts && p.store.get('prefs').routing.accounts.wb_race
+  assert.notEqual(opt && opt.autoDisabled, true)
+})
+
+test('a fresh browser sign-in gets a warm-up window, clears auth pause and skips immediate check-in', async () => {
+  const now = Date.now()
+  const a = makeAccount({ id: 'wb_warm', uid: 'u-warm', name: '预热号', expired: true, expiredReason: '401', authPauseUntil: now + 60000, authPauseReason: 'invalid_token', heartbeatStopped: true })
+  let statusCalls = 0
+  const p = await boot(a, {
+    prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async (url) => {
+      if (url.includes('/v2/plugin/auth/state')) return apiResponse({ state: 'st-warm', authUrl: 'https://copilot.tencent.com/login' })
+      if (url.includes('/v2/plugin/auth/token?')) return apiResponse({ accessToken: 'warm-access', refreshToken: 'warm-refresh', expiresIn: 3600, domain: 'copilot.tencent.com' })
+      if (url.includes('/v2/plugin/login/account')) return apiResponse({ uid: 'u-warm', nickname: '预热号', type: 'personal' })
+      if (url.endsWith('/v2/billing/meter/checkin-activity-status')) { statusCalls++; return apiResponse({ active: true, today_checked_in: false }) }
+      return apiResponse({})
+    },
+  })
+  const startedLogin = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, (m) => m.type === 'login.started')
+  const done = await p.sendFromPanel({ type: 'login.poll', id: startedLogin.login.id }, (m) => m.type === 'login.done' || m.type === 'login.error')
+  assert.equal(done.type, 'login.done')
+  const stored = p.store.get('account:wb_warm')
+  assert.equal(stored.expired, false)
+  assert.equal(stored.authPauseUntil, undefined, 're-login clears the old pause')
+  assert.equal(stored.heartbeatStopped, undefined)
+  assert.ok(stored.loginWarmupUntil > now, 'new sign-in has a warm-up window')
+  assert.ok(stored.loginStaggerMs >= 150 && stored.loginStaggerMs <= 1000)
+  assert.equal(stored.nextHeartbeatAt, stored.loginWarmupUntil)
+  const claimsBefore = p.requests.filter((r) => r.url.endsWith('/daily-checkin')).length
+  const text = await p.exports.checkin({})
+  assert.ok(text.includes('预热'), text)
+  assert.equal(p.requests.filter((r) => r.url.endsWith('/daily-checkin')).length, claimsBefore, 'warm-up skips the immediate claim')
+})
+
+test('optional desktop session heartbeat: one report, server interval, 404/501 backoff, 401 stop', async () => {
+  const off = loadPlugin({
+    storage: storageWithAccounts([makeAccount({ id: 'wb_off' })]),
+    prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async (url) => {
+      if (url.includes('/v2/plugin/auth/sessions/')) throw new Error('session presence must be off by default')
+      return apiResponse({})
+    },
+  })
+  await off.settle()
+  await off.emit('background.wake', { name: 'default' })
+
+  const now = Date.parse('2026-12-28T10:00:00+08:00')
+  const a = makeAccount({ id: 'wb_hb', uid: 'u-hb', deviceToken: 'hb-device-token', expires: now + 24 * 3600 * 1000 })
+  let reports = 0
+  let beats = 0
+  let reportHeaders = null
+  let beatHeaders = null
+  let reply = () => apiResponse({ next_heartbeat_seconds: 120 })
+  const p = loadPlugin({
+    now,
+    storage: Object.assign(storageWithAccounts([a]), { 'session-heartbeat': { enabled: true, minInterval: 30, cnOnly: true } }),
+    prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async (url, init) => {
+      if (url.endsWith('/v2/plugin/auth/sessions/report')) { reports++; reportHeaders = init.headers; return apiResponse({}) }
+      if (url.endsWith('/v2/plugin/auth/sessions/heartbeat')) { beats++; beatHeaders = init.headers; return reply() }
+      return apiResponse({})
+    },
+  })
+  await p.settle()
+  await p.emit('background.wake', { name: 'default' })
+  await p.waitFor(() => p.store.get('account:wb_hb').nextHeartbeatAt > 0)
+  assert.equal(reports, 1)
+  assert.equal(beats, 1)
+  assert.match(reportHeaders['X-Device-Id'], /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/)
+  assert.equal(reportHeaders['X-Channel-Device-Id'], reportHeaders['X-Device-Id'])
+  assert.equal(reportHeaders['X-Device-Name'], 'WorkBuddy-Desktop')
+  assert.equal(reportHeaders['X-Device-Token'], 'hb-device-token')
+  assert.equal(beatHeaders['X-Device-Id'], undefined, 'heartbeat omits report-only device headers')
+  let stored = p.store.get('account:wb_hb')
+  assert.equal(stored.sessionState, 'active')
+  assert.equal(stored.heartbeatInterval, 120)
+  assert.equal(stored.nextHeartbeatAt, now + 120000)
+  assert.equal(stored.sessionReportedFp.length, 32)
+  assert.ok(!JSON.stringify(p.posted).includes('hb-device-token'))
+
+  p.clock.now = now + 60_000
+  await p.emit('background.wake', { name: 'default' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(beats, 1, 'not due before the server interval')
+
+  p.clock.now = now + 120_000
+  reply = () => apiResponse({ next_heartbeat_seconds: 30 })
+  await p.emit('background.wake', { name: 'default' })
+  await p.waitFor(() => p.store.get('account:wb_hb').heartbeatInterval === 30)
+  assert.equal(reports, 1, 'fingerprint unchanged, so no second report')
+  assert.equal(beats, 2)
+
+  p.clock.now = now + 200_000
+  reply = () => ({ status: 501, headers: {}, body: JSON.stringify({ code: 0 }) })
+  await p.emit('background.wake', { name: 'default' })
+  await p.waitFor(() => p.store.get('account:wb_hb').sessionState === 'unsupported')
+  stored = p.store.get('account:wb_hb')
+  assert.equal(stored.nextHeartbeatAt, p.clock.now + 1800000, '404/501 backs off 30 minutes')
+
+  p.clock.now = stored.nextHeartbeatAt
+  reply = () => ({ status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' })
+  await p.emit('background.wake', { name: 'default' })
+  await p.waitFor(() => p.store.get('account:wb_hb').heartbeatStopped === true)
+  stored = p.store.get('account:wb_hb')
+  assert.equal(stored.sessionState, 'revoked')
+  assert.equal(stored.expired, false, 'a heartbeat 401 pauses this account instead of batch-expiring it')
+  assert.ok(stored.authPauseUntil > p.clock.now)
+  assert.equal(stored.nextHeartbeatAt, 0)
+  const sessionBefore = p.requests.filter((r) => r.url.includes('/v2/plugin/auth/sessions/')).length
+  p.clock.now += 10 * 60 * 1000
+  await p.emit('background.wake', { name: 'default' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(p.requests.filter((r) => r.url.includes('/v2/plugin/auth/sessions/')).length, sessionBefore, 'heartbeat stays stopped until re-login')
 })
