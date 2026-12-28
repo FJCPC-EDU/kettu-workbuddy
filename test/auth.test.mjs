@@ -46,10 +46,14 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   assert.ok(ext.permissions.includes('network.custom'))
   assert.ok(ext.permissions.includes('network:*'), 'network:* allows official underscore monitor headers')
   assert.equal(ext.background.start, true)
-  // Only one plugin-page setting remains: the prefilled relay origin (all other settings are in the panel).
-  assert.deepEqual(ext.settings.map((s) => s.key), ['relay_origin'])
-  assert.equal(ext.settings[0].type, 'url')
-  assert.equal(ext.settings[0].default, 'http://127.0.0.1:57675')
+  // The relay origin stays a url setting so Kettu allows the loopback provider, but it is hidden
+  // behind an off-by-default advanced toggle and its default is used without any manual step.
+  assert.deepEqual(ext.settings.map((s) => s.key), ['relay_origin_editable', 'relay_origin'])
+  assert.equal(ext.settings[0].type, 'boolean')
+  assert.equal(ext.settings[0].default, false)
+  assert.equal(ext.settings[1].type, 'url')
+  assert.equal(ext.settings[1].default, 'http://127.0.0.1:57675')
+  assert.deepEqual(ext.settings[1].showWhen, { key: 'relay_origin_editable', is: true })
 })
 
 test('browser sign-in: state, pending poll, token, account and credits', async () => {

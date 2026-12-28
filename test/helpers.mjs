@@ -82,6 +82,13 @@ export function loadPlugin(options = {}) {
           return await fetcher(args[0], args[1] || {})
         }
         case 'network.listen': {
+          if (typeof options.listen === 'function') {
+            const opts = args[0] || {}
+            const result = await options.listen(opts)
+            if (result === undefined || result === null) throw new Error('network.listen is unavailable in this fixture')
+            listeners.set(opts.name, clone(result))
+            return clone(result)
+          }
           if (listenerOptions.fail) throw new Error('network.listen is unavailable in this fixture')
           listeners.set(args[0] && args[0].name, listenerOptions)
           return clone(listenerOptions)

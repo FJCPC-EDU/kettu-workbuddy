@@ -40,40 +40,216 @@ const WB_NUL_ESCAPE = /\\\\|\\0(?![0-9])/g
 let wbForwardHandle = null
 let wbForwardUrl = ''
 let wbForwardStarting = null
+let wbForwardListenerUrl = ''
+let wbForwardPreferred = ''
+let wbForwardLoopProxy = false
+let wbForwardDegraded = false
+let wbForwardConflict = ''
 const wbForwardStats = { started: 0, finished: 0, failed: 0, lastAt: 0, lastAccount: '', lastModel: '', lastError: '' }
+
+const WB_RELAY_START_ATTEMPTS = 10
+const WB_RELAY_START_RETRY_MS = 400
 
 // ---- helpers ----------------------------------------------------------------
 
-/** The relay's origin (scheme + host + port), without its secret path. */
-function wbForwardOrigin() {
-  const full = String(wbForwardUrl || '')
-  const m = /^https?:\/\/([^/]+)/.exec(full)
+/** The origin (scheme + host + port) of a URL, without its path. */
+function wbForwardOriginOf(url) {
+  const m = /^https?:\/\/([^/]+)/.exec(String(url || ''))
   return m ? 'http://' + m[1] : ''
 }
 
-async function wbForwardStart() {
-  if (wbForwardHandle && wbForwardUrl) return { url: wbForwardUrl, handle: wbForwardHandle }
-  if (wbForwardStarting) return wbForwardStarting
-  wbForwardStarting = (async () => {
+/** The relay's origin (scheme + host + port), without its secret path. */
+function wbForwardOrigin() {
+  return wbForwardOriginOf(wbForwardUrl)
+}
+
+function wbForwardPortOf(value) {
+  const m = /^http:\/\/127\.0\.0\.1:(\d{1,5})(?:\/.*)?$/i.exec(String(value || '').trim())
+  if (!m) return 0
+  const port = Number(m[1])
+  return port >= 1024 && port <= 65535 ? port : 0
+}
+
+function wbForwardSecretOf(url) {
+  const m = /^https?:\/\/[^/]+(\/.*)$/.exec(String(url || ''))
+  return m ? m[1].replace(/^\/+|\/+$/g, '') : ''
+}
+
+function wbForwardPortBusy(e) {
+  const text = String((e && (e.message || e)) || '')
+  return /EADDRINUSE|address already in use|port\s+\d+\s+is in use|is in use on this computer|port.*taken/i.test(text)
+}
+
+function wbForwardPreferredText() {
+  return wbForwardPreferred || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
+}
+
+function wbForwardBlockedMessage() {
+  return '本机转发端口 ' + wbForwardPreferredText() + ' 被其他程序占用，模型供应商暂时无法注入；关闭占用端口的程序后会自动重试，无需修改插件设置。'
+}
+
+function wbForwardBlocked() {
+  return wbForwardDegraded
+}
+
+function wbForwardConflictText() {
+  return wbForwardDegraded ? (wbForwardConflict || wbForwardBlockedMessage()) : ''
+}
+
+async function wbForwardPreferredOrigin() {
+  let raw = ''
+  try {
+    raw = await kettu.call('settings.get', 'relay_origin')
+  } catch (e) {
+    raw = ''
+  }
+  const port = wbForwardPortOf(raw)
+  return 'http://127.0.0.1:' + (port || WB_RELAY_DEFAULT_PORT)
+}
+
+async function wbForwardListenFixed(port, attempts) {
+  let lastError = null
+  const total = Math.max(1, Number(attempts) || 1)
+  for (let i = 0; i < total; i++) {
     try {
-      // The relay's origin is allowed once in the plugin's url setting (prefilled to
-      // http://127.0.0.1:57675): pin that port so the allowed origin never moves.
-      // When the port is taken, Kettu picks a free one and the panel shows the new origin.
-      let listener
-      try {
-        listener = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME, port: WB_RELAY_DEFAULT_PORT })
-      } catch (e) {
-        listener = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME })
+      return await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME, port: port })
+    } catch (e) {
+      lastError = e
+      if (!wbForwardPortBusy(e) || i >= total - 1) throw e
+      await wbSleep(WB_RELAY_START_RETRY_MS)
+    }
+  }
+  throw lastError || wbErr('network.listen 没有返回地址')
+}
+
+async function wbForwardTryLoop(listenerUrl) {
+  if (typeof wbLoopReverseEnsure !== 'function') return false
+  const secret = wbForwardSecretOf(listenerUrl)
+  const upstream = wbForwardOriginOf(listenerUrl)
+  const port = wbForwardPortOf(wbForwardPreferredText())
+  if (!secret || !upstream || !port) return false
+  try {
+    return await wbLoopReverseEnsure('127.0.0.1:' + port, upstream, secret)
+  } catch (e) {
+    return false
+  }
+}
+
+function wbForwardLoopActive() {
+  return typeof wbLoopReverseActive === 'function' && wbLoopReverseActive()
+}
+
+async function wbForwardAfterAddressChange(previousUrl) {
+  if (!wbForwardUrl || !previousUrl || previousUrl === wbForwardUrl) return
+  try {
+    if (typeof wbEnsureProviders === 'function') await wbEnsureProviders(false)
+  } catch (e) {
+    console.error('provider re-register: ' + (e && e.message))
+  }
+  try {
+    if (typeof wbMcpEnsureRegistered === 'function') await wbMcpEnsureRegistered()
+  } catch (e) {}
+  try {
+    if (typeof wbReverseSync === 'function') await wbReverseSync()
+  } catch (e) {}
+}
+
+function wbForwardStart() {
+  if (wbForwardStarting) return wbForwardStarting
+  const task = (async () => {
+    try {
+      const started = !!(wbForwardHandle && wbForwardUrl)
+      const loopActive = wbForwardLoopActive()
+      let preferred = wbForwardPreferred || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
+      if (started) {
+        preferred = await wbForwardPreferredOrigin()
+        if (!wbForwardDegraded && (!wbForwardLoopProxy || loopActive) && preferred === wbForwardPreferred) {
+          return { url: wbForwardUrl, handle: wbForwardHandle }
+        }
       }
-      wbForwardHandle = listener && listener.handle ? listener.handle : ''
-      wbForwardUrl = String((listener && listener.url) || '')
-      if (!wbForwardUrl) throw wbErr('network.listen 没有返回地址')
+      const previousUrl = wbForwardUrl
+      const previousPreferred = wbForwardPreferred
+      wbForwardPreferred = preferred
+      const port = wbForwardPortOf(preferred) || WB_RELAY_DEFAULT_PORT
+
+      if (wbForwardLoopProxy && !wbForwardDegraded && previousPreferred === preferred) {
+        if (wbForwardListenerUrl && await wbForwardTryLoop(wbForwardListenerUrl)) {
+          return { url: wbForwardUrl, handle: wbForwardHandle }
+        }
+        wbForwardLoopProxy = false
+        wbForwardDegraded = true
+        wbForwardConflict = wbForwardBlockedMessage()
+        if (wbForwardListenerUrl) wbForwardUrl = wbForwardListenerUrl
+        if (previousUrl && previousUrl !== wbForwardUrl) await wbForwardAfterAddressChange(previousUrl)
+        return { url: wbForwardUrl, handle: wbForwardHandle }
+      }
+
+      let listener = null
+      let listenError = null
+      let mayRetry = true
+      let attempts = WB_RELAY_START_ATTEMPTS
+      if (wbForwardDegraded && wbForwardListenerUrl) {
+        if (typeof wbNativeProbePort === 'function') {
+          const probe = await wbNativeProbePort('127.0.0.1', port, 800)
+          if (probe && probe.ok) mayRetry = false
+          else attempts = 1
+        } else {
+          attempts = 1
+        }
+      }
+      if (mayRetry) {
+        try {
+          listener = await wbForwardListenFixed(port, attempts)
+        } catch (e) {
+          listenError = e
+        }
+      }
+
+      if (listener && listener.url) {
+        if (wbForwardLoopProxy && typeof wbLoopReverseStop === 'function') await wbLoopReverseStop()
+        wbForwardHandle = listener.handle || ''
+        wbForwardListenerUrl = String(listener.url)
+        wbForwardUrl = wbForwardListenerUrl
+        wbForwardLoopProxy = false
+        wbForwardDegraded = false
+        wbForwardConflict = ''
+        if (previousUrl && previousUrl !== wbForwardUrl) await wbForwardAfterAddressChange(previousUrl)
+        return { url: wbForwardUrl, handle: wbForwardHandle }
+      }
+
+      if (!wbForwardListenerUrl) {
+        const random = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME })
+        if (!random || !String(random.url || '')) throw wbErr('network.listen 没有返回地址')
+        wbForwardHandle = random.handle || ''
+        wbForwardListenerUrl = String(random.url)
+      } else if (mayRetry) {
+        try {
+          const random = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME })
+          if (random && String(random.url || '')) {
+            wbForwardHandle = random.handle || ''
+            wbForwardListenerUrl = String(random.url)
+          }
+        } catch (e) {}
+      }
+
+      let publicUrl = wbForwardListenerUrl
+      let looped = false
+      if (wbForwardListenerUrl) {
+        looped = await wbForwardTryLoop(wbForwardListenerUrl)
+        if (looped) publicUrl = preferred + '/' + wbForwardSecretOf(wbForwardListenerUrl)
+      }
+      wbForwardUrl = publicUrl
+      wbForwardLoopProxy = looped
+      wbForwardDegraded = !looped
+      wbForwardConflict = looped ? '' : (listenError && !wbForwardPortBusy(listenError) ? wbScrubText(listenError.message || String(listenError), null) : wbForwardBlockedMessage())
+      if (previousUrl && previousUrl !== wbForwardUrl) await wbForwardAfterAddressChange(previousUrl)
       return { url: wbForwardUrl, handle: wbForwardHandle }
     } finally {
       wbForwardStarting = null
     }
   })()
-  return wbForwardStarting
+  wbForwardStarting = task
+  return task
 }
 
 async function wbListenerBody(event, limit = WB_FORWARD_MAX_BODY) {
