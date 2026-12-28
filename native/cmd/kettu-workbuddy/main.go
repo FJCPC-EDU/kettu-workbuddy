@@ -26,7 +26,7 @@ import (
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.4"
+const version = "0.5.5"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
@@ -464,16 +464,12 @@ func isWorkbuddyPluginDir(dir string) bool {
 			continue
 		}
 		var meta struct {
-			Name       string                     `json:"name"`
-			Extensions map[string]json.RawMessage `json:"extensions"`
+			Name string `json:"name"`
 		}
 		if json.Unmarshal(raw, &meta) != nil {
 			continue
 		}
 		if meta.Name == "kettu-workbuddy" {
-			return true
-		}
-		if _, ok := meta.Extensions["sh.kettu"]; ok {
 			return true
 		}
 	}

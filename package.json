@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "type": "module",
   "description": "Kettu plugin for WorkBuddy accounts, usage, and model and media relay",

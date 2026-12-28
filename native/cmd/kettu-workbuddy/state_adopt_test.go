@@ -50,6 +50,29 @@ func TestStateAdoptAtReadsOnlyWorkbuddyAccounts(t *testing.T) {
 	}
 }
 
+func TestStateAdoptAtRejectsOtherKettuPluginsWithTheSameExtensionKey(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "pother")
+	if err := os.MkdirAll(filepath.Join(dir, "v-one"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`{"name":"some-other-plugin","extensions":{"sh.kettu":{"format":1}}}`)
+	if err := os.WriteFile(filepath.Join(dir, "v-one", "plugin.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storage, _ := json.Marshal(map[string]any{"account-index": []string{"x"}, "account:x": map[string]any{"id": "x"}})
+	if err := os.WriteFile(filepath.Join(dir, "storage.json"), storage, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := stateAdoptAt(root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Found {
+		t.Fatalf("other plugin with sh.kettu must not be adopted: %+v", res)
+	}
+}
+
 func TestStateAdoptAtIgnoresUnrelatedAndEmptyStorage(t *testing.T) {
 	root := t.TempDir()
 	writeAdoptFixture(t, root, "pother", map[string]any{"account-index": []string{"x"}, "account:x": map[string]any{"id": "x"}}, "other")
