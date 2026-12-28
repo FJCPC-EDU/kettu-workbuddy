@@ -48,6 +48,7 @@ const STR = {
     addCn: '添加国内版账号',
     addIntl: '添加国际版账号',
     importAccount: '导入账号', importTitle: '导入账号', importHint: '选择导出的账号文件（单个账号 JSON、账号数组，或 {"accounts":[…] } 导出均可；也支持 access=… 形式的凭证文本），或在下方粘贴内容。插件在本地解析并提取身份凭证，自动补全 id、显示名、默认状态等缺失字段后写入本机账号存储；文件只在面板内读取，不会上传或写入日志。', importPick: '选择文件', importPaste: '粘贴凭证或 JSON', importPlaceholder: '粘贴账号 JSON 或 access=… / refresh=… 文本', importSubmit: '导入', importCancel: '取消', importBusy: '正在导入…', importEmpty: '请先选择文件或粘贴账号凭证', importFail: '读取文件失败', importNoFile: '无法读取该文件内容', importParsed: '已导入 {n} 个账号', importUpdated: '，更新 {n} 个',
+    importAuto: '一键导入', importAutoBusy: '正在扫描…', importAutoHint: '自动扫描本机 WorkBuddy 桌面客户端与 CLI 的常用凭据和下载目录里的导出文件，只在本机读取并导入，不上传、不写入日志；找不到时会打开手动导入。', exportAll: '一键导出', exportBusy: '正在导出…', exportHint: '把当前全部账号（含完整凭据）导出到下载目录的 workbuddy-accounts-YYYYMMDD-HHmmss.json，文件只保存在本机。', importFallback: '未自动找到可导入的 WorkBuddy 凭证，请在下方选择文件或粘贴凭证。',
     modelHintNote: '路由只使用官方 /v3/config 模型目录中的真实数据（倍率、上下文、促销）；不再提供用户自定义价格 / 容量 / 免费到期。', routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重', routeManualNote: '手动模式下按「顺序」依次尝试所选账号，权重仅用于权重模式。', routeNonManualNote: '当前为非手动模式：顺序与权重使用默认值（顺序按账号列表，权重 1），仅在「手动」或「权重」模式下需要调整。', routeModelNote: '价格按目录倍率（rate）比较，免费取目录免费标记或当前免费促销，容量取目录上下文窗口。', routingHint: '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。', routeDefault: '默认', routeModelCtx: '目录上下文',
     refreshSite: '刷新模型目录', refreshSiteBusy: '刷新中…', injectedLabel: '{name} 已注入', notInjectedLabel: '{name} 未注入',
     checkinAll: '一键签到',
@@ -324,6 +325,7 @@ const STR = {
     addCn: 'Add China account',
     addIntl: 'Add International account',
     importAccount: 'Import accounts', importTitle: 'Import accounts', importHint: 'Choose an exported account file (a single account JSON, an array, or an {"accounts":[…]} export; access=… credential text works too) or paste it below. The plugin parses it locally, extracts the credentials and fills missing fields such as id, display name and defaults before saving to local account storage. The file is read in the panel only — never uploaded or logged.', importPick: 'Choose file', importPaste: 'Paste credentials or JSON', importPlaceholder: 'Paste account JSON or access=… / refresh=… text', importSubmit: 'Import', importCancel: 'Cancel', importBusy: 'Importing…', importEmpty: 'Choose a file or paste credentials first', importFail: 'Could not read the file', importNoFile: 'The file has no readable text', importParsed: 'Imported {n} account(s)', importUpdated: ', updated {n}',
+    importAuto: 'One-click import', importAutoBusy: 'Scanning…', importAutoHint: 'Scan this computer for WorkBuddy desktop/CLI credentials and export files in Downloads, read them locally and import them. Nothing is uploaded or logged; manual import opens as a fallback if nothing is found.', exportAll: 'One-click export', exportBusy: 'Exporting…', exportHint: 'Export all accounts (with full credentials) to workbuddy-accounts-YYYYMMDD-HHmmss.json in your Downloads folder. The file stays on this computer.', importFallback: 'No WorkBuddy credentials were found automatically. Choose an account file or paste credentials below.',
     modelHintNote: 'Routing uses only real /v3/config catalogue data (rate, context, promotions); custom user prices / capacity / free expiry are removed.', routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight', routeManualNote: 'Manual mode tries the selected account first; order and weight apply to order / weight modes.', routeNonManualNote: 'Not in manual mode: order and weight stay at their defaults (list order, weight 1) and are only needed for Manual or Weight mode.', routeModelNote: 'Price compares the catalogue rate, free uses the catalogue free flag or a live free promotion, capacity uses the catalogue context window.', routingHint: 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.', routeDefault: 'Default', routeModelCtx: 'Catalogue context',
     refreshSite: 'Refresh catalogue', refreshSiteBusy: 'Refreshing…', injectedLabel: '{name} injected', notInjectedLabel: '{name} not injected',
     checkinAll: 'Check in all',
@@ -673,6 +675,9 @@ const state = {
   importText: '',
   importName: '',
   importBusy: false,
+  autoImportBusy: false,
+  exportBusy: false,
+  importFallbackNote: '',
   liveLimitDraft: '',
   refreshingSite: '',
   showKeyForm: false,
@@ -864,6 +869,16 @@ function finishDraft(msg) {
       state.importText = ''
       state.importName = ''
     }
+  } else if (msg.saved === 'account.importAuto') {
+    state.autoImportBusy = false
+    if (msg.importFallback) {
+      state.importFallbackNote = String(msg.message || t('importFallback'))
+      state.showImportForm = true
+    } else {
+      state.importFallbackNote = ''
+    }
+  } else if (msg.saved === 'account.export') {
+    state.exportBusy = false
   } else if (msg.saved === 'prefs.save') {
     for (const [key, value] of Object.entries(pending.stamp)) if (state.prefsDraft[key] === value) state.prefsDirtyKeys.delete(key)
     state.prefsDirty = state.prefsDirtyKeys.size > 0
@@ -1377,6 +1392,7 @@ function renderAccounts(panel) {
 
   const busy = !!snap.busy
   const pinned = !(snap.settings && snap.settings.statusbarPin === false)
+  const importing = state.importBusy || state.autoImportBusy
   kids.push(
     el(
       'div',
@@ -1422,13 +1438,42 @@ function renderAccounts(panel) {
         },
       }, icon('refresh', 14), el('span', { text: t('refreshAll') })),
       el('button', {
+        class: 'btn',
+        type: 'button',
+        title: t('importAutoHint'),
+        disabled: importing || state.exportBusy,
+        on: {
+          click: () => {
+            if (state.autoImportBusy || state.importBusy || state.exportBusy) return
+            state.autoImportBusy = true
+            state.importFallbackNote = ''
+            postDraft({ type: 'account.importAuto' })
+            render()
+          },
+        },
+      }, icon('upload', 14), el('span', { text: state.autoImportBusy ? t('importAutoBusy') : t('importAuto') })),
+      el('button', {
         class: 'btn ghost',
         type: 'button',
-        disabled: state.importBusy,
+        title: t('exportHint'),
+        disabled: !accounts.length || state.exportBusy || importing,
+        on: {
+          click: () => {
+            if (state.exportBusy || importing || !accounts.length) return
+            state.exportBusy = true
+            postDraft({ type: 'account.export' })
+            render()
+          },
+        },
+      }, icon('download', 14), el('span', { text: state.exportBusy ? t('exportBusy') : t('exportAll') })),
+      el('button', {
+        class: 'btn ghost',
+        type: 'button',
+        disabled: importing,
         on: {
           click: () => {
             state.showImportForm = !state.showImportForm
-            if (!state.showImportForm) { state.importText = ''; state.importName = '' }
+            if (!state.showImportForm) { state.importText = ''; state.importName = ''; state.importFallbackNote = '' }
             render()
           },
         },
@@ -1461,10 +1506,10 @@ function renderAccounts(panel) {
     // only the text goes to the script for parsing. Tokens never appear in logs or messages.
     const textArea = el('textarea', { class: 'input import-text', rows: '5', placeholder: t('importPlaceholder'), 'aria-label': t('importPaste'), spellcheck: 'false', autocomplete: 'off' })
     textArea.value = state.importText || ''
-    const submitBtn = el('button', { class: 'btn primary', type: 'button', disabled: state.importBusy || !String(state.importText || '').trim(), on: { click: () => submitImport() } }, icon('check', 14), el('span', { text: state.importBusy ? t('importBusy') : t('importSubmit') }))
+    const submitBtn = el('button', { class: 'btn primary', type: 'button', disabled: state.importBusy || state.autoImportBusy || !String(state.importText || '').trim(), on: { click: () => submitImport() } }, icon('check', 14), el('span', { text: state.importBusy ? t('importBusy') : t('importSubmit') }))
     textArea.addEventListener('input', () => {
       state.importText = textArea.value
-      submitBtn.disabled = state.importBusy || !String(state.importText || '').trim()
+      submitBtn.disabled = state.importBusy || state.autoImportBusy || !String(state.importText || '').trim()
     })
     const fileInput = el('input', { class: 'import-file', type: 'file', accept: '.json,.txt,application/json,text/plain', 'aria-label': t('importPick'), hidden: true })
     fileInput.addEventListener('change', () => {
@@ -1475,6 +1520,7 @@ function renderAccounts(panel) {
       reader.onload = () => {
         state.importText = String(reader.result || '')
         state.importName = String(file.name || '')
+        state.importFallbackNote = ''
         if (!state.importText.trim()) showToast(t('importNoFile'), 'error')
         render()
       }
@@ -1484,8 +1530,9 @@ function renderAccounts(panel) {
     const submitImport = () => {
       const text = String(state.importText || '').trim()
       if (!text) { showToast(t('importEmpty'), 'error'); return }
-      if (state.importBusy) return
+      if (state.importBusy || state.autoImportBusy) return
       state.importBusy = true
+      state.importFallbackNote = ''
       postDraft({ type: 'account.import', text: text, kind: 'file', name: state.importName || '' }, state.importText)
       render()
     }
@@ -1501,6 +1548,7 @@ function renderAccounts(panel) {
           const path = res && !res.canceled && res.filePaths && res.filePaths[0] ? String(res.filePaths[0]) : ''
           if (!path) return
           state.importBusy = true
+          state.importFallbackNote = ''
           postDraft({ type: 'account.importPath', path: path }, state.importText)
           render()
         }).catch(() => { state.importBusy = false; showToast(t('importFail'), 'error') })
@@ -1512,14 +1560,15 @@ function renderAccounts(panel) {
     kids.push(el('div', { class: 'card import-card' },
       el('h2', { class: 'section-title', text: t('importTitle') }),
       el('p', { class: 'hint', text: t('importHint') }),
+      state.importFallbackNote ? el('p', { class: 'hint import-fallback-note', text: state.importFallbackNote }) : null,
       el('div', { class: 'import-actions' },
-        el('button', { class: 'btn', type: 'button', disabled: state.importBusy, on: { click: () => { if (!pickNativePath()) fileInput.click() } } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
+        el('button', { class: 'btn', type: 'button', disabled: state.importBusy || state.autoImportBusy, on: { click: () => { if (!pickNativePath()) fileInput.click() } } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
         fileInput,
       ),
       textArea,
       el('div', { class: 'btn-row' },
         submitBtn,
-        el('button', { class: 'btn ghost', type: 'button', disabled: state.importBusy, on: { click: () => { state.showImportForm = false; state.importText = ''; state.importName = ''; render() } } }, el('span', { text: t('importCancel') })),
+        el('button', { class: 'btn ghost', type: 'button', disabled: state.importBusy, on: { click: () => { state.showImportForm = false; state.importText = ''; state.importName = ''; state.importFallbackNote = ''; render() } } }, el('span', { text: t('importCancel') })),
       ),
     ))
   }
@@ -3514,6 +3563,8 @@ kettu.onMessage((msg) => {
         if (req.id !== msg.requestId) continue
         delete state.draftRequests[type]
         if (type === 'account.import' || type === 'account.importPath') state.importBusy = false
+        if (type === 'account.importAuto') state.autoImportBusy = false
+        if (type === 'account.export') state.exportBusy = false
       }
       state.refreshingSite = ''
       state.startingLogin = false

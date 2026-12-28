@@ -414,6 +414,42 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply({ saved: 'account.importPath' })
   }
 
+  if (type === 'account.importAuto') {
+    // Tier 3 one-click import: scan fixed local WorkBuddy desktop/CLI credential and export
+    // locations through the companion (metadata only), read candidates with the bounded
+    // importRead, and merge them with the existing importer. Tokens never reach logs or
+    // panel messages; when nothing is found the panel opens the manual form as a fallback.
+    let result
+    try {
+      result = await wbImportAuto()
+    } catch (e) {
+      result = { ok: false, found: 0, message: wbScrubText(e && e.message ? e.message : String(e), null) }
+    }
+    if (!result.ok) {
+      const message = wbScrubText(result.message || '没有找到可导入的本机账号凭证', null)
+      await reply({ type: 'toast', tone: 'error', message: message })
+      return await snapReply({ saved: 'account.importAuto', importFallback: true, message: message })
+    }
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
+    return await snapReply({ saved: 'account.importAuto' })
+  }
+
+  if (type === 'account.export') {
+    // Tier 3 one-click export: the companion writes the full-credential JSON to the fixed
+    // Downloads path. Only the resulting path goes back to the panel; tokens stay in the
+    // export file and local account storage.
+    let result
+    try {
+      result = await wbExportAccounts()
+    } catch (e) {
+      result = { ok: false, message: wbScrubText(e && e.message ? e.message : String(e), null) }
+    }
+    if (!result.ok) return await reply({ type: 'error', message: wbScrubText(result.message || '导出失败', null) })
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
+    return await snapReply({ saved: 'account.export' })
+  }
+
   if (type === 'account.identity') {
     if (WB_IDENTITIES.indexOf(msg.identity) < 0) return await reply({ type: 'error', message: '未知的转发身份' })
     const account = await wbLoadAccount(String(msg.id || ''))

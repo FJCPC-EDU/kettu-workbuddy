@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,18 @@ const maxLineBytes = 1024 * 1024
 // maxImportBytes bounds a file read through `importRead` (account export files are
 // tiny JSON/text; larger files are refused).
 const maxImportBytes = 2 * 1024 * 1024
+
+// maxExportBytes bounds the account JSON accepted by `exportWrite`.
+const maxExportBytes = 512 * 1024
+
+// maxScanCandidates bounds how many candidate files `scanAuto` returns.
+const maxScanCandidates = 24
+
+// maxScanExports bounds how many recent export files are offered from Downloads.
+const maxScanExports = 8
+
+// maxScanDirEntries bounds the entries inspected per fixed candidate directory.
+const maxScanDirEntries = 256
 
 type app struct {
 	mu       sync.Mutex
@@ -128,6 +141,20 @@ func (a *app) handle(req protocol.Request) {
 		a.stopReverse(req)
 	case "importread":
 		res, err := importRead(req.Path, req.MaxBytes)
+		if err != nil {
+			a.reply(req.ID, false, nil, err.Error())
+			return
+		}
+		a.reply(req.ID, true, res, "")
+	case "scanauto":
+		res, err := scanAuto(req.MaxCandidates)
+		if err != nil {
+			a.reply(req.ID, false, nil, err.Error())
+			return
+		}
+		a.reply(req.ID, true, res, "")
+	case "exportwrite":
+		res, err := exportWrite(req.Name, req.Data, req.MaxBytes)
 		if err != nil {
 			a.reply(req.ID, false, nil, err.Error())
 			return
@@ -363,6 +390,372 @@ func importRead(rawPath string, maxBytes int) (protocol.ImportResult, error) {
 		res.Base64 = base64.StdEncoding.EncodeToString(data)
 	}
 	return res, nil
+}
+
+// scanAuto lists bounded local WorkBuddy credential and export candidates.
+// It only inspects fixed, well-known locations and returns metadata (no file contents).
+func scanAuto(maxCandidates int) (protocol.ScanResult, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return protocol.ScanResult{}, errors.New("cannot determine user home directory")
+	}
+	limit := maxCandidates
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > maxScanCandidates {
+		limit = maxScanCandidates
+	}
+	return scanAutoAt(runtime.GOOS, home, os.Getenv("LOCALAPPDATA"), limit), nil
+}
+
+// scanAutoAt is the testable core of scanAuto for a given home and platform.
+func scanAutoAt(goos, home, localAppData string, limit int) protocol.ScanResult {
+	res := protocol.ScanResult{}
+	home = strings.TrimSpace(home)
+	if home == "" || limit <= 0 {
+		return res
+	}
+	home = filepath.Clean(home)
+	if limit > maxScanCandidates {
+		limit = maxScanCandidates
+	}
+	seenDirs := map[string]bool{}
+	seenFiles := map[string]bool{}
+	var creds []protocol.ScanCandidate
+	for _, dir := range scanCredentialDirs(goos, home, strings.TrimSpace(localAppData)) {
+		dirKey := strings.ToLower(dir)
+		if seenDirs[dirKey] {
+			continue
+		}
+		seenDirs[dirKey] = true
+		res.Searched++
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for i, entry := range entries {
+			if i >= maxScanDirEntries {
+				break
+			}
+			name := entry.Name()
+			if entry.IsDir() || !scanCredentialFileName(name) {
+				continue
+			}
+			cand, ok := scanCandidateFile(dir, name, "credential")
+			if !ok {
+				res.Skipped++
+				continue
+			}
+			key := strings.ToLower(cand.Path)
+			if seenFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
+			creds = append(creds, cand)
+		}
+	}
+	sort.SliceStable(creds, func(i, j int) bool {
+		if creds[i].MTime != creds[j].MTime {
+			return creds[i].MTime > creds[j].MTime
+		}
+		return creds[i].Path < creds[j].Path
+	})
+
+	downloads := filepath.Join(home, "Downloads")
+	res.Searched++
+	var exports []protocol.ScanCandidate
+	if entries, err := os.ReadDir(downloads); err == nil {
+		for i, entry := range entries {
+			if i >= maxScanDirEntries {
+				break
+			}
+			name := entry.Name()
+			if entry.IsDir() || !scanExportFileName(name) {
+				continue
+			}
+			cand, ok := scanCandidateFile(downloads, name, "export")
+			if !ok {
+				res.Skipped++
+				continue
+			}
+			key := strings.ToLower(cand.Path)
+			if seenFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
+			exports = append(exports, cand)
+		}
+	}
+	sort.SliceStable(exports, func(i, j int) bool {
+		if exports[i].MTime != exports[j].MTime {
+			return exports[i].MTime > exports[j].MTime
+		}
+		return exports[i].Path < exports[j].Path
+	})
+	if len(exports) > maxScanExports {
+		exports = exports[:maxScanExports]
+	}
+
+	res.Candidates = make([]protocol.ScanCandidate, 0, limit)
+	for _, cand := range creds {
+		if len(res.Candidates) >= limit {
+			break
+		}
+		res.Candidates = append(res.Candidates, cand)
+	}
+	for _, cand := range exports {
+		if len(res.Candidates) >= limit {
+			break
+		}
+		res.Candidates = append(res.Candidates, cand)
+	}
+	return res
+}
+
+// scanCredentialDirs lists the fixed directories where the WorkBuddy desktop client
+// and CLI may keep credentials (same layout as workbuddy2api-hub's desktop scan).
+func scanCredentialDirs(goos, home, localAppData string) []string {
+	var dirs []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			dirs = append(dirs, filepath.Clean(p))
+		}
+	}
+	add(filepath.Join(home, ".workbuddy", "auth"))
+	add(filepath.Join(home, ".workbuddy-ai", "auth"))
+	add(filepath.Join(home, ".workbuddy"))
+	add(filepath.Join(home, ".workbuddy-ai"))
+	switch goos {
+	case "windows":
+		local := strings.TrimSpace(localAppData)
+		if local == "" {
+			local = filepath.Join(home, "AppData", "Local")
+		}
+		roaming := filepath.Join(home, "AppData", "Roaming")
+		for _, app := range []string{"CodeBuddyExtension", "WorkBuddy", "CodeBuddy"} {
+			add(filepath.Join(local, app, "Data", "Public", "auth"))
+			add(filepath.Join(local, app, "auth"))
+			add(filepath.Join(roaming, app, "Data", "Public", "auth"))
+			add(filepath.Join(roaming, app, "auth"))
+		}
+	case "darwin":
+		base := filepath.Join(home, "Library", "Application Support")
+		for _, app := range []string{"CodeBuddyExtension", "WorkBuddy", "CodeBuddy"} {
+			add(filepath.Join(base, app, "Data", "Public", "auth"))
+			add(filepath.Join(base, app, "auth"))
+		}
+	default:
+		base := filepath.Join(home, ".local", "share")
+		for _, app := range []string{"CodeBuddyExtension", "WorkBuddy", "CodeBuddy"} {
+			add(filepath.Join(base, app, "Data", "Public", "auth"))
+			add(filepath.Join(base, app, "auth"))
+			add(filepath.Join(home, ".config", strings.ToLower(app), "auth"))
+			add(filepath.Join(home, ".config", strings.ToLower(app)))
+		}
+	}
+	return dirs
+}
+
+func scanCredentialFileName(name string) bool {
+	if strings.TrimSpace(name) == "" || strings.HasPrefix(name, ".") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".info") {
+		return true
+	}
+	switch lower {
+	case "auth.json", "accounts.json", "credentials.json", "account.json", "workbuddy-auth.json", "workbuddy-accounts.json":
+		return true
+	}
+	return strings.HasSuffix(lower, ".json") &&
+		(strings.Contains(lower, "workbuddy") || strings.Contains(lower, "codebuddy")) &&
+		(strings.Contains(lower, "auth") || strings.Contains(lower, "account") || strings.Contains(lower, "credential"))
+}
+
+func scanExportFileName(name string) bool {
+	if strings.TrimSpace(name) == "" || strings.HasPrefix(name, ".") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	if !strings.HasSuffix(lower, ".json") {
+		return false
+	}
+	return strings.HasPrefix(lower, "workbuddy-accounts") || strings.HasPrefix(lower, "workbuddy_accounts") ||
+		(strings.Contains(lower, "workbuddy") && strings.Contains(lower, "account"))
+}
+
+func scanSiteHint(name string) string {
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "workbuddy-desktop-ai") || strings.Contains(lower, "workbuddy-ai") ||
+		strings.Contains(lower, "-ai.") || strings.Contains(lower, "_ai.") {
+		return "workbuddy-ai"
+	}
+	if strings.Contains(lower, "workbuddy") || strings.Contains(lower, "codebuddy") {
+		return "workbuddy"
+	}
+	return ""
+}
+
+func scanCandidateFile(dir, name, kind string) (protocol.ScanCandidate, bool) {
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxImportBytes {
+		return protocol.ScanCandidate{}, false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	site := ""
+	if kind == "credential" {
+		site = scanSiteHint(name)
+	}
+	return protocol.ScanCandidate{
+		Path:  abs,
+		Name:  name,
+		Kind:  kind,
+		Site:  site,
+		Size:  info.Size(),
+		MTime: info.ModTime().UnixMilli(),
+	}, true
+}
+
+// exportWrite writes an account export JSON file under the user's Downloads directory.
+// The data is bounded, must be valid UTF-8 JSON, and is never logged.
+func exportWrite(name, data string, maxBytes int) (protocol.ExportWriteResult, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return protocol.ExportWriteResult{}, errors.New("cannot determine user home directory")
+	}
+	return exportWriteAt(home, name, data, maxBytes)
+}
+
+// exportWriteAt is the testable core of exportWrite for a given home directory.
+func exportWriteAt(home, name, data string, maxBytes int) (protocol.ExportWriteResult, error) {
+	limit := maxExportBytes
+	if maxBytes > 0 && maxBytes < limit {
+		limit = maxBytes
+	}
+	if len(data) == 0 {
+		return protocol.ExportWriteResult{}, errors.New("export data is empty")
+	}
+	if len(data) > limit {
+		return protocol.ExportWriteResult{}, fmt.Errorf("export data is too large (max %d bytes)", limit)
+	}
+	if !utf8.ValidString(data) {
+		return protocol.ExportWriteResult{}, errors.New("export data is not valid UTF-8")
+	}
+	if !json.Valid([]byte(data)) {
+		return protocol.ExportWriteResult{}, errors.New("export data is not valid JSON")
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return protocol.ExportWriteResult{}, errors.New("home directory is required")
+	}
+	dir, err := filepath.Abs(filepath.Join(home, "Downloads"))
+	if err != nil {
+		return protocol.ExportWriteResult{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return protocol.ExportWriteResult{}, fmt.Errorf("cannot create Downloads directory: %w", err)
+	}
+	baseName, err := exportFileName(name)
+	if err != nil {
+		return protocol.ExportWriteResult{}, err
+	}
+	target, err := uniqueExportPath(dir, baseName)
+	if err != nil {
+		return protocol.ExportWriteResult{}, err
+	}
+	if filepath.Clean(filepath.Dir(target)) != filepath.Clean(dir) {
+		return protocol.ExportWriteResult{}, errors.New("invalid export path")
+	}
+	tmp, err := os.CreateTemp(dir, ".workbuddy-accounts-*.tmp")
+	if err != nil {
+		return protocol.ExportWriteResult{}, fmt.Errorf("cannot create export file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := io.WriteString(tmp, data); err != nil {
+		cleanup()
+		return protocol.ExportWriteResult{}, fmt.Errorf("cannot write export file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return protocol.ExportWriteResult{}, fmt.Errorf("cannot close export file: %w", err)
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return protocol.ExportWriteResult{}, fmt.Errorf("cannot save export file: %w", err)
+	}
+	return protocol.ExportWriteResult{Path: target, Name: filepath.Base(target), Bytes: len(data)}, nil
+}
+
+const exportNamePrefix = "workbuddy-accounts-"
+
+func exportFileName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		stamp := time.Now().In(time.FixedZone("CST", 8*3600)).Format("20060102-150405")
+		name = exportNamePrefix + stamp + ".json"
+	}
+	if !validExportName(name) {
+		return "", errors.New("export name must be workbuddy-accounts-YYYYMMDD-HHmmss.json")
+	}
+	return name, nil
+}
+
+func validExportName(name string) bool {
+	if name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	if !strings.HasPrefix(name, exportNamePrefix) || !strings.HasSuffix(name, ".json") {
+		return false
+	}
+	stem := strings.TrimSuffix(strings.TrimPrefix(name, exportNamePrefix), ".json")
+	parts := strings.Split(stem, "-")
+	if len(parts) != 2 && len(parts) != 3 {
+		return false
+	}
+	if len(parts[0]) != 8 || !allDigits(parts[0]) || len(parts[1]) != 6 || !allDigits(parts[1]) {
+		return false
+	}
+	if len(parts) == 3 && (len(parts[2]) < 1 || len(parts[2]) > 2 || !allDigits(parts[2])) {
+		return false
+	}
+	return true
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func uniqueExportPath(dir, baseName string) (string, error) {
+	stem := strings.TrimSuffix(baseName, ".json")
+	for i := 1; i <= 99; i++ {
+		name := baseName
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d.json", stem, i)
+		}
+		target := filepath.Join(dir, name)
+		if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+			return target, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("too many exports with the same name; try again in a second")
 }
 
 // compile-time check that json is used (Reserved for future structured messages).
