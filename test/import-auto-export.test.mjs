@@ -27,7 +27,7 @@ function fakeNative() {
     exports: [],
     exportFail: '',
     info: {
-      hostname: 'fixture-host', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.2',
+      hostname: 'fixture-host', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.3',
       lanIps: [{ ip: '192.168.50.8', mask: '255.255.255.0', ifName: 'Wi-Fi', ifIndex: 0 }],
       allIps: [{ ip: '192.168.50.8' }],
     },
@@ -50,7 +50,7 @@ function loadWithNative(opts = {}) {
       async start() {
         native.starts++
         native.running = true
-        Promise.resolve().then(() => emitNative({ message: { type: 'hello', version: '0.5.2', pid: 1234 } }))
+        Promise.resolve().then(() => emitNative({ message: { type: 'hello', version: '0.5.3', pid: 1234 } }))
         return null
       },
       async stop() { native.running = false; return null },
@@ -386,7 +386,7 @@ function panelSnapshot(extra) {
   return Object.assign({
     type: 'snapshot',
     data: {
-      version: '0.5.2', now, busy: false,
+      version: '0.5.3', now, busy: false,
       forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, stats: {} },
       live: [], liveLimit: 200,
       creditUsage: { day: '2026-12-28', total: 1, estimated: 0, count: 1, byAccount: {}, byKind: {} },

@@ -121,7 +121,7 @@ try {
     await waitFor(async () => {
       try {
         const r = await send('Runtime.evaluate', {
-          expression: `document.querySelector('.tab[aria-selected="true"]')?.dataset.tab === ${JSON.stringify(params.get('tab'))} && document.querySelector('.brand-sub')?.innerText.includes('v0.5.2') && document.querySelector('#panel-' + ${JSON.stringify(params.get('tab'))})?.childElementCount > 0`,
+          expression: `document.querySelector('.tab[aria-selected="true"]')?.dataset.tab === ${JSON.stringify(params.get('tab'))} && document.querySelector('.brand-sub')?.innerText.includes('v0.5.3') && document.querySelector('#panel-' + ${JSON.stringify(params.get('tab'))})?.childElementCount > 0`,
           returnByValue: true,
         })
         return r && r.result && r.result.value === true

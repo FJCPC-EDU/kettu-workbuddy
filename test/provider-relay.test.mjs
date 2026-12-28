@@ -58,13 +58,13 @@ test('busy relay port with native companion: probe + loopback reverse keeps the 
     async start() {
       native.starts++
       native.running = true
-      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.2', pid: 1 }))
+      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.3', pid: 1 }))
       return null
     },
     async stop() { native.running = false; return null },
     async send(frame) {
       if (frame.type === 'info') {
-        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.2', lanIps: [{ ip: '192.168.50.8', mask: '255.255.255.0', ifName: 'Wi-Fi', ifIndex: 0 }], allIps: [{ ip: '127.0.0.1' }] })
+        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.50.8', version: '0.5.3', lanIps: [{ ip: '192.168.50.8', mask: '255.255.255.0', ifName: 'Wi-Fi', ifIndex: 0 }], allIps: [{ ip: '127.0.0.1' }] })
         return null
       }
       if (frame.type === 'probe') {
