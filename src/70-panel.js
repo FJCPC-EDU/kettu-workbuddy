@@ -31,12 +31,15 @@ function wbNextAt(times, now) {
 function wbMaskRelaySecrets(value) {
   if (value === null || value === undefined) return value
   if (typeof value === 'string') {
-    if (!wbForwardUrl) return value
+    // The LAN relay key never appears in panel snapshots; the full keyed addresses are sent
+    // only in the `access` reply that the Settings page asked for.
+    let s = typeof wbAccessScrub === 'function' ? wbAccessScrub(value) : value
+    if (!wbForwardUrl) return s
     // The listener's whole address (with its secret) must not appear in a panel message.
-    if (value.indexOf(wbForwardUrl) >= 0) return value.split(wbForwardUrl).join('<relay>')
+    if (s.indexOf(wbForwardUrl) >= 0) s = s.split(wbForwardUrl).join('<relay>')
     const m = /^https?:\/\/([^/]+)(\/.*)$/.exec(wbForwardUrl)
-    if (m && value.indexOf(m[1] + m[2]) >= 0) return value.split(m[1] + m[2]).join('<relay>')
-    return value
+    if (m && s.indexOf(m[1] + m[2]) >= 0) s = s.split(m[1] + m[2]).join('<relay>')
+    return s
   }
   if (Array.isArray(value)) return value.map(wbMaskRelaySecrets)
   if (typeof value === 'object') {
@@ -47,12 +50,72 @@ function wbMaskRelaySecrets(value) {
   return value
 }
 
+/** Read-only summary for the session side panel's live usage view. */
+async function wbSidebarUsage() {
+  const day = wbDay()
+  const accountPromise = wbListAccounts()
+  const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
+  const prefs = wbNormalizePrefs(storedPrefs)
+  const accounts = rawAccounts.map((a) => ({ id: a.id, name: a.name || a.uid || 'WorkBuddy', site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !!a.expired, routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const credit = wbCreditCurrent()
+  const stats = credit.metrics
+  const active = rows.filter((r) => r.state === 'running' && !wbLiveDiagnostic(r) && wbDay(r.startedAt) === day)
+  const running = active.length
+  const finished = stats.done + stats.failed
+  const live = {
+    calls: finished + running,
+    running: running,
+    done: stats.done,
+    failed: stats.failed,
+    successRate: finished ? Math.round(stats.done / finished * 1000) / 10 : null,
+    avgDurationMs: stats.timed ? Math.round(stats.duration / stats.timed) : null,
+    tokens: stats.tokens,
+  }
+  const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8)
+  const activeAccounts = new Map()
+  for (const r of active) {
+    const key = wbCreditAccountKey(r)
+    if (key) activeAccounts.set(key, (activeAccounts.get(key) || 0) + 1)
+  }
+  const accountKeys = new Set([...Object.keys(stats.accounts), ...Object.keys(credit.byAccount), ...activeAccounts.keys()])
+  const byAccount = [...accountKeys].map((key) => {
+    const who = wbCreditAccountLabel(key, rawAccounts, credit.accountLabels)
+    return Object.assign({ accountId: who.id, account: who.name, site: who.site, ok: 0, failed: 0, tokens: 0 }, stats.accounts[key], { credits: credit.byAccount[key] || 0, calls: (stats.accounts[key] && stats.accounts[key].calls || 0) + (activeAccounts.get(key) || 0) })
+  })
+  // In-progress requests only affect today's live view, not the persisted terminal counters.
+  const hourly = stats.hourly.map((hour) => Object.assign({}, hour))
+  for (const r of active) hourly[wbHour(r.startedAt)].calls++
+  const modelKeys = new Set([...Object.keys(stats.models), ...Object.keys(credit.byModel)])
+  return {
+    type: 'usage',
+    version: WB_VERSION,
+    now: Date.now(),
+    day: day,
+    forward: wbForwardPublic(),
+    accounts: accounts,
+    creditUsage: { total: credit.total, estimated: credit.estimated, count: credit.count },
+    live: live,
+    byModel: sortUsage([...modelKeys].map((model) => Object.assign({ model: model, calls: 0, tokens: 0 }, stats.models[model], { credits: credit.byModel[model] || (stats.models[model] && stats.models[model].credits) || 0 }))),
+    byAccount: sortUsage(byAccount),
+    byKind: Object.keys(stats.kinds).map((kind) => Object.assign({ kind: kind }, stats.kinds[kind])).sort((a, b) => b.calls - a.calls),
+    hourly: hourly,
+    hourlyRows: hourly.reduce((n, hour) => n + hour.calls, 0),
+    rows: wbLivePageRows(rows.slice(0, 60), WB_LIVE_USAGE_MAX_BYTES),
+    liveLimit: wbLiveLimit(),
+  }
+}
+
 async function wbBuildSnapshot() {
   const now = Date.now()
+  // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
+  await wbEnsureAccessKey().catch(() => {})
+  // Restore the last detected LAN addresses (no secrets) so the panel shows a LAN IP at once;
+  // a fresh detection runs in the background on boot / when the panel asks.
+  if (typeof wbNativeRestoreNet === 'function') await wbNativeRestoreNet().catch(() => {})
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -60,49 +123,80 @@ async function wbBuildSnapshot() {
     wbStoreGet(WB_PROVIDER_STATE_KEY, {}),
     wbReadLog(60),
     wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
+    wbMediaTasksListPublic(),
+    wbStoreGet('routing-state', {}),
+    wbQuotaUsageSnapshot(accountPromise),
   ])
-  const accounts = rawAccounts.map((a) => Object.assign(wbPublicAccount(a), { routingEnabled: wbRouteAccountEnabled(settings.routing, a.id) }))
+  const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const quotaNames = {}
+  for (const siteId of WB_SITE_IDS) {
+    const rec = providerState && providerState[siteId]
+    const rows = rec && rec.catalog && Array.isArray(rec.catalog.models) ? rec.catalog.models : []
+    const map = {}
+    for (const row of rows) if (row && row.id) map[row.id] = row.title || row.name || row.id
+    quotaNames[siteId] = map
+  }
+  const accounts = rawAccounts.map((a) => {
+    const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
+    return Object.assign(wbPublicAccount(a), {
+      routingEnabled: wbRouteAccountEnabled(settings.routing, a.id),
+      routingBlocks: blocksByAccount[a.id] || [],
+      routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
+      routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
+      modelLimits: wbQuotaModelLimits(a, quotaRows, routingState || {}, now, quotaNames[a.site] || {}),
+      // The User-Agent the chat relay actually sends for this account (identity + build).
+      userAgent: wbIdentityUserAgent(a),
+    })
+  })
   const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
   const job = wbJob ? wbPublicJob(wbJob) : savedJob || null
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
-  const taskTimesList = wbParseTimes(settings.taskTimes)
+  const creditUsage = wbCreditPublic()
   return {
     version: WB_VERSION,
     now: now,
     busy: !!(wbJob && wbJob.state === 'running'),
     forward: wbForwardPublic(),
-    live: live,
-    creditUsage: wbCreditPublic(),
+    live: wbLivePageRows(live, WB_LIVE_SNAPSHOT_MAX_BYTES),
+    liveLimit: wbLiveLimit(),
+    creditUsage: creditUsage,
+    usage: wbUsageReport(creditUsage, rawAccounts),
+    mcp: wbMcpPublic(),
     accounts: accounts,
     logins: logins,
     job: job,
     log: log,
     providers: providers,
+    mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
       checkinTime: settings.checkinTime,
       checkinTimes: checkinTimes,
-      autoTasks: settings.autoTasks,
-      taskTimes: settings.taskTimes,
-      taskTimesList: taskTimesList,
-      skillShare: settings.skillShare,
-      buddyAuto: settings.buddyAuto,
       notify: settings.notify,
       registerProviders: settings.registerProviders,
+      statusbarPin: settings.statusbarPin !== false,
+      liveLimit: wbLiveLimitOf(settings.liveLimit),
+      mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
+      nonChatTitles: {
+        workbuddy: 'WorkBuddy 国内版',
+        'workbuddy-ai': 'WorkBuddy AI 国际版',
+      },
     },
     relay: {
       origin: wbForwardOrigin(),
       defaultOrigin: 'http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT,
     },
+    // LAN access summary without the key or the listener secret (the Settings page asks for the
+    // full addresses + key with `access.get`, which returns them in an `access` message only).
+    access: wbAccessSummary(settings),
+    native: typeof wbNativePublic === 'function' ? wbNativePublic() : null,
     schedule: {
       nextCheckin: settings.autoCheckin ? wbNextAt(checkinTimes, now) : null,
-      nextTasks: settings.autoTasks ? wbNextAt(taskTimesList, now) : null,
     },
-    actions: Object.keys(WB_ACTION_LABELS).map((id) => ({ id: id, label: WB_ACTION_LABELS[id] })),
     sites: WB_SITE_IDS.map((id) => ({
       id: id,
       name: WB_SITES[id].nameZh,
@@ -123,19 +217,84 @@ async function wbResolveAccounts(sel) {
 async function wbHandleUiMessage(message, frame) {
   const msg = message && typeof message === 'object' ? message : {}
   const to = frame !== undefined && frame !== null ? { frame: frame } : { view: 'panel' }
-  const reply = (payload) => kettu.call('ui.postMessage', payload, to)
+  const requestId = Number.isSafeInteger(msg.requestId) ? msg.requestId : undefined
+  const reply = (payload) => kettu.call('ui.postMessage', requestId === undefined ? payload : Object.assign({ requestId: requestId }, payload), to)
   const snapReply = async (extra) => {
     const data = await wbBuildSnapshot()
     await reply(Object.assign({ type: 'snapshot', data: data }, extra || {}))
     await wbUpdateStatus(data)
+    await wbRefreshNativeViews()
   }
   const type = String(msg.type || '')
 
   if (type === 'hello' || type === 'snapshot') return await snapReply()
-  if (type === 'live.poll') return await reply({ type: 'live', rows: await wbLivePublic(undefined, wbListAccounts()), creditUsage: wbCreditPublic() })
+  if (type === 'accounts.autoRefresh') {
+    // Answer immediately with the cached snapshot (the page opens instantly), then refresh
+    // usable accounts in the background and push the updated snapshot to every open panel.
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    wbAutoRefreshAccounts().catch((e) => console.error('auto refresh: ' + (e && e.message)))
+    return
+  }
+  if (type === 'key.add') {
+    let account
+    try {
+      account = await wbAddKeyAccount(String(msg.site || ''), String(msg.key || ''))
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e.message || String(e), null) })
+    }
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: '已添加 ' + wbSite(account.site).nameZh + ' API Key 账号' })
+    return await snapReply()
+  }
+  if (type === 'media.tasks') {
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
+  if (type === 'media.poll') {
+    const id = String(msg.id || '')
+    const tasks = await wbMediaTasksLoad()
+    const task = tasks.find((t) => t.id === id)
+    if (!task) return await reply({ type: 'error', message: '任务不存在' })
+    await wbMediaPollTask(task, { force: true })
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
+  if (type === 'media.cancel') {
+    const id = String(msg.id || '')
+    const answer = await wbRelayVideoCancel(null, id, 'POST')
+    if (answer.status >= 400) {
+      const message = answer.status === 404 ? '任务不存在' : wbJsonParse(answer.body).value?.error?.message
+      return await reply({ type: 'error', message: message || '无法停止本地视频追踪' })
+    }
+    return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
+  }
+  if (type === 'live.poll') {
+    const accounts = await wbListAccounts()
+    const rows = await wbLivePublic(undefined, accounts)
+    const credit = wbCreditPublic()
+    return await reply({ type: 'live', revision: wbLiveRevision, rows: wbLivePageRows(rows), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimit() })
+  }
+  // How many recent live rows to keep: validated (50–2000), saved in prefs and applied at once
+  // to the in-memory buffer, storage and every open page.
+  if (type === 'live.limit') {
+    const raw = msg.limit
+    const n = typeof raw === 'number' ? raw : Number(String(raw === undefined || raw === null ? '' : raw).trim())
+    if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) {
+      return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
+    }
+    await wbSavePrefs({ liveLimit: wbLiveLimitOf(n) })
+    await wbLiveApplyLimit(n)
+    const accounts = await wbListAccounts()
+    const credit = wbCreditPublic()
+    await reply({ type: 'toast', tone: 'ok', message: '实时记录将保留最近 ' + wbLiveLimitOf(n) + ' 条' })
+    return await reply({ type: 'live', revision: wbLiveRevision, saved: 'live.limit', rows: wbLivePageRows(await wbLivePublic(undefined, accounts)), creditUsage: credit, usage: wbUsageReport(credit, accounts), liveLimit: wbLiveLimitOf(n) })
+  }
+  // The session side panel's own view: one read-only summary assembled from the same
+  // live rows, daily credit totals and account list, so it never opens the full panel.
+  if (type === 'usage.poll') return await reply(await wbSidebarUsage())
   if (type === 'live.clear') {
     await wbLiveClear()
-    return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic() })
+    return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   }
 
   if (type === 'login.start') {
@@ -215,12 +374,53 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
+  if (type === 'account.import') {
+    let result
+    try {
+      result = await wbImportAccounts(msg.text, msg.kind === 'url' ? 'url' : 'file')
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    if (!result.ok) return await reply({ type: 'error', message: result.message })
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
+    return await snapReply({ saved: 'account.import' })
+  }
+
+  if (type === 'account.importPath') {
+    // Tier 3: read a local account-export file the user picked with the system file dialog in
+    // the panel. The companion reads only regular files ≤ 2 MB, read-only; the text is parsed
+    // by the same importer (tokens never reach logs or messages).
+    const path = String(msg.path || '').trim()
+    if (!path) return await reply({ type: 'error', message: '请选择要导入的账号文件' })
+    let got
+    try {
+      got = await wbNativeRequest('importRead', { path: path, maxBytes: WB_NATIVE_IMPORT_MAX_BYTES }, 5000)
+    } catch (e) {
+      return await reply({ type: 'error', message: '无法读取账号文件：' + wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    const text = got && typeof got.text === 'string' ? got.text : ''
+    if (!text) return await reply({ type: 'error', message: '账号文件不是 UTF-8 文本或为空' })
+    if (text.length > WB_IMPORT_TEXT_MAX) return await reply({ type: 'error', message: '账号文件过大（最多 1 MB）' })
+    let result
+    try {
+      result = await wbImportAccounts(text, 'file')
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+    if (!result.ok) return await reply({ type: 'error', message: result.message })
+    await wbEnsureProviders(true).catch(() => {})
+    await reply({ type: 'toast', tone: 'ok', message: result.message })
+    return await snapReply({ saved: 'account.importPath' })
+  }
+
   if (type === 'account.identity') {
     if (WB_IDENTITIES.indexOf(msg.identity) < 0) return await reply({ type: 'error', message: '未知的转发身份' })
     const account = await wbLoadAccount(String(msg.id || ''))
     if (!account) return await reply({ type: 'error', message: '账号不存在' })
     account.identity = msg.identity
-    await wbSaveAccount(account)
+    await wbUpdateAccount(account.id, (latest) => { latest.identity = account.identity })
+    if (!wbJobLocked && !account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
     return await snapReply()
   }
 
@@ -232,23 +432,34 @@ async function wbHandleUiMessage(message, frame) {
     await wbSavePrefs((current) => {
       const routing = wbRoutePrefs(current.routing)
       const prev = routing.accounts[id] || { enabled: true, order: 0, weight: 1, models: {} }
-      routing.accounts[id] = Object.assign({}, prev, { enabled: enabled })
+      const next = Object.assign({}, prev, { enabled: enabled })
+      // A manual switch-on clears the automatic revoked-account flag.
+      if (enabled) { delete next.autoDisabled; delete next.autoDisabledReason; delete next.autoDisabledAt }
+      routing.accounts[id] = next
       return { routing: routing }
     })
+    if (enabled) {
+      // Switching an account back on retries recovered cooldowns/unknown restrictions; a fresh
+      // account refresh then confirms the balance and lifts a positive-balance block.
+      await wbRouteRecover(id).catch(() => {})
+      if (!wbJobLocked && !account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
+    }
     return await snapReply()
   }
 
   if (type === 'account.refresh') {
     const account = await wbLoadAccount(String(msg.id || ''))
     if (!account) return await reply({ type: 'error', message: '账号不存在' })
-    const res = await wbRefreshAccount(account)
-    if (res.ok) await wbRouteRecover(account.id)
-    await reply({ type: 'toast', tone: res.ok ? 'ok' : 'error', message: (account.name || '账号') + '：' + res.text })
-    return await snapReply()
+    if (!wbTryJobLock()) return await reply({ type: 'error', message: '已有任务正在运行，请稍后再试' })
+    try {
+      const res = await wbRefreshAccount(account)
+      await reply({ type: 'toast', tone: res.ok ? 'ok' : 'error', message: (account.name || '账号') + '：' + res.text })
+      return await snapReply()
+    } finally { wbReleaseJobLock() }
   }
 
   if (type === 'checkin.run') {
-    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired)
+    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !wbIsKeyAccount(a))
     if (!accounts.length) return await reply({ type: 'error', message: '没有可签到的账号（已过期的账号需要重新登录）' })
     const started = await wbStartJob({ kind: 'checkin', accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
@@ -256,24 +467,13 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'refresh.run') {
-    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired)
+    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !wbIsKeyAccount(a))
     if (!accounts.length) return await reply({ type: 'error', message: '没有可刷新的账号' })
     const started = await wbStartJob({ kind: 'refresh', accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
     return await reply({ type: 'job.started', job: started.job })
   }
 
-  if (type === 'tasks.run') {
-    const action = String(msg.action || 'all')
-    if (!WB_ACTION_LABELS[action]) return await reply({ type: 'error', message: '未知的任务动作：' + action })
-    const task = String(msg.task || '').trim()
-    if (action === 'task' && !task) return await reply({ type: 'error', message: '请填写任务码' })
-    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired)
-    if (!accounts.length) return await reply({ type: 'error', message: '没有可用的账号（已过期的账号需要重新登录）' })
-    const started = await wbStartJob({ kind: 'tasks', action: action, task: task, accountIds: accounts.map((a) => a.id), trigger: 'manual' })
-    if (started.error) return await reply({ type: 'error', message: started.error })
-    return await reply({ type: 'job.started', job: started.job })
-  }
 
   if (type === 'provider.sync') {
     await wbEnsureProviders(true)
@@ -287,34 +487,150 @@ async function wbHandleUiMessage(message, frame) {
     return
   }
 
-  if (type === 'prefs.save') {
-    const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
-    const patch = {}
-    const scopes = { tasks: ['autoCheckin', 'checkinTime', 'autoTasks', 'taskTimes', 'skillShare', 'buddyAuto'], models: ['registerProviders'], general: ['notify'] }
-    const allowed = scopes[msg.scope]
-    for (const key of ['autoCheckin', 'autoTasks', 'skillShare', 'buddyAuto', 'notify', 'registerProviders']) {
-      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
-    }
-    for (const key of ['checkinTime', 'taskTimes']) {
-      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) {
-        const text = String(input[key] || '').trim()
-        if (!text) return await reply({ type: 'error', message: (key === 'checkinTime' ? '签到时间' : '任务时段') + '不能为空，例如 09:05' })
-        if (!wbParseTimes(text).length) return await reply({ type: 'error', message: (key === 'checkinTime' ? '签到时间' : '任务时段') + '格式应为 HH:MM（多个用逗号分隔），例如 09:05 或 09:15,21:15' })
-        patch[key] = text
-      }
-    }
-    await wbSavePrefs(patch)
-    await wbEnsureProviders(false)
+  // ---- LAN access (0.4.25; 0.4.26 fixed /workbuddy path + real LAN IP) ---------------------
+  // The full key and the keyed addresses go only in the `access` reply to the Settings page
+  // that asked for them; snapshots carry only the secret-free summary (wbAccessSummary).
+  if (type === 'access.get') {
+    await wbEnsureAccessKey().catch(() => {})
+    return await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+  }
+  if (type === 'access.detect') {
+    // Re-read the real LAN IPv4 addresses from the native companion (saved in memory + storage;
+    // never in the snapshot's secret fields). Falls back to the typed IP when unavailable.
+    const net = await wbNativeRefreshNet(true)
     const data = await wbBuildSnapshot()
-    await reply({ type: 'toast', tone: 'ok', message: '设置已保存' })
+    const detected = !!net.primary
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({
+      type: 'toast',
+      tone: detected ? 'ok' : 'error',
+      message: detected ? '已读取本机局域网 IP：' + net.primary : '未读到局域网 IP（原生伴随程序不可用或没有局域网网卡）',
+    })
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    await wbReverseSync(await wbReadSettings())
+    return
+  }
+  if (type === 'access.save') {
+    const patch = {}
+    let changed = false
+    if (msg.lan !== undefined) {
+      patch.lan = msg.lan === true
+      changed = true
+    }
+    // 0.5.0: the manual override can also be cleared in one step (back to auto-detected IP).
+    if (msg.auto === true) {
+      patch.lanIp = ''
+      changed = true
+    }
+    if (msg.key !== undefined) {
+      const key = wbAccessKeyClean(msg.key)
+      if (!key) return await reply({ type: 'error', message: '密钥需为 ' + WB_ACCESS_KEY_MIN + '–' + WB_ACCESS_KEY_MAX + ' 位，只能包含字母、数字和 . _ -' })
+      patch.key = key
+      changed = true
+    }
+    if (msg.lanIp !== undefined) {
+      // Empty clears the manual override (auto-detection applies again); otherwise it must be a
+      // private / CGNAT / link-local IPv4.
+      const raw = String(msg.lanIp === null ? '' : msg.lanIp).trim()
+      const ip = wbAccessLanIpClean(raw)
+      if (raw && !ip) return await reply({ type: 'error', message: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）' })
+      patch.lanIp = ip
+      changed = true
+    }
+    if (!changed) return await reply({ type: 'error', message: '没有要保存的局域网访问设置' })
+    const prev = await wbLoadPrefs()
+    await wbSaveAccess(patch)
+    if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
+    if (patch.lanIp !== undefined && patch.lanIp !== prev.access.lanIp) await wbLog(patch.lanIp ? '已更新本机局域网 IP：' + patch.lanIp : '已清除本机局域网 IP', 'info')
+    if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
+    await reply({ type: 'access', saved: 'access.save', data: wbAccessInfo(await wbReadSettings()) })
+    // Re-plan the fixed-address proxy: binding only the LAN interface while LAN access is on,
+    // stopping it and returning to 127.0.0.1 only when LAN access is off.
+    await wbReverseSync(await wbReadSettings())
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    const data = await wbBuildSnapshot()
     await reply({ type: 'snapshot', data: data })
     await wbUpdateStatus(data)
     return
   }
+  if (type === 'access.regenerate') {
+    const key = await wbAccessKeyGenerate()
+    await wbSaveAccess({ key: key })
+    await wbLog('已重新生成局域网访问密钥（旧密钥立即失效）', 'info')
+    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({ type: 'toast', tone: 'ok', message: '已重新生成密钥，旧密钥已失效' })
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    return
+  }
+  if (type === 'access.copy') {
+    // Copy is built server-side from the live key and listener path; the page never sends a secret back.
+    const text = wbAccessCopyText(wbAccessInfo(await wbReadSettings()), msg)
+    if (!text) return await reply({ type: 'error', message: '没有可复制的地址或密钥' })
+    try {
+      await kettu.call('system.clipboard.write', text)
+      return await reply({ type: 'toast', tone: 'ok', message: '已复制到剪贴板' })
+    } catch (e) {
+      return await reply({ type: 'error', message: '无法写入剪贴板：' + wbScrubText(e && e.message ? e.message : String(e), null) })
+    }
+  }
+  if (type === 'provider.refresh') {
+    const siteId = String(msg.site || '')
+    if (siteId && !WB_SITES[siteId]) return await reply({ type: 'error', message: '未知的版本：' + siteId })
+    // Re-read the real /v3/config catalogue for this build (or both) and re-inject it.
+    const state = await wbEnsureProviders(true, siteId || '')
+    const data = await wbBuildSnapshot()
+    const providers = data.providers || {}
+    const targets = siteId ? [siteId] : WB_SITE_IDS
+    const failed = targets.map((id) => providers[id]).find((p) => p && p.enabled && p.hasAccounts && (p.placeholder === 'error' || p.catalogStale || (!p.registered && p.lastError)))
+    if (failed) await reply({ type: 'toast', tone: 'error', message: (failed.name || '模型目录') + ' 刷新失败：' + (failed.lastError || '读取失败') })
+    else await reply({ type: 'toast', tone: 'ok', message: siteId ? (WB_SITES[siteId].nameZh + ' 模型目录已刷新') : '已刷新模型目录与注入状态' })
+    await reply({ type: 'snapshot', data: data })
+    await wbUpdateStatus(data)
+    await wbRefreshNativeViews()
+    return
+  }
+
+  if (type === 'prefs.save') {
+    const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
+    const patch = {}
+    const scopes = { checkin: ['autoCheckin', 'checkinTime'], models: ['registerProviders', 'mediaCatalog'], general: ['notify'], live: ['liveLimit'] }
+    const allowed = scopes[msg.scope]
+    if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
+      const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
+      if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
+      patch.liveLimit = wbLiveLimitOf(n)
+    }
+    for (const key of ['autoCheckin', 'notify', 'registerProviders']) {
+      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
+    }
+    if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }
+    if ((!allowed || allowed.includes('checkinTime')) && input.checkinTime !== undefined) {
+      const text = String(input.checkinTime || '').trim()
+      if (!wbParseTimes(text).length) return await reply({ type: 'error', message: '签到时间格式应为 HH:MM，例如 09:05' })
+      patch.checkinTime = text
+    }
+    await wbSavePrefs(patch)
+    if (patch.liveLimit !== undefined) await wbLiveApplyLimit(patch.liveLimit)
+    await wbEnsureProviders(false)
+    const data = await wbBuildSnapshot()
+    await reply({ type: 'toast', tone: 'ok', message: '设置已保存' })
+    await reply({ type: 'snapshot', saved: 'prefs.save', data: data })
+    await wbUpdateStatus(data)
+    return
+  }
+
+  if (type === 'statusbar.pin') {
+    await wbSavePrefs({ statusbarPin: msg.enabled === true })
+    await wbPushStatusSlot(typeof msg.locale === 'string' ? msg.locale : '')
+    return await snapReply()
+  }
 
   if (type === 'routing.save') {
     await wbSavePrefs({ routing: wbRoutePrefs(msg.routing) })
-    return await snapReply()
+    return await snapReply({ saved: 'routing.save' })
   }
 
   if (type === 'models.save') {

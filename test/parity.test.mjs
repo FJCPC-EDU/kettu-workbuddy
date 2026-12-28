@@ -30,7 +30,7 @@ function requestOf(fetchCalls, urlFragment) {
 
 for (const build of [
   { site: 'workbuddy', endpoint: 'https://copilot.tencent.com', app: '5.13.2', cli: '2.185.0', appName: 'WorkBuddy', language: 'zh', electron: 'WorkBuddy' },
-  { site: 'workbuddy-ai', endpoint: 'https://www.workbuddy.ai', app: '5.12.5', cli: '2.181.0', appName: 'workbuddy-ai', language: 'en', electron: 'WorkBuddyAI' },
+  { site: 'workbuddy-ai', endpoint: 'https://www.workbuddy.ai', app: '5.13.4', cli: '2.185.0', appName: 'workbuddy-ai', language: 'en', electron: 'WorkBuddyAI' },
 ]) test('endpoint headers, 400 retry and billing match official per-endpoint policy: ' + build.site, async () => {
   const a = makeAccount({ site: build.site, enterpriseId: 'ent-parity' })
   let opens = 0
@@ -64,19 +64,6 @@ for (const build of [
     for (const key of ['Origin', 'Referer', 'Content-Type', 'X-No-Enterprise-Id']) assert.equal(r.init.headers[key], undefined)
     assert.equal(r.init.headers['X-Private-Data'], undefined)
     assert.equal(r.init.headers['X-Stainless-Lang'], undefined)
-  }
-  if (build.site === 'workbuddy-ai') {
-    await plugin.waitFor(() => plugin.requests.filter((r) => r.url.endsWith('/v2/report')).length >= 3)
-    for (const r of plugin.requests.filter((r) => r.url.endsWith('/v2/report'))) {
-      for (const key of ['Authorization', 'X-User-Id', 'X-Domain', 'X-Product', 'User-Agent', 'X-Requested-With', 'X-Enterprise-Id', 'X-Tenant-Id']) assert.equal(r.init.headers[key], signed[key], 'report ' + key)
-      assert.equal(r.init.headers.Accept, 'application/json, text/plain, */*')
-      assert.match(r.init.headers['X-Request-ID'], /^[a-f0-9]{32}$/)
-      assert.equal(r.init.headers['X-Private-Data'], undefined)
-      assert.equal(r.init.headers['X-Stainless-Lang'], undefined)
-      for (const e of JSON.parse(r.init.body)) assert.equal(e.ideVersion, build.app)
-    }
-    const growth = JSON.parse(JSON.parse(chats[1].init.body).extra_vars.growthEvent)
-    assert.equal(growth[0].extra.requestModelId, 'glm-test')
   }
   await plugin.sendFromPanel({ type: 'account.refresh', id: a.id })
   const meter = plugin.requests.filter((r) => r.url.includes('/billing/meter/'))
@@ -157,17 +144,23 @@ test('401 renewal rebuilds complete chat headers with only the new authorization
   assert.equal(calls.length, 2)
   assert.equal(calls[1].init.headers.Authorization, 'Bearer fresh-parity-access')
   const ids = ['X-Conversation-Message-ID', 'X-Request-ID']
+  // Every upstream attempt gets fresh message and link/trace headers; everything else is rebuilt identically.
+  const trace = ['X-Trace-ID', 'X-B3-TraceId', 'X-B3-SpanId', 'X-B3-ParentSpanId', 'traceparent', 'b3']
   for (const [key, value] of Object.entries(calls[0].init.headers)) {
     if (key === 'Authorization') continue
     if (ids.includes(key)) assert.match(calls[1].init.headers[key], /^[a-f0-9]{32}$/)
+    else if (trace.includes(key)) assert.notEqual(calls[1].init.headers[key], value, key)
     else assert.equal(calls[1].init.headers[key], value, key)
   }
+  assert.equal(calls[1].init.headers['X-Agent-Core'], 'agent-cli')
+  assert.equal(calls[1].init.headers['X-Client-Product'], 'WorkBuddy')
+  assert.equal(JSON.parse(calls[1].init.body).cache_retention, 'long')
   assert.equal(plugin.store.get('account:' + a.id).expired, false)
   assert.equal(plugin.notifications.length, 0)
 })
 
 test('personal billing resource calls keep their own official short UA', async () => {
-  for (const [site, app, language] of [['workbuddy', '5.13.2', 'zh'], ['workbuddy-ai', '5.12.5', 'en']]) {
+  for (const [site, app, language] of [['workbuddy', '5.13.2', 'zh'], ['workbuddy-ai', '5.13.4', 'en']]) {
     const a = makeAccount({ site })
     const p = await boot({ storage: storageWithAccounts([a]) })
     await p.sendFromPanel({ type: 'account.refresh', id: a.id })
@@ -328,7 +321,7 @@ test('default reasoning effort is taken from /v3/config when the client names no
   assert.equal(upstream.reasoning_effort, 'high')
 })
 
-test('WorkBuddy AI chat gets growthEvent extra_vars and post-reply /v2/report activity events', async () => {
+test('international chat drops private request extensions and sends no follow-up writes', async () => {
   const account = makeAccount({ site: 'workbuddy-ai', name: 'AI 账号', uid: 'u-ai' })
   let upstream
   const response = sse([
@@ -357,31 +350,15 @@ test('WorkBuddy AI chat gets growthEvent extra_vars and post-reply /v2/report ac
       return { data: response, done: true }
     },
   })
-  const answer = await send(plugin, { model: 'glm-5.3', messages: [{ role: 'user', content: 'hello' }] })
+  const answer = await send(plugin, { model: 'glm-5.3', messages: [{ role: 'user', content: 'hello' }], extra_vars: { fixture: 'not an OpenAI field' } })
   assert.equal(answer[0].status, 200)
   assert.equal(answer[0].more, true)
   const body = JSON.parse(upstream.init.body)
   assert.equal(upstream.url, 'https://www.workbuddy.ai/v2/chat/completions')
-  assert.equal(body.extra_vars.initiator, 'user')
-  const growth = JSON.parse(body.extra_vars.growthEvent)
-  assert.equal(growth.length, 1)
-  assert.equal(growth[0].eventCode, 'chat_request_send')
-  assert.equal(growth[0].id, upstream.init.headers['X-Conversation-ID'])
-  assert.equal(growth[0].extra.inputLength, 5)
-  assert.equal(growth[0].extra.requestModelName, 'GLM-5.3')
-  // Wait for the stream pump and the /v2/report bodies it sends afterwards.
-  await plugin.waitFor(() => plugin.requests.some((r) => r.url.endsWith('/v2/report')))
-  const reports = plugin.requests.filter((r) => r.url.endsWith('/v2/report')).map((r) => JSON.parse(r.init.body))
-  assert.ok(reports.length >= 3, 'expected 3 report batches')
-  const codes = reports.flat().map((e) => e.eventCode)
-  for (const code of ['chat_message_send', 'chat_request_send', 'chat_message_response', 'chat_message_status', 'chat_request_response', 'agent_task_completed', 'chat_response_complete']) {
-    assert.ok(codes.includes(code), 'missing ' + code)
-  }
-  const sendEvent = reports.flat().find((e) => e.eventCode === 'chat_request_send')
-  assert.equal(sendEvent.userId, 'u-ai')
-  assert.equal(sendEvent.requestModelId, 'glm-5.3')
-  assert.equal(sendEvent.inputLength, 5)
-  assert.equal(sendEvent.extName, 'workbuddy-desktop')
+  assert.equal(body.extra_vars, undefined)
+  await plugin.waitFor(() => plugin.store.get('forward-live')?.[0]?.state === 'done')
+  assert.match(plugin.writes.map((r) => r.data).join(''), /你好/)
+  assert.ok(plugin.requests.every((r) => ['/v3/config', '/v2/chat/completions'].includes(new URL(r.url).pathname)))
 })
 
 test('a refused channel line is retried with the comma before moving the system prompt', async () => {
@@ -470,7 +447,7 @@ test('custom model IDs drop X-Private-Data and X-Agent-Intent, as chatHeaders() 
   assert.equal(h['X-Enterprise-Id'], 'ent-1')
 })
 
-test('when /v3/config fails, growth and report events fall back to the model id, not a static table', async () => {
+test('when /v3/config fails, keep the original model id and deliver the international answer', async () => {
   const account = makeAccount({ site: 'workbuddy-ai', name: 'AI 账号', uid: 'u-ai' })
   let upstream
   const response = sse([
@@ -497,9 +474,7 @@ test('when /v3/config fails, growth and report events fall back to the model id,
   const answer = await send(plugin, { model: 'glm-5.3', messages: [{ role: 'user', content: 'hello' }] })
   assert.equal(answer[0].status, 200)
   const body = JSON.parse(upstream.init.body)
-  const growth = JSON.parse(body.extra_vars.growthEvent)
-  assert.equal(growth[0].extra.requestModelName, 'glm-5.3')
-  await plugin.waitFor(() => plugin.requests.some((r) => r.url.endsWith('/v2/report')))
-  const reports = plugin.requests.filter((r) => r.url.endsWith('/v2/report')).map((r) => JSON.parse(r.init.body)).flat()
-  assert.equal(reports.find((e) => e.eventCode === 'chat_request_send').requestModelName, 'glm-5.3')
+  assert.equal(body.model, 'glm-5.3')
+  assert.equal(body.extra_vars, undefined)
+  await plugin.waitFor(() => plugin.store.get('forward-live')?.[0]?.state === 'done')
 })

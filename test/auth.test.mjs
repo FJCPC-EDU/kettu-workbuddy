@@ -11,17 +11,32 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   const ext = manifest.extensions['sh.kettu']
   assert.equal(ext.api, 1)
   assert.equal(ext.background.every, '1m')
+  // The full panel is the left sidebar page; the session side pane is its own dedicated view.
   const panel = ext.views.find((v) => v.id === 'panel')
   assert.equal(panel.kind, 'custom')
-  assert.equal(panel.pane, true)
+  assert.equal(panel.pane, undefined, 'panel stays the sidebar.page view, not a pane')
+  assert.equal(panel.page, undefined)
   assert.ok(existsSync(new URL('../' + panel.entry.replace('./', ''), import.meta.url)))
-  const fallback = ext.views.find((v) => v.id === panel.fallback)
+  const pane = ext.views.find((v) => v.pane === true)
+  assert.ok(pane, 'a pane view exists for the session side panel')
+  assert.equal(pane.id, 'live-usage')
+  assert.equal(pane.kind, 'custom')
+  assert.equal(pane.page, undefined)
+  assert.ok(existsSync(new URL('../' + pane.entry.replace('./', ''), import.meta.url)))
+  const fallback = ext.views.find((v) => v.id === pane.fallback)
   assert.ok(fallback && fallback.kind !== 'custom')
   const sidebar = ext.slots.find((s) => s.slot === 'sidebar.page')
   assert.equal(sidebar.view, 'panel')
-  assert.ok(ext.views.some((v) => v.page === true && v.kind === 'custom'))
-  assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'run_tasks', 'status'])
-  for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.workbuddy.cn', 'www.codebuddy.cn', 'open.workbuddy.cn']) {
+  // Status page is a native Kettu detail view; the custom HTML panel stays in the left sidebar slot.
+  assert.ok(ext.views.some((v) => v.page === true && v.kind === 'detail' && v.id === 'status' && v.icon === 'sparkles'))
+  assert.ok(!ext.views.some((v) => v.id === 'page' || (v.page === true && v.kind === 'custom')), 'no custom plugin page remains')
+  assert.ok(ext.views.some((v) => v.id === 'panel' && v.kind === 'custom' && !v.page), 'panel custom view kept for sidebar/pane')
+  assert.ok(ext.views.some((v) => v.id === 'live-usage' && v.kind === 'custom' && v.pane === true))
+  assert.ok(ext.views.some((v) => v.id === 'overview' && v.kind === 'list'))
+  assert.ok(ext.views.some((v) => v.id === 'live-usage-overview' && v.kind === 'list'))
+  assert.equal(sidebar.id, 'workbuddy')
+  assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'status'])
+  for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.workbuddy.cn', 'www.codebuddy.cn']) {
     assert.ok(ext.permissions.includes('network:' + host), 'missing network permission for ' + host)
   }
   assert.ok(ext.permissions.includes('providers.register'))
@@ -140,8 +155,18 @@ test('an access token near its end is renewed and saved before a request', async
     const path = new URL(url).pathname
     if (path === '/v2/plugin/auth/token/refresh') {
       assert.equal(init.headers['X-Refresh-Token'], old.refresh)
-      assert.equal(init.headers['X-Auth-Refresh-Source'], 'plugin')
+      assert.equal(init.headers['X-Auth-Refresh-Source'], 'workbuddy')
       assert.equal(init.headers['X-Domain'], 'copilot.tencent.com')
+      assert.equal(init.headers['X-Client-Version'], '5.13.2')
+      assert.equal(init.headers['X-Client-Platform'], 'windows')
+      assert.equal(init.headers['X-Client-Product'], 'WorkBuddy')
+      assert.match(init.headers['X-Trace-ID'], /^[a-f0-9]{32}$/)
+      assert.equal(init.headers['X-B3-TraceId'], init.headers['X-Trace-ID'])
+      assert.match(init.headers['X-B3-SpanId'], /^[a-f0-9]{16}$/)
+      assert.equal(init.headers.b3, init.headers['X-Trace-ID'] + '-' + init.headers['X-B3-SpanId'] + '-1')
+      assert.equal(init.headers.traceparent, '00-' + init.headers['X-Trace-ID'] + '-' + init.headers['X-B3-SpanId'] + '-01')
+      assert.equal(init.headers['X-B3-ParentSpanId'], undefined, 'refresh link headers carry no parent span')
+      assert.equal(init.headers['X-Device-Token'], undefined, 'no device token is invented when the account has none')
       return apiResponse({ accessToken: 'new-access-bbbb', refreshToken: 'new-refresh-bbbb', expiresIn: 3600, refreshExpiresIn: 2592000 })
     }
     if (path === '/v2/billing/meter/checkin-activity-status') {
@@ -216,7 +241,6 @@ test('a 401 invalid_token on an API call renews once and resends', async () => {
     if (path === '/v2/plugin/auth/token/refresh') {
       return apiResponse({ accessToken: 'renewed-access-cccc', refreshToken: 'renewed-refresh-cccc', expiresIn: 3600 })
     }
-    if (path === '/v2/report') return apiResponse({})
     if (path === '/activity/growth/streak') {
       streakCalls++
       if (streakCalls === 1) return json(401, { msg: 'invalid token' }, { 'www-authenticate': 'Bearer realm="copilot", error="invalid_token"' })
@@ -227,14 +251,9 @@ test('a 401 invalid_token on an API call renews once and resends', async () => {
   }
   const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch })
   await plugin.settle()
-  const text = await plugin.exports.run_tasks({ action: 'activity' })
-  assert.ok(text.includes('已开始'))
-  await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done'
-  })
-  const job = plugin.store.get('job')
-  assert.ok(job.message.includes('连登活跃：连续 5 天'))
+  const snap = await plugin.sendFromPanel({ type: 'account.refresh', id: account.id }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.accounts[0].streak.days, 5)
+  assert.equal(streakCalls, 2)
   assert.equal(plugin.requests.filter((r) => r.url.endsWith('/v2/plugin/auth/token/refresh')).length, 1)
 })
 
@@ -250,7 +269,7 @@ test('accounts tool lists accounts without tokens', async () => {
   assert.ok(!text.includes(account.refresh))
 })
 
-test('wbTick silently renews near-expiry tokens even for routing-disabled accounts with autoCheckin/autoTasks off', async () => {
+test('wbTick silently renews near-expiry tokens even for routing-disabled accounts with autoCheckin off', async () => {
   const now = Date.now()
   const nearDisabled = makeAccount({
     id: 'wb_disabled_near',
@@ -287,7 +306,6 @@ test('wbTick silently renews near-expiry tokens even for routing-disabled accoun
     prefs: {
       registerProviders: false,
       autoCheckin: false,
-      autoTasks: false,
       routing: { mode: 'smart', accounts: { wb_disabled_near: { enabled: false } }, manual: {} },
     },
     fetch,

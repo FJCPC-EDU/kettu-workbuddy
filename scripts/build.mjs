@@ -1,7 +1,7 @@
 // Builds sh.kettu/main.js by joining src/*.js in name order.
 // The Kettu plugin sandbox loads one JavaScript file, so the sources are plain
 // scripts (no import/export) that share one top-level scope.
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -16,8 +16,17 @@ if (files.length === 0) {
 }
 
 const manifest = JSON.parse(readFileSync(join(root, 'plugin.json'), 'utf8'))
+// Tier 3 (0.5.0): stamp whether this package actually carries the native companion for
+// the current platform, so a source checkout without the built binary falls back to the
+// tier 2 behaviour instead of trying `native.start` (which would fail without a program).
+const nativeOf = (manifest.extensions && manifest.extensions['sh.kettu'] && manifest.extensions['sh.kettu'].native) || null
+const progPath = (entry) => (entry && typeof entry.path === 'string' ? join(root, entry.path.replace(/^\.\//, '')) : '')
+const hasWin = !!(nativeOf && Array.isArray(nativeOf.programs) && nativeOf.programs.some((p) => p.platform === 'win32' && p.arch === 'x64' && existsSync(progPath(p))))
+const hasPosix = !!(nativeOf && Array.isArray(nativeOf.programs) && nativeOf.programs.some((p) => (p.platform === 'linux' || p.platform === 'darwin') && existsSync(progPath(p))))
+const nativeFlag = process.platform === 'win32' ? hasWin : hasPosix
 const parts = files.map((name) => {
-  const code = readFileSync(join(srcDir, name), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  let code = readFileSync(join(srcDir, name), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  if (name === '40-native.js') code = code.replace('const WB_NATIVE_BUNDLED = true', `const WB_NATIVE_BUNDLED = ${nativeFlag ? 'true' : 'false'}`)
   return `// ---- ${name} ----\n${code}\n`
 })
 
@@ -26,4 +35,4 @@ const output = `${banner}\n${parts.join('\n')}`
 
 mkdirSync(dirname(outFile), { recursive: true })
 writeFileSync(outFile, output, 'utf8')
-console.log(`built sh.kettu/main.js (${files.length} modules, ${output.length} bytes)`)
+console.log(`built sh.kettu/main.js (${files.length} modules, ${output.length} bytes, native companion: ${nativeFlag ? 'bundled' : 'absent'})`)

@@ -46,35 +46,36 @@ async function boot(opts = {}) {
   return p
 }
 
-test('an in-flight heartbeat failing after terminal delivery does not cancel the completed upstream', async (t) => {
-  let deliver, eof, reads = 0
-  const dataGate = new Promise(resolve => { deliver = resolve })
-  const eofGate = new Promise(resolve => { eof = resolve })
-  t.after(() => { deliver(); eof({ data: '', done: true }) })
+test('a heartbeat cannot cancel a response whose terminator is already held', async (t) => {
+  let releaseEof, reads = 0
+  const eofGate = new Promise(resolve => { releaseEof = resolve })
+  t.after(() => releaseEof({ data: '', done: true }))
   const p = await boot({
     open: async () => ({ status: 200, handle: 'up' }),
-    read: async () => ++reads === 1 ? { data: transcript, done: false } : eofGate,
-    write: async (_, data) => { if (data.startsWith(':')) throw new Error('caller closed'); await dataGate },
+    read: async () => (++reads === 1 ? { data: transcript, done: false } : eofGate),
+    // A heartbeat write would fail; content/tail writes still succeed.
+    write: async (_, data) => { if (data.startsWith(':')) throw new Error('caller closed') },
     finish: endedHandle,
   })
   await p.emit('network.request', event())
-  await p.waitFor(() => p.writes.some(w => w.data === transcript))
-  // Timers are compressed to 8 ms: queue a ping behind the final data write.
+  // Let a heartbeat interval pass while the terminator is held and EOF awaits.
   await new Promise(resolve => setTimeout(resolve, 25))
-  deliver()
-  await p.waitFor(() => p.writes.some(w => w.data.startsWith(':')))
-  eof({ data: '', done: true })
+  // Once the terminator is held no heartbeat is written, so a caller closing at the
+  // terminator can no longer race a heartbeat into cancelling the completed upstream.
+  assert.ok(!p.writes.some(w => w.data.startsWith(':')), 'no heartbeat is written after the terminator is held')
+  releaseEof({ data: '', done: true })
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state !== 'running' && p.finishes.length)
   assert.equal((await rows(p))[0].state, 'done')
   assert.ok(!p.closed.includes('up'))
 })
 
-test('ended caller handles still allow international success activity reports', async () => {
+test('ended caller handles still preserve a successful international response', async () => {
   const p = await boot({ storage: storageWithAccounts([makeAccount({ site: 'workbuddy-ai' })]), open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }), finish: endedHandle })
   const req = event()
   req.body = req.body.replace('workbuddy:glm-test', 'workbuddy-ai:glm-test')
   await p.emit('network.request', req)
-  await p.waitFor(() => p.requests.some(r => r.url.endsWith('/v2/report')))
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.ok(p.requests.every(r => ['/v3/config', '/v2/chat/completions'].includes(new URL(r.url).pathname)))
   assert.equal((await rows(p))[0].state, 'done')
 })
 
@@ -172,10 +173,10 @@ test('live collects usage across split events and marks truncated response faile
 })
 
 test('live uses a newer stored balance only as an attributed estimate', async () => {
-  const a = makeAccount({ credits: { total: 10, at: Date.now() - 10000 } })
+  const a = makeAccount({ credits: { total: 30, at: Date.now() - 10000 } })
   let p
   p = await boot({ storage: storageWithAccounts([a]), open: async () => ({ status: 200, handle: 'balance' }), read: async () => {
-    p.store.set('account:' + a.id, { ...a, credits: { total: 8.5, at: Date.now() } })
+    p.store.set('account:' + a.id, { ...a, credits: { total: 28.5, at: Date.now() } })
     return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
   } })
   await p.emit('network.request', event())
@@ -298,11 +299,11 @@ test('today used credits accumulate, survive live.clear, ignore failures, and re
   assert.equal(snap.data.creditUsage.total, 0.25)
   assert.equal(snap.data.creditUsage.estimated, 0)
   assert.equal(snap.data.creditUsage.count, 1)
-  assert.equal(snap.data.creditUsage.byAccount['测试账号'], 0.25)
+  assert.equal(snap.data.creditUsage.byAccount['@' + account.id], 0.25)
   assert.ok(!JSON.stringify(snap).includes(account.access))
   // a balance-delta estimate is counted and marked estimated
-  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 10, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
-    est.store.set('account:' + account.id, { ...account, credits: { total: 8.5, at: started } })
+  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 30, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
+    est.store.set('account:' + account.id, { ...account, credits: { total: 28.5, at: est.clock.now } })
     return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
   } })
   await est.emit('network.request', event())

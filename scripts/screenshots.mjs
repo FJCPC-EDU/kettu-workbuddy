@@ -34,9 +34,9 @@ const shots = [
   { file: 'live.png', query: 'tab=live', width: 860, height: 1180 },
   { file: 'live-mobile.png', query: 'tab=live&theme=dark&lang=en', width: 390, height: 844, mobile: true },
   { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 860 },
-  { file: 'tasks.png', query: 'tab=tasks', width: 1080, height: 1600 },
+  { file: 'checkin.png', query: 'tab=checkin', width: 1080, height: 1600 },
   { file: 'models.png', query: 'tab=provider', width: 1080, height: 1550 },
-  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 860 },
+  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 1600 },
   { file: 'dark.png', query: 'tab=provider&theme=dark', width: 1080, height: 1550 },
   { file: 'mobile.png', query: 'tab=provider', width: 390, height: 844, mobile: true },
 ]
@@ -73,7 +73,7 @@ try {
   })
 
   chrome = spawn(browser, [
-    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
+    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--no-proxy-server',
     `--user-data-dir=${join(work, 'profile')}`, `--remote-debugging-port=${debugPort}`, 'about:blank',
   ], { stdio: 'ignore' })
   const page = await waitFor(async () => {
@@ -117,10 +117,11 @@ try {
     })
     const url = `http://127.0.0.1:${previewPort}/?${shot.query}`
     await send('Page.navigate', { url })
+    const params = new URLSearchParams(shot.query)
     await waitFor(async () => {
       try {
         const r = await send('Runtime.evaluate', {
-          expression: "!!document.querySelector('.tab[aria-selected=\"true\"]') && document.querySelector('.brand-sub') && document.querySelector('.brand-sub').innerText.indexOf('v0.') >= 0",
+          expression: `document.querySelector('.tab[aria-selected="true"]')?.dataset.tab === ${JSON.stringify(params.get('tab'))} && document.querySelector('.brand-sub')?.innerText.includes('v0.5.2') && document.querySelector('#panel-' + ${JSON.stringify(params.get('tab'))})?.childElementCount > 0`,
           returnByValue: true,
         })
         return r && r.result && r.result.value === true

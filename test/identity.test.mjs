@@ -25,26 +25,22 @@ async function boot(account, opts = {}) {
 }
 
 function assertTrace(h, identity) {
-  if (identity === 'desktop') {
-    assert.equal(h['X-Agent-Core'], undefined)
-    assert.equal(h['X-Product-Version'], undefined)
-    return
-  }
+  if (identity !== 'vscode') assert.equal(h['X-Product-Version'], undefined)
   assert.match(h['X-Trace-ID'], hex32)
   assert.equal(h['X-Trace-ID'], h['X-B3-TraceId'])
   assert.match(h['X-B3-SpanId'], /^[a-f0-9]{16}$/)
   assert.match(h['X-B3-ParentSpanId'], /^[a-f0-9]{16}$/)
   assert.equal(h['X-B3-Sampled'], '1')
   assert.equal(h.b3, h['X-Trace-ID'] + '-' + h['X-B3-SpanId'] + '-1-' + h['X-B3-ParentSpanId'])
-  assert.equal(h.traceparent, identity === 'cli' ? '00-' + h['X-Trace-ID'] + '-' + h['X-B3-SpanId'] + '-01' : undefined)
+  assert.equal(h.traceparent, identity === 'vscode' ? undefined : '00-' + h['X-Trace-ID'] + '-' + h['X-B3-SpanId'] + '-01')
 }
 
 function assertProfile(h, a, model, aux = false, now) {
   const id = a.identity || 'desktop', intl = a.site === 'workbuddy-ai'
-  const app = intl ? '5.12.5' : '5.13.2', cli = intl ? '2.181.0' : '2.185.0'
+  const app = intl ? '5.13.4' : '5.13.2', cli = '2.185.0'
   const type = id === 'desktop' ? 'WorkBuddy' : id === 'vscode' ? 'VSCode' : 'CLI'
-  const version = id === 'desktop' ? app : id === 'vscode' ? '1.151.1' : '2.191.3'
-  assert.equal(h['User-Agent'], id === 'desktop' ? 'WorkBuddy/' + app + ' ' + (intl ? 'workbuddy-ai' : 'WorkBuddy') + '/' + app + ' CLI/' + cli : id === 'vscode' ? 'VSCode/1.151.1 CodeBuddy/4.12.44272834' : 'CLI/2.191.3 CodeBuddy/2.191.3')
+  const version = id === 'desktop' ? app : id === 'vscode' ? '1.151.1' : '2.191.9'
+  assert.equal(h['User-Agent'], id === 'desktop' ? 'WorkBuddy/' + app + ' ' + (intl ? 'workbuddy-ai' : 'WorkBuddy') + '/' + app + ' CLI/' + cli : id === 'vscode' ? 'VSCode/1.151.1 CodeBuddy/4.12.44272834' : 'CLI/2.191.9 CodeBuddy/2.191.9')
   assert.equal(h.Authorization, 'Bearer ' + a.access)
   assert.equal(h['X-User-Id'], a.uid)
   assert.equal(h['X-Product'], 'SaaS')
@@ -88,12 +84,21 @@ function assertProfile(h, a, model, aux = false, now) {
     assert.equal(h['X-Agent-Purpose'], 'conversation')
     assert.equal(h['X-Agent-Runtime'], id === 'cli' ? 'other' : 'local-agent')
     assert.equal(h['X-Request-ID'], h['X-Conversation-Message-ID'])
-    assert.equal(h['X-Root-Request-ID'], id === 'cli' ? h['X-Conversation-Request-ID'] : undefined)
+    assert.equal(h['X-Root-Request-ID'], h['X-Conversation-Request-ID'])
     assert.equal(h['X-Private-Data'], id === 'cli' ? a.enterpriseId ? 'true' : 'false' : 'true')
-    assert.equal(h['X-Agent-Core'], id === 'cli' ? 'agent-cli' : undefined)
-    const sdk = { 'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': id === 'cli' ? '7.2.0' : '7.39.0', 'X-Stainless-OS': 'Windows', 'X-Stainless-Arch': 'x64', 'X-Stainless-Runtime': 'node', 'X-Stainless-Runtime-Version': 'v22.21.1', 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '1200' }
+    assert.equal(h['X-Agent-Core'], 'agent-cli')
+    const sdk = { 'X-Stainless-Lang': 'js', 'X-Stainless-Package-Version': '7.39.0', 'X-Stainless-OS': 'Windows', 'X-Stainless-Arch': 'x64', 'X-Stainless-Runtime': 'node', 'X-Stainless-Runtime-Version': 'v22.21.1', 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '1200' }
     for (const [key, value] of Object.entries(sdk)) assert.equal(h[key], value, key)
     assert.equal(h['Content-Encoding'], undefined)
+    if (id === 'desktop') {
+      assert.equal(h['X-Client-Version'], app)
+      assert.equal(h['X-Client-Platform'], 'windows')
+      assert.equal(h['X-Client-Product'], intl ? 'workbuddy-ai' : 'WorkBuddy')
+      assert.equal(h.baggage, 'buddyId=,buddyName=,codebuddy.session_id=' + h['X-Conversation-ID'] + ',codebuddy.conversation_request_id=' + h['X-Conversation-Request-ID'])
+    } else {
+      assert.equal(h['X-Client-Version'], undefined)
+      assert.equal(h.baggage, undefined)
+    }
   }
 }
 
@@ -115,8 +120,9 @@ for (const site of ['workbuddy', 'workbuddy-ai']) for (const identity of ['deskt
       assert.equal(r.url, base + '/v2/chat/completions')
       assertProfile(r.init.headers, a, 'glm-identity', false, p.clock.now)
       const body = JSON.parse(r.init.body)
-      assert.equal(body.cache_retention, undefined)
+      assert.equal(body.cache_retention, identity === 'vscode' ? undefined : 'long')
       assert.equal(body.model, 'glm-identity')
+      assert.equal(body.extra_vars, undefined)
     }
     if (identity === 'cli') {
       assert.equal(calls[0].init.headers['X-Root-Request-ID'], calls[1].init.headers['X-Root-Request-ID'])
@@ -131,26 +137,13 @@ for (const site of ['workbuddy', 'workbuddy-ai']) for (const identity of ['deskt
       assertProfile(r.init.headers, a, undefined, true, p.clock.now)
       assert.equal(r.init.headers['Content-Type'], undefined)
     }
-    if (site === 'workbuddy-ai') {
-      await p.waitFor(() => p.requests.filter((r) => r.url.endsWith('/v2/report')).length >= 3)
-      for (const r of p.requests.filter((r) => r.url.endsWith('/v2/report'))) {
-        assert.equal(r.url, base + '/v2/report')
-        if (identity === 'desktop') assert.equal(r.init.headers['User-Agent'], calls[0].init.headers['User-Agent'])
-        else assertProfile(r.init.headers, a, undefined, true, p.clock.now)
-      }
-      if (identity === 'vscode') {
-        const growth = JSON.parse(JSON.parse(calls[1].init.body).extra_vars.growthEvent)
-        assert.equal(growth.length, 1)
-        assert.equal(growth[0].id, calls[1].init.headers['X-Conversation-ID'])
-      }
-    }
     await p.sendFromPanel({ type: 'account.refresh', id: a.id })
     const billing = p.requests.filter((r) => r.url.includes('/billing/meter/'))
     assert.ok(billing.length)
     for (const r of billing) assert.ok(!/^(CLI|VSCode)\//.test(r.init.headers['User-Agent']))
     assert.equal(p.store.get('account:' + a.id).identity, identity)
     // Check every actual outbound request, including startup/config, chat retries,
-    // international reports and business/billing calls, under network:* header rules.
+    // and business/billing calls, under network:* header rules.
     for (const r of p.requests) assertHostHeaders(r.init.headers || {})
   })
 }
@@ -261,4 +254,42 @@ test('CLI accepts messages without a user anchor and still supplies conversation
   const h = p.requests.find((r) => r.open).init.headers
   assert.match(h['X-Conversation-ID'], uuid)
   assert.equal(h['X-Root-Request-ID'], h['X-Conversation-Request-ID'])
+})
+
+test('refresh request carries desktop X-Client-* and link headers; device token only when stored', async () => {
+  for (const [site, app, product, source, token] of [
+    ['workbuddy', '5.13.2', 'WorkBuddy', 'workbuddy', ''],
+    ['workbuddy-ai', '5.13.4', 'workbuddy-ai', 'plugin', 'device-token-real-1'],
+  ]) {
+    const a = makeAccount({ site, expires: Date.now() + 10_000, ...(token ? { deviceToken: token } : {}) })
+    let seen = null
+    const fetch = async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/v2/plugin/auth/token/refresh') {
+        seen = init.headers
+        return apiResponse({ accessToken: 'new-access-token', refreshToken: 'new-refresh-token', expiresIn: 3600, refreshExpiresIn: 2592000 })
+      }
+      if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
+      return apiResponse({})
+    }
+    const p = loadPlugin({ storage: storageWithAccounts([a]), prefs: { registerProviders: false }, fetch })
+    await p.settle()
+    await p.exports.checkin({})
+    assert.ok(seen, 'refresh was called for ' + site)
+    assert.equal(seen['X-Client-Version'], app)
+    assert.equal(seen['X-Client-Platform'], 'windows')
+    assert.equal(seen['X-Client-Product'], product)
+    assert.equal(seen['X-Auth-Refresh-Source'], source)
+    assert.match(seen['X-Trace-ID'], hex32)
+    assert.equal(seen['X-B3-TraceId'], seen['X-Trace-ID'])
+    assert.match(seen['X-B3-SpanId'], /^[a-f0-9]{16}$/)
+    assert.equal(seen.b3, seen['X-Trace-ID'] + '-' + seen['X-B3-SpanId'] + '-1')
+    assert.equal(seen.traceparent, '00-' + seen['X-Trace-ID'] + '-' + seen['X-B3-SpanId'] + '-01')
+    assert.equal(seen['X-B3-ParentSpanId'], undefined)
+    assert.equal(seen['X-Device-Token'], token || undefined)
+    for (const [name, value] of Object.entries(seen)) {
+      assert.match(name, ANY_HEADER_NAME)
+      assert.equal(typeof value, 'string')
+    }
+  }
 })
