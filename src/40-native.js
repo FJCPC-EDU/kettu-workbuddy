@@ -375,6 +375,20 @@ function wbNativeLanIps() {
   return { primary: wbNative.net.primary || '', list: Array.isArray(wbNative.net.lanIps) ? wbNative.net.lanIps.slice() : [] }
 }
 
+/** Tier 3: list bounded local WorkBuddy credential/export candidates (metadata only, no contents). */
+function wbNativeScanAuto() {
+  return wbNativeRequest('scanAuto', { maxCandidates: 12 }, 5000)
+}
+
+/** Tier 3: write an account export JSON file into the user's Downloads directory (bounded, UTF-8). */
+function wbNativeExportWrite(name, text, maxBytes) {
+  return wbNativeRequest('exportWrite', {
+    name: String(name || ''),
+    data: String(text || ''),
+    maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : 512 * 1024,
+  }, 8000)
+}
+
 /** One-time top-level listeners; registered synchronously because Kettu requires it. */
 kettu.on('native.message', (payload) => {
   try {

@@ -5,8 +5,13 @@
 
 'use strict'
 
-const WB_IMPORT_MAX = 50
+const WB_IMPORT_MAX = 500
 const WB_IMPORT_TEXT_MAX = 1024 * 1024
+const WB_IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024
+const WB_IMPORT_AUTO_MAX_FILES = 12
+const WB_IMPORT_AUTO_MAX_CHARS = 1024 * 1024
+const WB_EXPORT_MAX_BYTES = 512 * 1024
+const WB_IMPORT_ENCRYPTED_HINT = '检测到本机 WorkBuddy 桌面客户端的凭据是加密信封（$wbEncrypted），当前无法直接读取；请用「导入账号」选择导出的 JSON 文件或粘贴明文凭证。'
 
 function wbImportLooksToken(value) {
   const s = String(value || '')
@@ -64,7 +69,7 @@ function wbImportSiteOf(cand, claimsList) {
     if (blob.indexOf('workbuddy.ai') >= 0) return 'workbuddy-ai'
     if (blob.indexOf('workbuddy.cn') >= 0 || blob.indexOf('copilot.tencent.com') >= 0) return 'workbuddy'
   }
-  return 'workbuddy'
+  return ''
 }
 
 function wbImportClaim(claimsList, keys) {
@@ -184,7 +189,7 @@ async function wbImportBuild(raw, now, implicitSite) {
   if (keyLike) {
     const key = (keyVal || access).trim()
     if (!key || key.length < 8 || key.length > 512 || /\s/.test(key)) return { error: 'API Key 格式不正确' }
-    const site = wbImportSiteOf({ site: cand.siteRaw, domain: cand.domain }, [])
+    const site = wbImportSiteOf({ site: cand.siteRaw, domain: cand.domain }, []) || wbImportSiteHint(implicitSite) || 'workbuddy'
     const tail = key.slice(-8)
     return {
       account: {
@@ -215,7 +220,7 @@ async function wbImportBuild(raw, now, implicitSite) {
   const accessClaims = await wbJwtClaims(access)
   const refreshClaims = refresh ? await wbJwtClaims(refresh) : null
   const claimsList = [accessClaims, refreshClaims].filter(Boolean)
-  const site = implicitSite || wbImportSiteOf({ site: cand.siteRaw, domain: cand.domain }, claimsList)
+  const site = wbImportSiteOf({ site: cand.siteRaw, domain: cand.domain }, claimsList) || wbImportSiteHint(implicitSite) || 'workbuddy'
   const uid = cand.uid || wbImportClaim(claimsList, ['uid', 'user_id', 'userId', 'openId', 'sub'])
   const jwtExp = Number(accessClaims && accessClaims.exp) > 0 ? Number(accessClaims.exp) * 1000 : 0
   const jwtRefreshExp = Number(refreshClaims && refreshClaims.exp) > 0 ? Number(refreshClaims.exp) * 1000 : 0
@@ -287,11 +292,8 @@ async function wbImportParse(text, implicitSite) {
   return { accounts: out, errors: errors }
 }
 
-/** Imports accounts from panel text: merges into existing accounts, saves, logs count only. */
-async function wbImportAccounts(text, kind) {
-  const implicit = kind === 'url' ? '' : ''
-  const parsed = await wbImportParse(text, implicit)
-  if (parsed.error) return { ok: false, message: parsed.error }
+/** Merges parsed candidates into local account storage, saves, logs count only. */
+async function wbImportMerge(parsed) {
   const existing = await wbListAccounts()
   const created = []
   const updated = []
@@ -342,4 +344,172 @@ async function wbImportAccounts(text, kind) {
   await wbLog('导入账号：新建 ' + created.length + ' 个，更新 ' + updated.length + ' 个' + (safeNames ? '（' + safeNames + '）' : ''), 'ok')
   const message = '已导入 ' + created.length + ' 个账号' + (updated.length ? '，更新 ' + updated.length + ' 个' : '') + (parsed.errors.length ? '；' + parsed.errors[0] : '')
   return { ok: true, created: created.length, updated: updated.length, accounts: created.concat(updated).map(wbPublicAccount), message: message }
+}
+
+/** Imports accounts from panel text: merges into existing accounts, saves, logs count only. */
+async function wbImportAccounts(text, kind) {
+  const implicit = kind === 'url' ? '' : ''
+  const parsed = await wbImportParse(text, implicit)
+  if (parsed.error) return { ok: false, message: parsed.error }
+  return await wbImportMerge(parsed)
+}
+
+/** Imports several candidate texts (one-click scan) as one merge pass; the first candidate wins on conflicts. */
+async function wbImportAccountsAuto(sources) {
+  const parsed = { accounts: [], errors: [] }
+  for (const src of sources || []) {
+    if (!src || typeof src.text !== 'string' || !src.text.trim()) continue
+    const one = await wbImportParse(src.text, wbImportSiteHint(src.site))
+    if (one.error) { parsed.errors.push(one.error); continue }
+    for (const account of one.accounts) parsed.accounts.push(account)
+  }
+  if (!parsed.accounts.length) return { ok: false, message: parsed.errors[0] || '没有识别到有效的账号凭证' }
+  return await wbImportMerge({ accounts: parsed.accounts, errors: [] })
+}
+
+function wbImportEncryptedText(text) {
+  return String(text || '').indexOf('$wbEncrypted') >= 0
+}
+
+function wbUtf8ByteLength(text) {
+  const s = String(text === undefined || text === null ? '' : text)
+  let bytes = 0
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i++ } else bytes += 3
+    } else bytes += 3
+  }
+  return bytes
+}
+
+/** Scans local WorkBuddy desktop/CLI credentials and exports via the companion, then imports them. */
+async function wbImportAuto() {
+  let scan
+  try {
+    scan = await wbNativeScanAuto()
+  } catch (e) {
+    return { ok: false, found: 0, message: '无法扫描本机 WorkBuddy 凭证：' + wbScrubText(e && e.message ? e.message : String(e), null) }
+  }
+  const list = scan && Array.isArray(scan.candidates) ? scan.candidates : []
+  const seen = new Set()
+  const sources = []
+  let encrypted = false
+  let totalChars = 0
+  for (const c of list) {
+    if (sources.length >= WB_IMPORT_AUTO_MAX_FILES) break
+    if (!c || typeof c !== 'object') continue
+    const path = typeof c.path === 'string' ? c.path.trim() : ''
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    if (typeof c.size === 'number' && c.size > WB_IMPORT_FILE_MAX_BYTES) continue
+    let got
+    try {
+      got = await wbNativeRequest('importRead', { path: path, maxBytes: WB_IMPORT_FILE_MAX_BYTES }, 5000)
+    } catch (e) {
+      continue
+    }
+    const text = got && typeof got.text === 'string' ? got.text : ''
+    if (!text || text.length > WB_IMPORT_TEXT_MAX) continue
+    if (totalChars + text.length > WB_IMPORT_AUTO_MAX_CHARS) break
+    totalChars += text.length
+    if (wbImportEncryptedText(text)) encrypted = true
+    sources.push({ text: text, site: typeof c.site === 'string' ? c.site : '' })
+  }
+  if (!sources.length) {
+    return {
+      ok: false,
+      found: seen.size,
+      message: encrypted ? WB_IMPORT_ENCRYPTED_HINT : (seen.size ? '已找到本机候选文件，但没有可读取的 UTF-8 账号内容；请用「导入账号」手动选择文件或粘贴凭证。' : '未在本机找到 WorkBuddy 的账号凭证或导出文件；请用「导入账号」手动选择文件或粘贴凭证。'),
+    }
+  }
+  const result = await wbImportAccountsAuto(sources)
+  if (!result.ok) {
+    return {
+      ok: false,
+      found: seen.size,
+      message: encrypted ? WB_IMPORT_ENCRYPTED_HINT : (result.message || '没有识别到有效的账号凭证') + '；请用「导入账号」手动选择文件或粘贴凭证。',
+    }
+  }
+  return Object.assign(result, { found: seen.size })
+}
+
+function wbImportIsoTime(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : ''
+}
+
+function wbImportExportAccount(a) {
+  if (!a || typeof a !== 'object') return null
+  const key = wbIsKeyAccount(a)
+  const row = {
+    site: a.site || 'workbuddy',
+    uid: a.uid || '',
+    name: a.name || '',
+    enterpriseId: a.enterpriseId || '',
+    enterpriseName: a.enterpriseName || '',
+    domain: a.domain || '',
+    tokenType: a.tokenType || 'Bearer',
+    access: String(a.access || (key ? a.key || '' : '') || ''),
+    refresh: String(a.refresh || ''),
+    expired: !!a.expired,
+    identity: wbIdentityOf(a),
+  }
+  const expires = wbImportIsoTime(a.expires)
+  const refreshExpiresAt = wbImportIsoTime(a.refreshExpiresAt)
+  const createdAt = wbImportIsoTime(a.createdAt)
+  const loginAt = wbImportIsoTime(a.loginAt)
+  if (expires) row.expires = expires
+  if (refreshExpiresAt) row.refreshExpiresAt = refreshExpiresAt
+  if (createdAt) row.createdAt = createdAt
+  if (loginAt) row.loginAt = loginAt
+  if (key) {
+    row.source = 'key'
+    row.kind = 'key'
+    row.key = String(a.key || a.access || '')
+  }
+  if (Number(a.accessLifeMs) > 0) row.accessLifeMs = Number(a.accessLifeMs)
+  if (a.expired && a.expiredReason) row.expiredReason = String(a.expiredReason)
+  return row
+}
+
+/** Portable backup document with full credentials, readable by this plugin's importer. */
+function wbImportExportDocument(accounts, now) {
+  const rows = (Array.isArray(accounts) ? accounts : []).map(wbImportExportAccount).filter(Boolean)
+  return {
+    format: 'workbuddy-accounts',
+    version: 1,
+    exportedAt: new Date(now === undefined ? Date.now() : now).toISOString(),
+    count: rows.length,
+    accounts: rows,
+  }
+}
+
+function wbExportStamp(now) {
+  const d = new Date((now === undefined ? Date.now() : now) + WB_BJ_MS)
+  return '' + d.getUTCFullYear() + wbPad2(d.getUTCMonth() + 1) + wbPad2(d.getUTCDate()) + '-' + wbPad2(d.getUTCHours()) + wbPad2(d.getUTCMinutes()) + wbPad2(d.getUTCSeconds())
+}
+
+/** Exports every stored account (with credentials) to Downloads via the companion; never logs tokens. */
+async function wbExportAccounts() {
+  const accounts = await wbListAccounts()
+  if (!accounts.length) return { ok: false, message: '没有可导出的账号' }
+  const now = Date.now()
+  const doc = wbImportExportDocument(accounts, now)
+  const text = JSON.stringify(doc) + '\n'
+  if (wbUtf8ByteLength(text) > WB_EXPORT_MAX_BYTES) return { ok: false, message: '账号凭据体积超过单次导出上限（最多 512 KB），请减少账号后重试' }
+  const name = 'workbuddy-accounts-' + wbExportStamp(now) + '.json'
+  let got
+  try {
+    got = await wbNativeExportWrite(name, text, WB_EXPORT_MAX_BYTES)
+  } catch (e) {
+    return { ok: false, message: '导出失败：' + wbScrubText(e && e.message ? e.message : String(e), null) }
+  }
+  const path = got && typeof got.path === 'string' ? got.path.trim() : ''
+  if (!path) return { ok: false, message: '导出失败：原生伴随程序没有返回文件路径' }
+  await wbLog('导出账号：' + doc.count + ' 个', 'ok').catch(() => {})
+  return { ok: true, count: doc.count, path: path, bytes: wbUtf8ByteLength(text), message: '已导出 ' + doc.count + ' 个账号到 ' + path }
 }

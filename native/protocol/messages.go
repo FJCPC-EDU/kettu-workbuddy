@@ -19,6 +19,10 @@ import (
 //   reverseStop {id}
 //   importRead {id, path, maxBytes}         read a local file the user picked in the panel
 //                                            (read-only, UTF-8 or base64, bounded)
+//   scanAuto   {id, maxCandidates}          list bounded local WorkBuddy credential/export
+//                                            candidates (metadata only, read-only; no contents)
+//   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
+//                                            user's Downloads directory (bounded, UTF-8)
 //   ping       {id}
 //   shutdown   {}
 //
@@ -32,18 +36,21 @@ import (
 
 // Request is the envelope the script sends.
 type Request struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id,omitempty"`
-	Key       string          `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
-	Host      string          `json:"host,omitempty"`
-	Port      int             `json:"port,omitempty"`
-	Listen    string          `json:"listen,omitempty"`
-	Upstream  string          `json:"upstream,omitempty"`
-	Token     string          `json:"token,omitempty"`
-	Path      string          `json:"path,omitempty"`
-	MaxBytes  int             `json:"maxBytes,omitempty"`
-	TimeoutMs int             `json:"timeoutMs,omitempty"`
-	Raw       json.RawMessage `json:"-"`
+	Type          string          `json:"type"`
+	ID            string          `json:"id,omitempty"`
+	Key           string          `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
+	Host          string          `json:"host,omitempty"`
+	Port          int             `json:"port,omitempty"`
+	Listen        string          `json:"listen,omitempty"`
+	Upstream      string          `json:"upstream,omitempty"`
+	Token         string          `json:"token,omitempty"`
+	Path          string          `json:"path,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	Data          string          `json:"data,omitempty"`
+	MaxBytes      int             `json:"maxBytes,omitempty"`
+	MaxCandidates int             `json:"maxCandidates,omitempty"`
+	TimeoutMs     int             `json:"timeoutMs,omitempty"`
+	Raw           json.RawMessage `json:"-"`
 }
 
 // Reply is a response to a Request ID.
@@ -101,6 +108,31 @@ type ImportResult struct {
 	Text      string `json:"text,omitempty"`
 	Base64    string `json:"base64,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// ScanCandidate describes one local credential or export file found by `scanAuto`.
+// Only metadata is returned; callers read the chosen path with `importRead`.
+type ScanCandidate struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"` // "credential" or "export"
+	Site  string `json:"site,omitempty"`
+	Size  int64  `json:"size"`
+	MTime int64  `json:"mtimeMs"`
+}
+
+// ScanResult is the result of a `scanAuto` request.
+type ScanResult struct {
+	Candidates []ScanCandidate `json:"candidates"`
+	Searched   int             `json:"searched"`
+	Skipped    int             `json:"skipped"`
+}
+
+// ExportWriteResult is the result of an `exportWrite` request.
+type ExportWriteResult struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	Bytes int    `json:"bytes"`
 }
 
 // ParseRequest decodes one line of JSON. A line that is not a JSON object is reported
