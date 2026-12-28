@@ -191,7 +191,7 @@ function wbDropped(e) {
 function wbScrubText(text, account) {
   let s = String(text === undefined || text === null ? '' : text)
   if (account) {
-    for (const key of ['access', 'refresh']) {
+    for (const key of ['access', 'refresh', 'deviceToken', 'device_token']) {
       const value = account[key]
       if (typeof value === 'string' && value.length >= 8) s = s.split(value).join('[token]')
     }
@@ -230,6 +230,52 @@ function wbIsRestricted(status, payload) {
   if (code === '11-128' || /(?:\b11-128\b|\bunapproved channel\b)/i.test(message)) return true
   if (/(?:\baccount (?:is |has been )?(?:restricted|blocked|suspended|banned)\b|账号(?:存在异常行为|受限|已被限制|已被封禁))/.test(message)) return true
   return code.trim() === '11140' && /\b(?:request illegal|unusual activity)\b/i.test(message)
+}
+
+/** Upper bound of a valid X-Device-Token (hub v2.9.2: 128 KiB, single-line visible ASCII). */
+const WB_DEVICE_TOKEN_MAX_BYTES = 131072
+/** One-account pause after an unconfirmed 401 / 12153 refusal (never a batch expiry). */
+const WB_AUTH_PAUSE_MS = 5 * 60 * 1000
+/** New browser sign-ins start in a low-priority warm-up window. */
+const WB_LOGIN_WARMUP_MS = 30 * 60 * 1000
+/** Optional official desktop session presence (/sessions/report + /heartbeat), off by default. */
+const WB_SESSION_HEARTBEAT_MIN_SEC = 10
+const WB_SESSION_HEARTBEAT_MAX_SEC = 3600
+const WB_SESSION_HEARTBEAT_UNSUPPORTED_BACKOFF_SEC = 1800
+const WB_SESSION_HEARTBEAT_TRANSIENT_BASE_SEC = 30
+const WB_SESSION_HEARTBEAT_TRANSIENT_MAX_SEC = 300
+
+/** Validates an X-Device-Token: trimmed, at most 128 KiB, single-line visible ASCII. */
+function wbCleanDeviceToken(raw) {
+  if (typeof raw !== 'string') return ''
+  const token = raw.trim()
+  if (!token || token.length > WB_DEVICE_TOKEN_MAX_BYTES) return ''
+  for (let i = 0; i < token.length; i++) {
+    const code = token.charCodeAt(i)
+    if (code < 0x21 || code > 0x7e) return ''
+  }
+  return token
+}
+
+/**
+ * Classifies an upstream authentication refusal. Only explicit revocation wording means the
+ * sign-in is gone; a bare 401 or 12153 pauses the one affected account instead of expiring it.
+ */
+function wbAuthSignal(status, code, text, headers) {
+  const numeric = Number(status) || 0
+  const c = String(code === undefined || code === null ? '' : code).trim()
+  const said = String(text || '')
+  const challenge = String((headers && (headers['www-authenticate'] || headers['WWW-Authenticate'])) || '')
+  const external = /externalRevocation/i.test(said) && !/externalRevocation["']?\s*[:=]\s*(?:false|0)\b/i.test(said)
+  if ((c === '12153' && /invalid_grant|\brevoked\b|refresh token revoked/i.test(said)) ||
+      /refresh[ _-]?token[ _-]?revoked|refresh_token_revoked|token has been revoked/i.test(said) ||
+      external) {
+    return { kind: 'revoked', gone: true, status: numeric || 401, code: c }
+  }
+  if (numeric === 401 && /invalid_token/i.test(challenge)) return { kind: 'invalid_token', gone: false, status: 401, code: c }
+  if (c === '12153') return { kind: 'refresh_failed', gone: false, status: numeric || 401, code: c }
+  if (numeric === 401) return { kind: 'unauthorized', gone: false, status: 401, code: c }
+  return null
 }
 
 /** A stable id such as "wb_3f9a..." from Kettu's random bytes. */

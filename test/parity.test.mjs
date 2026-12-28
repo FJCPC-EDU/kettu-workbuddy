@@ -79,6 +79,13 @@ for (const build of [
     } else assert.equal(h['User-Agent'], 'WorkBuddy/' + build.app)
     assert.equal(h['X-Stainless-Lang'], undefined)
   }
+  const streaks = plugin.requests.filter((r) => r.url.endsWith('/activity/growth/streak'))
+  assert.ok(streaks.length >= 1, 'growth streak was read during refresh')
+  for (const r of streaks) {
+    assert.equal(r.url, build.endpoint + '/activity/growth/streak', 'growth reads follow the build endpoint, never the desktop web origin')
+    assert.equal(r.init.headers['X-Domain'], new URL(build.endpoint).host, 'growth X-Domain matches the endpoint host')
+  }
+  assert.ok(plugin.requests.every((r) => !/www\.workbuddy\.cn/.test(r.url)), 'desktop requests never hit the VSCode desktop web origin')
 })
 
 test('headers match the official plugin: sign(), chatHeaders(), X-Stainless and conversation IDs', async () => {
@@ -156,6 +163,7 @@ test('401 renewal rebuilds complete chat headers with only the new authorization
   assert.equal(calls[1].init.headers['X-Client-Product'], 'WorkBuddy')
   assert.equal(JSON.parse(calls[1].init.body).cache_retention, 'long')
   assert.equal(plugin.store.get('account:' + a.id).expired, false)
+  assert.equal(plugin.store.get('account:' + a.id).authPauseUntil, undefined, 'a recoverable invalid_token is renewed, not paused')
   assert.equal(plugin.notifications.length, 0)
 })
 

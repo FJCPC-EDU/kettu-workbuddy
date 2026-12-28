@@ -30,6 +30,17 @@ async function wbCheckin(account) {
   const day = wbDay()
   const mk = (outcome, extra) => Object.assign({ day: day, outcome: outcome, at: Date.now() }, extra || {})
   if (wbIsKeyAccount(account)) return mk('ineligible', { message: 'API Key 账号不支持个人签到' })
+  // A paused CN account (401 / 12153) makes no upstream request at all, so batch jobs
+  // never hammer the session into a revocation.
+  if (wbAuthPaused(account)) {
+    const hint = site.ai ? '' : '；国内版请确认 X-Device-Token 有效后重新登录'
+    return mk('ineligible', { message: '账号鉴权暂时失败，已暂停本次操作' + hint })
+  }
+  // Post-login warm-up (hub login_warmup_minutes): a freshly signed-in account skips
+  // check-in for its short warm-up window instead of adding more calls right away.
+  if (Number(account.loginWarmupUntil) > Date.now()) {
+    return mk('ineligible', { message: '新登录账号预热中，稍后再执行签到' })
+  }
   let status
   try {
     status = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
