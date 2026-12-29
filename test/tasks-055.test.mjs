@@ -172,6 +172,9 @@ test('claim-only stops on authorization failure or rate limit and never repeats 
     assert.ok(!JSON.stringify(messages).includes(account.access))
     if (status !== 429) await sweep()
     assert.deepEqual(writes, ['/activity/growth/tasks/ai_chat/claim'])
-    if (status === 401) assert.ok(plugin.store.get('account:' + account.id).authPauseUntil > Date.now())
+    if (status === 401) {
+      assert.equal(plugin.store.get('account:' + account.id).authPauseUntil, undefined)
+      assert.ok(plugin.store.get('tasks:v2:' + account.id).pauseUntil > Date.now())
+    }
   }
 })

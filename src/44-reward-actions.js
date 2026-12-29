@@ -82,6 +82,7 @@ async function wbRewardExecute(a, row, section, source, day, result) {
   } catch (e) {
     failure = e
     if (e.signInGone) await wbNoteAccountError(a, e)
+    wbPauseTaskAuth(row, e)
     if ([400, 401, 403, 409, 429].includes(e.status)) fresh.pending.pop()
   }
   if (failure && wbTaskStop(failure)) {

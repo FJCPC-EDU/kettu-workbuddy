@@ -398,6 +398,8 @@ async function failExpired(account) {
  * account expired when WorkBuddy said the sign-in is gone.
  */
 async function wbNoteAccountError(account, error) {
+  // A reward endpoint can refuse access while the WorkBuddy sign-in still works.
+  if (error && error.taskAuthRefusal) return
   try {
     const latest = await wbUpdateAccount(account.id, (current) => {
       if (!wbSameCredentials(current, account)) return false
@@ -952,7 +954,7 @@ async function wbRequest(account, method, path, opts) {
       rateLimited++
       continue
     }
-    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
+    if (!options.taskAuth && res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
       if (options.noReplay) throw wbErr('登录已续期，请刷新核对领取状态', { status: 401 })
@@ -962,14 +964,22 @@ async function wbRequest(account, method, path, opts) {
     if (refused) {
       const why = env.msg || env.message || (env.error && env.error.message) || 'HTTP ' + res.status
       const signal = wbAuthSignal(res.status, env.code, why, res.headers)
-      if (signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
+      let taskRevocation = ''
+      if (options.taskAuth && !wbGatewayHtml(res.headers, res.body)) {
+        if (env.externalRevocation === true || env.data?.externalRevocation === true) taskRevocation = 'externalRevocation'
+        else if (/\binvalid_grant\b/i.test(why) || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant') taskRevocation = 'invalid_grant'
+        else if (signal && signal.gone) taskRevocation = why
+      }
+      if (taskRevocation) await wbMarkExpired(a, taskRevocation)
+      if (!options.taskAuth && signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
       throw wbErr(path + ': ' + why + (res.status >= 400 ? ' (HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + ')' : ''), {
         status: res.status,
         code: env.code !== undefined ? env.code : undefined,
         said: why,
         headers: res.headers || {},
         restricted: wbIsRestricted(res.status, env),
-        ...(signal && signal.gone ? { signInGone: true } : {}),
+        ...((options.taskAuth ? taskRevocation : signal && signal.gone) ? { signInGone: true } : {}),
+        ...(options.taskAuth && signal && !taskRevocation ? { taskAuthRefusal: true } : {}),
       })
     }
     return env.data !== undefined ? env.data : env

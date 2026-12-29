@@ -3,8 +3,13 @@
 
 const wbTaskLocks = new Set()
 const wbTaskReads = new Map()
-const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000, noRetry: true }
-const WB_TASK_WRITE = { forwardIdentity: 'desktop', timeoutMs: 20000, noRetry: true, noReplay: true }
+const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000, noRetry: true, taskAuth: true }
+const WB_TASK_WRITE = { ...WB_TASK_OPTIONS, timeoutMs: 20000, noReplay: true }
+const WB_TASK_PAUSE_MS = 15 * 60 * 1000
+
+function wbPauseTaskAuth(row, error) {
+  if (error.taskAuthRefusal) row.pauseUntil = Date.now() + WB_TASK_PAUSE_MS
+}
 
 async function wbWithTaskLock(id, work) {
   if (wbTaskLocks.has(id)) throw wbErr('该账号正在处理任务，请等本轮结束')
@@ -273,6 +278,7 @@ async function wbTaskRun(a, msg, result) {
     }
   } catch (e) {
     if (e.signInGone) await wbNoteAccountError(a, e)
+    wbPauseTaskAuth(row, e)
     row.error = wbTaskText(e.message, a)
     if (await wbLoadAccount(id, true)) await wbTaskSave(id, row)
     throw e
@@ -298,7 +304,11 @@ async function wbTasksBatch(msg, progress) {
       const key = a.id + ':' + (msg.section || 'growth')
       if (msg.type === 'tasks.refresh' && wbTaskReads.has(key)) await wbTaskReads.get(key)
       else {
-        const run = wbWithTaskLock(a.id, () => msg.type === 'tasks.reward' ? wbRewardSubmit(a, msg, result) : wbTaskRun(a, msg, result))
+        const run = wbWithTaskLock(a.id, async () => {
+          const row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
+          if (row.pauseUntil > Date.now()) throw wbErr('任务暂时暂停，请稍后刷新')
+          return msg.type === 'tasks.reward' ? wbRewardSubmit(a, msg, result) : wbTaskRun(a, msg, result)
+        })
         if (msg.type === 'tasks.refresh') wbTaskReads.set(key, run)
         try { await run } finally { if (wbTaskReads.get(key) === run) wbTaskReads.delete(key) }
       }

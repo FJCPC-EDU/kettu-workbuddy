@@ -365,7 +365,7 @@ async function wbAutomaticTasks(account, day, slot) {
   } catch (e) {
     if (wbTaskStop(e)) {
       const latest = await wbStoreGet(key, {}, true)
-      latest.pauseUntil = Date.now() + 900000
+      latest.pauseUntil = Date.now() + WB_TASK_PAUSE_MS
       if (e.restricted) latest.restrictedDay = day
       await wbTaskSave(account.id, latest)
       throw e

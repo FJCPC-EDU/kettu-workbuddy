@@ -139,17 +139,40 @@ test('unconfirmed consumption survives restart and midnight, a 429 pauses all ta
   assert.equal(opens, 1)
 })
 
-test('auth refusal stops the sweep and survives another wake', async () => {
+for (const kind of ['12153', 'invalid_token', 'revoked']) test('task auth refusal stops the sweep without blocking other requests unless revoked: ' + kind, async () => {
   const calls = []
-  const p = await boot(async url => {
-    calls.push(new URL(url).pathname)
-    return apiError(401, { code: 12153 })
+  const hooks = {}
+  const p = loadPlugin({ storage: storageWithAccounts([account]), prefs, now, hooks,
+    instrument: code => code + '\nObject.assign(__wbTestHooks, { wbEnsureFresh, wbGet });',
+    fetch: async url => {
+      const path = new URL(url).pathname
+      calls.push(path)
+      if (path !== '/v2/activity/growth/tasks') return apiResponse({})
+      if (kind === 'invalid_token') return {
+        ...apiError(401, { msg: 'invalid token' }),
+        headers: { 'www-authenticate': 'Bearer realm="copilot", error="invalid_token"' },
+      }
+      return apiError(401, kind === 'revoked' ? { externalRevocation: true } : { code: 12153 })
+    },
   })
+  await p.settle()
   await wake(p)
   p.clock.now += 60000
   await wake(p)
   assert.deepEqual(calls, ['/v2/activity/growth/tasks'])
-  assert.ok(p.store.get('account:' + account.id).authPauseUntil > now)
+  assert.ok(p.store.get('tasks:v2:' + account.id).pauseUntil > now)
+  const saved = p.store.get('account:' + account.id)
+  if (kind === 'revoked') {
+    assert.equal(saved.expired, true)
+    assert.equal(p.store.get('prefs').routing.accounts[account.id].autoDisabled, true)
+    await assert.rejects(hooks.wbEnsureFresh(account), { signInGone: true })
+  } else {
+    assert.equal(saved.authPauseUntil, undefined)
+    assert.equal(saved.expired, false)
+    assert.equal((await hooks.wbEnsureFresh(account)).access, account.access)
+    await hooks.wbGet(account, '/activity/growth/streak')
+    assert.deepEqual(calls, ['/v2/activity/growth/tasks', '/activity/growth/streak'])
+  }
 })
 
 test('daily check-in timeout is reconciled by status only across restart', async () => {

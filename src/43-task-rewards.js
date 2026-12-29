@@ -29,6 +29,7 @@ async function wbTaskRewards(a, row, section, force) {
     } catch (e) {
       items.length = start
       if (e.signInGone) await wbNoteAccountError(a, e)
+      wbPauseTaskAuth(row, e)
       errors.push(clean(e.message))
       restricted = !!e.restricted
       stopped = wbTaskStop(e)
