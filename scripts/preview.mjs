@@ -113,7 +113,12 @@ const snapshot = {
     { at: now - 36000000, level: 'error', accountId: 'wb_demo3', accountName: '旧账号', text: 'WorkBuddy 拒绝了续期令牌，请重新登录' },
   ],
   relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
-  access: { running: true, enabled: false, hasKey: true, keyTail: 'demo', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '', lanOrigin: '', listenerName: 'WorkBuddy models' },
+  tasks: { accounts: [{
+    id: 'wb_demo', name: '示例账号', siteName: 'WorkBuddy 国内版', at: now,
+    open: [{ code: 'demo-open', name: '示例进行中任务', description: '用于预览任务卡片内的说明、进度与操作间距。', target: 3, current: 1, rewardCredit: 10 }],
+    done: [{ code: 'demo-done', name: '示例已完成任务', rewardCredit: 10 }],
+  }] },
+  access: { running: true, enabled: false, hasKey: true, keyTail: 'demo', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '192.168.1.20', lanIps: ['192.168.1.20', '192.168.1.21', '10.0.0.20'], lanOrigin: 'http://192.168.1.20:57675', listenerName: 'WorkBuddy models' },
   forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
   providers: {
     workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, media: demoMedia, services: demoServices, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
