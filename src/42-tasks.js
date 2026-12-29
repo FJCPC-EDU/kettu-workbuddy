@@ -11,6 +11,7 @@ const WB_TASK_HIDDEN_CODES = {
   wb_wechat_oa_subscribe_task: true,
   Expert_Philanthropy: true,
   black_cat: true,
+  wb_finder_follow: true,
 }
 const WB_TASK_DONE = { claimed: true, finished: true, done: true }
 const WB_TASK_CLAIMABLE = { completed: true, claimable: true, complete: true }
@@ -22,6 +23,10 @@ function wbTaskItem(raw) {
   const t = raw && typeof raw === 'object' ? raw : {}
   const code = String(t.task_code || t.taskCode || '')
   if (!code || WB_TASK_HIDDEN_CODES[code]) return null
+  const title = String(t.title || t.name || '')
+  const desc = String(t.description || t.task_desc || '')
+  // Manual actions (follow an official account / donate) cannot be done by a plugin.
+  if (/(关注|订阅).*(公众号|视频号)|(公众号|视频号).*(关注|订阅)|公益|捐赠|捐款/.test(title + ' ' + desc)) return null
   const p = t.progress && typeof t.progress === 'object' ? t.progress : {}
   const current = Math.max(0, Number(p.current !== undefined ? p.current : t.current) || 0)
   const target = Math.max(0, Number(p.target !== undefined ? p.target : t.target) || 0)
@@ -30,8 +35,8 @@ function wbTaskItem(raw) {
   const claimable = !done && (!!WB_TASK_CLAIMABLE[status] || (status === 'accepted' && target > 0 && current >= target))
   return {
     code: code.slice(0, 120),
-    name: String(t.title || t.name || code).slice(0, 160),
-    description: String(t.description || t.task_desc || '').slice(0, 400),
+    name: String(title || code).slice(0, 160),
+    description: desc.slice(0, 400),
     jumpUrl: String(t.jump_url || '').slice(0, 500),
     status: status.slice(0, 40),
     current: current,

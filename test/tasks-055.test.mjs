@@ -18,6 +18,7 @@ test('tasks: lists official growth tasks, hides manual-only ones and folds compl
             { task_code: 'ai_chat', title: '与 AI 对话3次', description: '聊三次', accept_status: 'accepted', progress: { current: 1, target: 3 }, reward_credit: 100 },
             { task_code: 'expert', title: '召唤专家', accept_status: 'completed', progress: { current: 1, target: 1 }, reward_credit: 50 },
             { task_code: 'wb_wechat_oa_subscribe_task', title: '关注官方公众号', accept_status: 'not_accepted', reward_credit: 100 },
+            { task_code: 'wb_finder_follow', title: '关注「腾讯 WorkBuddy」公众号与视频号', accept_status: 'accepted', progress: { current: 0, target: 1 }, reward_credit: 50 },
             { task_code: 'old_task', title: '旧任务', accept_status: 'claimed', progress: { current: 1, target: 1 }, reward_credit: 20 },
           ],
         })
@@ -32,6 +33,7 @@ test('tasks: lists official growth tasks, hides manual-only ones and folds compl
   const codes = row.open.map((t) => t.code)
   assert.deepEqual(codes.sort(), ['ai_chat', 'expert'])
   assert.equal(codes.includes('wb_wechat_oa_subscribe_task'), false, 'manual-only task hidden')
+  assert.equal(codes.includes('wb_finder_follow'), false, 'manual follow task hidden by title')
   assert.equal(row.done.length, 1)
   assert.equal(row.done[0].code, 'old_task')
   assert.equal(row.open.find((t) => t.code === 'expert').action, 'claim')
