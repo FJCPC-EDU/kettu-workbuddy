@@ -52,9 +52,7 @@
 
   --wb-sans: var(--font-sans, system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif);
   --wb-mono: var(--font-mono, ui-monospace, 'Cascadia Mono', Consolas, monospace);
-  --lu-gap: 14px;
-  --lu-pad: 14px;
-  --lu-card-pad: 14px;
+  --lu-pad: var(--s-6);
   --lu-r: 14px;
   --lu-r-sm: 10px;
   --lu-r-xs: 7px;
@@ -148,11 +146,11 @@ html:not([data-wb-theme]) .lu-card {
 .lu {
   display: flex;
   flex-direction: column;
-  gap: var(--lu-gap);
+  gap: var(--wb-card-gap);
   width: 100%;
   max-width: 560px;
   margin: 0 auto;
-  padding: var(--lu-pad) var(--lu-pad) 24px;
+  padding: var(--s-8) var(--lu-pad) var(--s-8);
   min-width: 0;
 }
 
@@ -160,7 +158,7 @@ html:not([data-wb-theme]) .lu-card {
 
 .lu-card {
   min-width: 0;
-  padding: var(--lu-card-pad);
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: var(--lu-r);
   background: var(--wb-surface);
@@ -179,15 +177,15 @@ html:not([data-wb-theme]) .lu-card {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 10px;
-  margin-bottom: 12px;
+  gap: var(--s-4) var(--s-5);
+  margin-bottom: var(--s-5);
 }
 
 .lu-card-title-wrap {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--s-2) var(--s-4);
   min-width: 0;
 }
 
@@ -298,7 +296,7 @@ html:not([data-wb-theme]) .lu-card {
 .lu-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s-5);
   min-width: 0;
 }
 
@@ -323,7 +321,7 @@ html:not([data-wb-theme]) .lu-card {
 .lu-titles {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--s-2);
   min-width: 0;
   flex: 1;
 }
@@ -372,8 +370,8 @@ html:not([data-wb-theme]) .lu-card {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: var(--h-2);
+  height: var(--h-2);
   flex: none;
   padding: 0;
   border: 1px solid var(--wb-border);
@@ -405,7 +403,7 @@ html:not([data-wb-theme]) .lu-card {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: var(--s-5);
   border: 1px solid color-mix(in srgb, var(--wb-bad) 35%, transparent);
   border-radius: var(--lu-r-sm);
   background: var(--wb-bad-soft);
@@ -427,8 +425,8 @@ html:not([data-wb-theme]) .lu-card {
 
 .lu-banner-btn {
   flex: none;
-  height: 24px;
-  padding: 0 9px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 1px solid currentColor;
   border-radius: var(--lu-r-xs);
   background: transparent;
@@ -444,10 +442,6 @@ html:not([data-wb-theme]) .lu-card {
 
 /* ---- hero: today's credits + hourly chart ---- */
 
-.lu-hero {
-  padding: 15px 16px 12px;
-}
-
 .lu-hero-top {
   display: flex;
   align-items: center;
@@ -459,7 +453,7 @@ html:not([data-wb-theme]) .lu-card {
   display: flex;
   align-items: baseline;
   gap: 7px;
-  margin-top: 7px;
+  margin-top: var(--s-4);
   min-width: 0;
 }
 
@@ -490,15 +484,15 @@ html:not([data-wb-theme]) .lu-card {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 10px;
-  margin-top: 4px;
+  margin-top: var(--s-2);
   color: var(--wb-fg-2);
   font-size: var(--lu-fs-sm);
   font-variant-numeric: tabular-nums;
 }
 
 .lu-spark {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: var(--s-5);
+  padding-top: var(--s-5);
   border-top: 1px solid var(--border-subtle, var(--wb-border));
 }
 
@@ -507,7 +501,7 @@ html:not([data-wb-theme]) .lu-card {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 7px;
+  margin-bottom: var(--s-4);
 }
 
 .lu-spark-title {
@@ -564,7 +558,7 @@ html:not([data-wb-theme]) .lu-card {
 .lu-spark-axis {
   display: flex;
   justify-content: space-between;
-  margin-top: 5px;
+  margin-top: var(--s-4);
   color: var(--wb-fg-3);
   font-family: var(--wb-mono);
   font-size: calc(9.5px * var(--ui-scale, 1));
@@ -576,19 +570,18 @@ html:not([data-wb-theme]) .lu-card {
 .lu-kpis-wrap {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .lu-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .lu-kpi {
   display: flex;
   flex-direction: column;
-  padding: 12px var(--lu-card-pad) 12px;
 }
 
 .lu-kpi-head {
@@ -600,7 +593,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-kpi-value {
-  margin: 5px 0 9px;
+  margin: var(--s-2) 0 var(--s-4);
   font-size: calc(24px * var(--ui-scale, 1));
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -652,7 +645,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-kpi-sub {
-  margin-top: 8px;
+  margin-top: var(--s-4);
   color: var(--wb-fg-3);
   font-size: var(--lu-fs-micro);
   font-variant-numeric: tabular-nums;
@@ -665,8 +658,7 @@ html:not([data-wb-theme]) .lu-card {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 12px;
-  padding: 12px var(--lu-card-pad);
+  gap: var(--s-4) var(--s-5);
 }
 
 .lu-acc-main {
@@ -689,11 +681,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-acc .lu-bar {
-  margin-top: 8px;
-}
-
-.lu-acc .lu-kpi-sub {
-  margin-top: 7px;
+  margin-top: var(--s-4);
 }
 
 /* ---- segmented control ---- */
@@ -709,13 +697,13 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-seg button {
-  height: 24px;
-  padding: 0 11px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 0;
   border-radius: var(--lu-r-xs);
   background: transparent;
   color: var(--wb-fg-2);
-  font-size: var(--lu-fs-micro);
+  font-size: var(--lu-fs-sm);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -737,9 +725,9 @@ html:not([data-wb-theme]) .lu-card {
 .lu-donut-row {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin: 0 0 10px;
-  padding: 10px 12px;
+  gap: var(--s-5);
+  margin: 0 0 var(--s-5);
+  padding: var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 12px;
   background: var(--wb-sunken);
@@ -791,7 +779,7 @@ html:not([data-wb-theme]) .lu-card {
 .lu-donut-legend {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: var(--s-4);
   flex: 1;
   min-width: 0;
 }
@@ -843,7 +831,7 @@ html:not([data-wb-theme]) .lu-card {
   gap: 10px;
   min-width: 0;
   margin: 0 -6px;
-  padding: 9px 6px;
+  padding: var(--s-4) var(--s-3);
   border-radius: 8px;
   transition: background 0.12s ease;
 }
@@ -957,7 +945,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-note {
-  margin: 8px 0 0;
+  margin: var(--s-4) 0 0;
   color: var(--wb-fg-3);
   font-size: var(--lu-fs-micro);
   line-height: 1.4;
@@ -972,8 +960,8 @@ html:not([data-wb-theme]) .lu-card {
 
 .lu-filters {
   display: flex;
-  gap: 6px;
-  margin: 0 0 10px;
+  gap: var(--s-4);
+  margin: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -987,13 +975,13 @@ html:not([data-wb-theme]) .lu-card {
   align-items: center;
   gap: 5px;
   flex: none;
-  height: 26px;
-  padding: 0 9px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 1px solid var(--wb-border);
   border-radius: 999px;
   background: var(--wb-surface);
   color: var(--wb-fg-2);
-  font-size: var(--lu-fs-micro);
+  font-size: var(--lu-fs-sm);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -1025,7 +1013,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-stream {
-  margin: 10px calc(var(--lu-card-pad) * -1) 0;
+  margin: var(--s-5) calc(var(--wb-card-pad) * -1) 0;
   border-top: 1px solid var(--wb-border);
 }
 
@@ -1035,7 +1023,7 @@ html:not([data-wb-theme]) .lu-card {
   align-items: start;
   gap: 10px;
   min-width: 0;
-  padding: 11px var(--lu-card-pad);
+  padding: var(--s-5) var(--wb-card-pad);
   transition: background 0.12s ease;
 }
 
@@ -1080,7 +1068,7 @@ html:not([data-wb-theme]) .lu-card {
 .lu-req-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--s-2);
   min-width: 0;
 }
 
@@ -1215,8 +1203,8 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-more {
-  margin: 0 calc(var(--lu-card-pad) * -1);
-  padding: 9px var(--lu-card-pad);
+  margin: 0 calc(var(--wb-card-pad) * -1);
+  padding: var(--s-4) var(--wb-card-pad);
   border-top: 1px solid var(--wb-border);
   background: var(--wb-sunken);
   color: var(--wb-fg-3);
@@ -1231,7 +1219,7 @@ html:not([data-wb-theme]) .lu-card {
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  padding: 22px 14px;
+  padding: var(--s-8) var(--s-5);
   border: 1px dashed var(--wb-border-strong);
   border-radius: 12px;
   background: var(--wb-sunken);
@@ -1242,8 +1230,8 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-empty.small {
-  padding: 14px;
-  margin-top: 4px;
+  padding: var(--s-5);
+  margin-top: var(--s-5);
 }
 
 .lu-empty strong {
@@ -1268,19 +1256,19 @@ html:not([data-wb-theme]) .lu-card {
 .lu-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .lu-skel-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .lu-skel-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--s-5);
   min-height: 74px;
 }
 
@@ -1332,9 +1320,7 @@ html:not([data-wb-theme]) .lu-card {
 
 @media (max-width: 340px) {
   :root {
-    --lu-gap: 12px;
-    --lu-pad: 11px;
-    --lu-card-pad: 12px;
+    --lu-pad: var(--s-5);
   }
 
   .lu-hero-value {
@@ -1345,17 +1331,13 @@ html:not([data-wb-theme]) .lu-card {
     font-size: calc(21px * var(--ui-scale, 1));
   }
 
-  .lu-kpis {
-    gap: 10px;
-  }
-
   .lu-spark-plot {
     gap: 2px;
   }
 
   .lu-donut-row {
-    gap: 10px;
-    padding: 8px 10px;
+    gap: var(--s-4);
+    padding: var(--s-4);
   }
 
   .lu-donut {
@@ -1404,8 +1386,8 @@ html:not([data-wb-theme]) .lu-card {
 .lu-limit {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: var(--s-4);
+  padding: var(--wb-card-pad);
   border: 1px solid var(--border-subtle, var(--border));
   border-radius: var(--lu-r-sm);
   background: var(--bg-subtle, var(--wb-hover));
@@ -1416,7 +1398,7 @@ html:not([data-wb-theme]) .lu-card {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: var(--s-4) var(--s-5);
 }
 
 .lu-limit-label {
@@ -1433,7 +1415,7 @@ html:not([data-wb-theme]) .lu-card {
 }
 
 .lu-limit-select {
-  height: 28px;
+  height: var(--h-1);
   padding: 0 8px;
   border: 1px solid var(--border, var(--wb-border));
   border-radius: var(--lu-r-xs);
@@ -1448,6 +1430,7 @@ html:not([data-wb-theme]) .lu-card {
   opacity: 0.55;
 }
 
+.lu-limit-ctrl .lu-note,
 .lu-limit-note {
   margin: 0;
   color: var(--text-tertiary, var(--wb-fg-3));
