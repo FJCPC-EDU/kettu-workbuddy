@@ -84,16 +84,17 @@ async function wbRewardExecute(a, row, section, source, day, result) {
     if (e.signInGone) await wbNoteAccountError(a, e)
     if ([400, 401, 403, 409, 429].includes(e.status)) fresh.pending.pop()
   }
+  if (failure && wbTaskStop(failure)) {
+    await wbTaskSave(a.id, row)
+    throw failure
+  }
   await wbRewardGap()
   await wbTaskRewards(a, row, section, true)
   const after = row.sections[section]
   if (failure) result.errors.push(wbTaskText(failure.status === 429 ? '上游限流，请稍后刷新' : failure.message, a))
   if (after.pending.includes(item)) result.pending++
   if (after.blocked && after.error) result.errors.push(after.error)
-  if (failure) {
-    result.stopped = failure.restricted || failure.signInGone || [401, 429].includes(failure.status) || Number(failure.code) === 12153
-    return
-  }
+  if (failure) return
   const prize = data?.prize || data || {}
   const name = wbTaskText(data?.prize_name || prize.name || data?.buddy?.name || data?.buddies?.[0]?.name, a)
   const address = [data, prize].some(p => p && (p.need_address || p.require_address || /physical|实物/i.test(p.prize_type || p.type)))
@@ -116,29 +117,33 @@ function wbRewardMarkPending(s) {
 }
 
 // Called under the same account lock as check-in. Each write consumes a fresh projection.
-async function wbScheduledRewards(a, day, autoTravel) {
+async function wbScheduledRewards(a, day, travelOnly) {
   const row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
   const notes = []
   const steps = [
     ['travel', 'arrival', '到站领奖', '未到站'],
-    ['travel', 'depart', '派出', '非空闲、已达上限或缺少目的地'],
+    ...(travelOnly ? [] : [
+      ['streak', 'makeup', '补昨日', '无可用补签卡或无需补签'],
+      ['streak', 'redeem', '兑换', '无可兑换档位'],
+      ['streak', 'draw', '抽奖', '未开放或机会不足'],
+      ['benefits', 'gift', '礼包', '无明确资格'],
+      ['benefits', 'compensation', '补偿', '不可领'],
+      ['benefits', 'campaign', '活动', '未达标或未开放'],
+    ]),
     ['box', 'open', '开盒', '旅行未空闲、费用未知或能量额度不足'],
-    ['streak', 'draw', '抽奖', '未开放或机会不足'],
-    ['streak', 'redeem', '兑换', '无可兑换档位'],
-    ['benefits', 'gift', '礼包', '无明确资格'],
-    ['benefits', 'compensation', '补偿', '不可领'],
-    ['benefits', 'campaign', '活动', '未达标或未开放'],
+    ['travel', 'depart', '派出', '非空闲、已达上限或缺少目的地'],
   ]
   let section, status, tripUncertain = false
   for (const [group, action, label, reason] of steps) {
-    if (action === 'depart' && (!autoTravel || tripUncertain)) continue
+    if (action === 'depart' && tripUncertain) continue
+    if (group === 'box' && row.sections.travel.items.some(i => i.type === 'travel' && i.state === 'traveling')) break
     if (group === 'box' && tripUncertain) { notes.push('开盒跳过：旅行待核对'); continue }
     if (day !== wbDay()) break
     if (section !== group) {
       section = group
       await wbTaskRewards(a, row, section, true)
       status = row.sections[section]
-      if (group === 'travel') tripUncertain = !!status.pending.length
+      if (group === 'travel') tripUncertain = !!status.pending.length || status.blocked
     }
     // The previous write's readback is the next eligibility check. Never expand the initial budget.
     const candidates = status.items.filter(i => i.action === action)
@@ -147,23 +152,20 @@ async function wbScheduledRewards(a, day, autoTravel) {
     if (first && action === 'open') limit = Math.floor(Math.min(first.affordable, first.limit, first.balance / first.cost))
     if (first && action === 'draw') limit = first.chances
     if (action === 'depart') limit = Math.min(1, limit)
-    if (status.stopped) return notes.concat(label + '跳过：' + (status.error || '状态不可用'))
-    if (status.blocked || !limit || status.pending.length) {
+    if (status.stopped) throw wbErr('奖励读取暂停', { restricted: status.restricted, stopped: true })
+    if (status.blocked || !limit || (section === 'travel' && tripUncertain)) {
       notes.push(label + '跳过：' + (status.pending.length ? '待核对' : status.error || reason))
       continue
     }
-    for (let n = 0; n < limit; n++) {
+    for (let n = 0; n < Math.min(limit, 20); n++) {
       const item = action === 'depart' ? wbRandomDestination(status.items) : status.items.find(i => i.action === action)
       if (!item) break
       if (action === 'open' && item.cost !== first.cost) { notes.push('开盒跳过：费用变化'); break }
-      const settings = await wbReadSettings()
-      if (!settings.autoCheckin) return notes.concat('总开关已关闭')
-      if (action === 'depart' && !settings.autoTravel) break
       const result = wbTaskResult()
       await wbRewardExecute(a, row, section, item, day, result)
       status = row.sections[section]
       notes.push(label + ' ' + (result.errors[0] || result.notice || '待核对'))
-      if (result.stopped || status.stopped) return notes
+      if (status.stopped) throw wbErr('奖励回查暂停', { restricted: status.restricted, stopped: true })
       if (status.blocked || result.pending || result.errors.length) {
         if (section === 'travel') tripUncertain = true // Never open over an unsettled trip.
         break

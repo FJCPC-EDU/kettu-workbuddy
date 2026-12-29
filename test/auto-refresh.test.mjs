@@ -19,7 +19,7 @@ function statusFetch(options = {}) {
   const state = { creditCalls: [], creditError: null, total: 100, checkin: null, streak: 5, onCredits: null, openCalls: [] }
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path)) {
+    if (isCredits(path) && !init.headers.Origin) {
       state.creditCalls.push({ url, headers: (init && init.headers) || {} })
       if (state.onCredits) await state.onCredits()
       if (state.creditError) return state.creditError
@@ -48,7 +48,7 @@ test('hourly refresh runs once per account per hour, persists lastRefreshAt acro
   const plugin = loadPlugin({
     now: start,
     storage: storageWithAccounts([cn, expired, key]),
-    prefs: { autoCheckin: false, registerProviders: false },
+    prefs: { checkinTime: '23:59', registerProviders: false },
     fetch,
   })
   await plugin.settle()
@@ -107,7 +107,7 @@ test('hourly refresh handles several accounts sequentially and one failure never
   let calls = 0
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path)) {
+    if (isCredits(path) && !init.headers.Origin) {
       calls++
       const isA = String(init.headers.Authorization).endsWith('access-a-token')
       if (isA) return apiError(500, { code: 5000, msg: 'upstream error' })
@@ -125,7 +125,7 @@ test('hourly refresh handles several accounts sequentially and one failure never
   const plugin = loadPlugin({
     now: start,
     storage: storageWithAccounts([a, b]),
-    prefs: { autoCheckin: false, registerProviders: false },
+    prefs: { checkinTime: '23:59', registerProviders: false },
     fetch,
   })
   await plugin.settle()

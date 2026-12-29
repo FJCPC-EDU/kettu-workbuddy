@@ -216,7 +216,7 @@ const STR = {
     settingsTitle: '设置',
     secGeneral: '通知与模型',
     setAutoCheckin: '每日自动签到',
-    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。国内个人账号自动领取达标奖励，旅行到站领奖后再派，并自动开盒、抽奖和兑换连签奖励。仅使用任务能量、机会和兑换券，资格或费用不明时跳过。',
+    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。国内个人账号每 15 分钟检查达标奖励，旅行到站领奖后再派，并自动开盒、抽奖和兑换连签奖励。仅使用任务能量、机会、补签卡和连签券，资格或费用不明时跳过。',
     setCheckinTime: '签到时间',
     setCheckinTimePh: 'HH:MM，例如 09:05',
     setNotify: '系统通知',
@@ -510,7 +510,7 @@ const STR = {
     settingsTitle: 'Settings',
     secGeneral: 'Notifications and models',
     setAutoCheckin: 'Daily check-in',
-    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. China personal accounts automatically claim rewards, collect arrivals before travel, open boxes, draw and redeem streak rewards. Only task energy, chances and vouchers are used. Unknown eligibility or costs are skipped.',
+    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. China personal accounts check rewards every 15 minutes, collect arrivals before travel, open boxes, draw and redeem streak rewards. Only task energy, chances, makeup cards and streak vouchers are used. Unknown eligibility or costs are skipped.',
     setCheckinTime: 'Check-in time',
     setCheckinTimePh: 'HH:MM, such as 09:05',
     setNotify: 'System notifications',
@@ -2241,6 +2241,9 @@ function rewardCard(item) {
   const label = key => taskLabel(labels[key] || key, key.replace(/_/g, ' '))
   const facts = []
   if (item.done) facts.push(t('tasksDone', { n: '' }))
+  else if (item.type === 'voucher') facts.push(taskLabel('活动券仅查询', 'Campaign voucher · read only'))
+  else if (item.pending) facts.push(taskLabel('待核对', 'Pending verification'))
+  else if (item.disabled) facts.push(taskLabel('暂不可执行', 'Currently unavailable'))
   else if (item.state) facts.push(label(item.state))
   if (item.type === 'lottery') facts.push(label(item.enabled ? 'active' : 'closed'))
   if (item.limited) facts.push(taskLabel('已达今日上限', 'Daily limit reached'))
@@ -2299,7 +2302,7 @@ function renderTasks(panel, accounts) {
       let shown = 0
       items.forEach(item => {
         if (section === 'benefits') {
-          const group = item.type === 'compensation' ? 'compensation' : item.type.startsWith('campaign') ? 'campaign' : 'benefits'
+          const group = item.type === 'compensation' ? 'compensation' : (item.type === 'voucher' || item.type.startsWith('campaign')) ? 'campaign' : 'benefits'
           if (group !== key) return
         }
         if (['collection', 'buddy', 'destination'].includes(item.type) || (item.type === 'travel' && !isTravel)) return

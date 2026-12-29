@@ -51,8 +51,6 @@ function wbNormalizePrefs(saved) {
     media: Object.assign({}, WB_PREFS_DEFAULT.media),
     access: wbAccessPrefs(src.access),
   })
-  prefs.autoTravel = src.autoTravel !== false
-  prefs.autoCheckin = src.autoCheckin === undefined ? WB_PREFS_DEFAULT.autoCheckin : src.autoCheckin === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
@@ -60,7 +58,7 @@ function wbNormalizePrefs(saved) {
   // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
   prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
   prefs.media = { models: !(src.media && src.media.models === false) }
-  if (typeof src.checkinTime === 'string') prefs.checkinTime = wbParseTimes(src.checkinTime).join(',')
+  if (typeof src.checkinTime === 'string') prefs.checkinTime = wbParseTimes(src.checkinTime).join(',') || WB_PREFS_DEFAULT.checkinTime
   // The auto-added MCP server URL depends on the listener (which is up before providers sync),
   // so its state is tracked in memory only (wbMcpReg), never in prefs or the provider state.
   const models = src.models && typeof src.models === 'object' ? src.models : {}
