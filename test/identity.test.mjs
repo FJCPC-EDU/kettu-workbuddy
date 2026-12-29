@@ -348,6 +348,13 @@ test('CN device token layers resolve in order, cap at 128 KiB, and shared layers
   })
   assert.equal(got.headers['X-Device-Token'], 'account-token-1')
 
+  got = await requestWith(account({ deviceToken: 'old', deviceTokenExpiresAt: Math.floor(Date.now() / 1000) - 1 }), {
+    'device-tokens': { accounts: { 'u-dev': { uid: 'another', token: 'wrong-owner' } }, global: { uid: 'another', token: 'not-global' } },
+    'device-token': { token: 'old-static', expiresAt: Date.now() - 1 },
+  })
+  assert.equal(got.headers['X-Device-Token'], undefined)
+  assert.equal(got.config['X-Device-Token'], undefined)
+
   got = await requestWith(account({ device_token: 'legacy-token' }), { 'device-token': 'static-global-token' })
   assert.equal(got.headers['X-Device-Token'], 'legacy-token')
 
@@ -549,6 +556,34 @@ for (const mode of ['success', 'revoked']) test('a late renewal (' + mode + ') n
   assert.equal(stored.authPauseUntil, undefined)
   const opt = p.store.get('prefs').routing.accounts && p.store.get('prefs').routing.accounts.wb_race
   assert.notEqual(opt && opt.autoDisabled, true)
+})
+
+test('desktop re-login replaces old refresh and device proof and keeps the client profile through chat', async () => {
+  const a = makeAccount({ deviceToken: 'stale-device', device_token: 'legacy', accessLifeMs: 28 * 86400000 })
+  const seen = []
+  const p = await boot(a, {
+    fetch: async (url, init) => {
+      if (url.includes('/v2/plugin/auth/') || url.includes('/v2/plugin/login/account')) seen.push(init.headers)
+      if (url.includes('/auth/state')) return apiResponse({ state: 'desktop', authUrl: 'https://copilot.tencent.com/login' })
+      if (url.includes('/auth/token?')) return apiResponse({ accessToken: 'new-access', expiresIn: 3600 })
+      if (url.includes('/login/account')) return apiResponse({ uid: a.uid, type: 'personal' })
+      return apiResponse({})
+    },
+    open: async (url, init) => { seen.push(init.headers); return { status: 200, handle: 'chat' } },
+  })
+  const start = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, m => m.type === 'login.started')
+  await p.sendFromPanel({ type: 'login.poll', id: start.login.id }, m => m.type === 'login.done')
+  const stored = p.store.get('account:' + a.id)
+  assert.equal(stored.refresh, '')
+  assert.equal(stored.accessLifeMs, 3600000)
+  await p.emit('network.request', chatEvent())
+  assert.equal(seen.length, 4)
+  for (const h of seen) {
+    assert.equal(h['X-Client-Product'], 'WorkBuddy')
+    assert.equal(h['X-Client-Platform'], 'windows')
+    assert.equal(h['X-Client-Version'], seen[0]['X-Client-Version'])
+    assert.equal(h['X-Device-Token'], undefined)
+  }
 })
 
 test('login warm-up is opt-in: default off, never blocks check-in, and clears auth pause', async () => {

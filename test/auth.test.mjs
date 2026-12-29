@@ -304,7 +304,7 @@ test('wbTick silently renews near-expiry tokens even for routing-disabled accoun
   }
   const plugin = loadPlugin({
     now,
-    storage: storageWithAccounts([nearDisabled, farAccount, expiredAccount]),
+    storage: storageWithAccounts([nearDisabled, farAccount, expiredAccount, makeAccount({ id: 'just-issued', accessIssuedAt: now, accessLifeMs: 1800000, expires: now + 1800000, refresh: 'short-lived' })]),
     prefs: {
       registerProviders: false,
       autoCheckin: false,

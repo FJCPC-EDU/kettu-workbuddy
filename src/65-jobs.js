@@ -570,7 +570,9 @@ async function wbAutoRenewNear(now) {
     let renewed = 0
     for (const account of accounts) {
       if (wbIsKeyAccount(account) || !wbRefreshable(account)) continue
-      const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - WB_AUTO_RENEW_WINDOW_MS)
+      // Short-lived desktop tokens must not enter the renewal window at issuance.
+      const windowMs = account.accessLifeMs > 0 ? Math.min(WB_AUTO_RENEW_WINDOW_MS, account.accessLifeMs / 2) : WB_AUTO_RENEW_WINDOW_MS
+      const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - windowMs)
       const ahead = !near && wbAheadDue(account, now)
       if (!near && !ahead) continue
       if (ahead && account.aheadRetryAt && now < account.aheadRetryAt) continue

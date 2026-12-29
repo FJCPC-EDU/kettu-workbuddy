@@ -183,11 +183,13 @@ async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
     const sendPayload = req.raw ? req.raw : req.payload
     const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before, req.control)
     wbForwardCheck(req.control)
-    if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.text)) {
       if (dispatch) await dispatch.refused()
       renewed = true
       try {
-        a = await wbEnsureFresh(a, { force: true })
+        const fresh = await wbEnsureFresh(a, { force: true })
+        if (!wbRecoveredAccess(a, fresh)) return Object.assign({}, res, { account: a })
+        a = fresh
         continue
       } catch (e) {
         await wbNoteAccountError(a, e)
@@ -323,10 +325,17 @@ async function wbRelayMessages(event, method, control) {
         wbForwardCountFailure(control.live)
         return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
       }
-      if (res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+      if (res.status === 401 && !renewed && account.refresh && wbInvalidBearer(res.headers)) {
         renewed = true
-        try { await wbForwardReadAll(res.handle, 256 * 1024).catch(() => '') } catch (e) {}
-        try { account = Object.assign({}, await wbEnsureFresh(account, { force: true }), { identity: requestIdentity }); continue } catch (e) { break }
+        res.body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
+        res.handle = ''
+        if (!wbCanRenewChallenge(res.headers, res.body)) break
+        try {
+          const fresh = await wbEnsureFresh(account, { force: true })
+          if (!wbRecoveredAccess(account, fresh)) break
+          account = Object.assign({}, fresh, { identity: requestIdentity })
+          continue
+        } catch (e) { break }
       }
       break
     }
@@ -335,7 +344,7 @@ async function wbRelayMessages(event, method, control) {
       return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model }, account, control.live)
     }
     let errText = ''
-    try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : '' } catch (e) { errText = '' }
+    try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
     // 11159: a thinking signature WorkBuddy doesn't accept — drop all thinking once and retry once.
     if (res.status === 400 && WB_BAD_SIGNATURE.test(errText)) {
       let dropped = 0
@@ -359,6 +368,7 @@ async function wbRelayMessages(event, method, control) {
       }
     }
     const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
+    if (refusal && refusal.revoked) await wbMarkExpired(account, 'refresh token revoked')
     const answer = wbAnthropicError(res.status, wbRelayErrorMessage(res.status, errText, account), res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
@@ -649,7 +659,7 @@ async function wbRelayImage(event, method, control, kind) {
         if (res.status >= 400) {
           const f = wbRelayStatusError(res, 'image', 'image')
           const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '')
-          const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'account', safe: true, until: 0 } : null)
+          const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'request', safe: false, until: 0 } : null)
           wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [{ account: account.name || account.id, status: res.status, durationMs: Date.now() - startedAt, reason: mapped ? mapped.reason : 'stopped' }] }) }, account)
           if (mapped && mapped.reason === 'authentication' && res.account && res.account.signInGone) await wbNoteAccountError(res.account, wbErr('登录已过期', { status: 401, signInGone: true }))
           if (mapped && mapped.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, mapped, 'image')

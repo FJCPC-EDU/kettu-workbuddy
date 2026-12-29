@@ -257,6 +257,40 @@ function wbCleanDeviceToken(raw) {
   return token
 }
 
+// Parse one Bearer challenge. A quoted description may itself contain commas.
+function wbInvalidBearer(headers) {
+  const value = wbRouteHeader(headers, 'www-authenticate').trim()
+  const scheme = /^Bearer[ \t]+/i.exec(value)
+  if (!scheme) return false
+  const param = /([\w.-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[\w.-]+)\s*(?:,\s*|$)/y
+  param.lastIndex = scheme[0].length
+  let found = false
+  while (param.lastIndex < value.length) {
+    const match = param.exec(value)
+    if (!match) return false
+    if (match[1].toLowerCase() === 'error') {
+      if (found || !/^(?:"invalid_token"|invalid_token)$/i.test(match[2])) return false
+      found = true
+    }
+  }
+  return found
+}
+
+function wbGatewayHtml(headers, body) {
+  return /text\/html/i.test(wbRouteHeader(headers, 'content-type')) || /^\s*</.test(String(body || ''))
+}
+
+function wbRevokedResponse(headers, body) {
+  if (wbGatewayHtml(headers, body)) return false
+  const env = wbJsonParse(body || '').value || {}
+  const signal = wbAuthSignal(401, env.code || (env.error && env.error.code), body, headers)
+  return signal.gone || /\binvalid_grant\b/i.test(body)
+}
+
+function wbCanRenewChallenge(headers, body) {
+  return wbInvalidBearer(headers) && !wbGatewayHtml(headers, body) && !wbRevokedResponse(headers, body)
+}
+
 /**
  * Classifies an upstream authentication refusal. Only explicit revocation wording means the
  * sign-in is gone; a bare 401 or 12153 pauses the one affected account instead of expiring it.
@@ -265,14 +299,13 @@ function wbAuthSignal(status, code, text, headers) {
   const numeric = Number(status) || 0
   const c = String(code === undefined || code === null ? '' : code).trim()
   const said = String(text || '')
-  const challenge = String((headers && (headers['www-authenticate'] || headers['WWW-Authenticate'])) || '')
   const external = /externalRevocation/i.test(said) && !/externalRevocation["']?\s*[:=]\s*(?:false|0)\b/i.test(said)
   if ((c === '12153' && /invalid_grant|\brevoked\b|refresh token revoked/i.test(said)) ||
       /refresh[ _-]?token[ _-]?revoked|refresh_token_revoked|token has been revoked/i.test(said) ||
       external) {
     return { kind: 'revoked', gone: true, status: numeric || 401, code: c }
   }
-  if (numeric === 401 && /invalid_token/i.test(challenge)) return { kind: 'invalid_token', gone: false, status: 401, code: c }
+  if (numeric === 401 && wbInvalidBearer(headers)) return { kind: 'invalid_token', gone: false, status: 401, code: c }
   if (c === '12153') return { kind: 'refresh_failed', gone: false, status: numeric || 401, code: c }
   if (numeric === 401) return { kind: 'unauthorized', gone: false, status: 401, code: c }
   return null

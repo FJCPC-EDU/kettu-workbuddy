@@ -1546,6 +1546,10 @@ async function wbForwardChat(event, body, control) {
     if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+    if (answer.status === 401) {
+      wbForwardCountFailure(control.live)
+      return answer
+    }
     if (refusal) {
       if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
         if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
@@ -1644,19 +1648,25 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
       await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
       return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
     }
-    if (res && res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
-      renewed = true
-      const errorBody = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : typeof res.body === 'string' ? res.body : ''
-      try {
-        account = Object.assign({}, await wbEnsureFresh(account, { force: true }), { identity: requestIdentity })
-        continue
-      } catch (e) {
-          wbForwardStats.lastError = wbScrubText(errorBody || e.message, account).slice(0, 200)
-        return wbUpstreamError(401, res.headers || {}, errorBody || e.message || String(e), account)
+    if (res.status === 401) {
+      const body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
+      res = { status: 401, headers: res.headers || {}, body: body }
+      if (wbCanRenewChallenge(res.headers, body)) {
+        if (!renewed && account.refresh) {
+          renewed = true
+          try {
+            const fresh = await wbEnsureFresh(account, { force: true })
+            if (wbRecoveredAccess(account, fresh)) {
+              account = Object.assign({}, fresh, { identity: requestIdentity })
+              continue
+            }
+          } catch (e) {
+            wbForwardStats.lastError = wbScrubText(e.message, account).slice(0, 200)
+            return wbUpstreamError(401, res.headers, body || e.message, account)
+          }
+        }
+        if (renewed && !site.ai) await wbPauseAccountAuth(account, 'invalid_token', '上游拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
       }
-    }
-    if (res && res.status === 401 && renewed && !wbSite(account.site).ai) {
-      await wbPauseAccountAuth(account, 'invalid_token', '上游连续拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
     }
     break
   }
@@ -1670,11 +1680,6 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
       }
     } else {
       text = typeof res.body === 'string' ? res.body : ''
-    }
-    if (!text && res.status === 401) {
-      const latest = await wbLoadAccount(account.id)
-      if (latest && latest.lastError) text = latest.lastError
-      else if (latest && latest.expiredReason) text = latest.expiredReason
     }
     // The official loader's 400 retries: 11159 signature drop, comma passthrough,
     // system-as-user, tool-result ordering.
@@ -1702,9 +1707,10 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
       }
     }
     if (res.status >= 400) {
+      if (res.status === 401 && wbGatewayHtml(res.headers, text)) text = 'WorkBuddy 网关拒绝请求（HTTP 401 HTML）'
       wbForwardStats.lastError = wbScrubText(text, account).slice(0, 200)
       const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
-      if (refusal && refusal.revoked) await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 撤销', { status: 401, signInGone: true }))
+      if (refusal && refusal.revoked) await wbMarkExpired(account, 'refresh token revoked')
       await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
       return wbUpstreamError(res.status, res.headers || {}, text, account)
     }

@@ -73,7 +73,7 @@ async function wbDeviceTokenStore() {
   const accounts = raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts) ? raw.accounts : {}
   const global = raw.global && typeof raw.global === 'object' ? raw.global : null
   const legacy = await wbStoreGet('device-token', '')
-  const literal = typeof legacy === 'string' ? legacy : legacy && typeof legacy === 'object' ? legacy.token : ''
+  const literal = legacy
   const value = { accounts: accounts, global: global, literal: literal || '' }
   wbDeviceTokenStoreCache = { at: now, value: value }
   return value
@@ -134,9 +134,9 @@ async function wbAutoDeviceTokenEnsure(force) {
     const globalExpiring = !!(global && Number(global.expiresAt || 0) - now < 5 * 60 * 1000)
     if (!force && globalFresh && !globalExpiring) return null
     const missing = accounts.filter((a) => {
-      if (wbCleanDeviceToken(a.deviceToken) || wbCleanDeviceToken(a.device_token)) return false
+      if (wbDeviceTokenFresh({ token: a.deviceToken, expiresAt: a.deviceTokenExpiresAt }, now) || wbDeviceTokenFresh({ token: a.device_token, expiresAt: a.device_token_expires_at }, now)) return false
       const uid = typeof a.uid === 'string' ? a.uid.trim() : ''
-      return !(uid && wbDeviceTokenFresh(store.accounts[uid], now))
+      return !(uid && wbDeviceTokenFresh(store.accounts[uid], now, a))
     })
     if (!missing.length && !force) return null
     const got = await wbNativeDeviceToken().catch(async (e) => {
@@ -164,12 +164,14 @@ function wbAutoDeviceTokenState() {
   return { at: wbAutoDeviceTokenAt, error: wbAutoDeviceTokenError }
 }
 
-function wbDeviceTokenFresh(entry, now) {
+function wbDeviceTokenFresh(entry, now, account) {
   if (!entry) return ''
   if (typeof entry === 'string') return wbCleanDeviceToken(entry)
   if (typeof entry !== 'object') return ''
+  if (entry.uid && (!account || String(entry.uid) !== String(account.uid))) return ''
+  if (entry.site && entry.site !== (account ? account.site : 'workbuddy')) return ''
   const expires = Number(entry.expiresAt || entry.expires_at || 0)
-  if (expires > 0 && expires <= now) return ''
+  if (!Number.isFinite(expires) || (expires > 0 && (expires < 1e11 ? expires * 1000 : expires) <= now)) return ''
   return wbCleanDeviceToken(entry.token)
 }
 
@@ -188,19 +190,19 @@ async function wbDeviceTokenOf(account, site) {
   const uid = account && typeof account.uid === 'string' ? account.uid.trim() : ''
   const store = await wbDeviceTokenStore()
   if (uid) {
-    const pushed = wbDeviceTokenFresh(store.accounts[uid], now)
+    const pushed = wbDeviceTokenFresh(store.accounts[uid], now, account)
     if (pushed) return { token: pushed, channel: 'push_account', bytes: pushed.length }
   }
   if (account) {
-    const saved = wbCleanDeviceToken(account.deviceToken)
+    const saved = wbDeviceTokenFresh({ token: account.deviceToken, expiresAt: account.deviceTokenExpiresAt }, now)
     if (saved) return { token: saved, channel: 'account_saved', bytes: saved.length }
-    const imported = wbCleanDeviceToken(account.device_token)
+    const imported = wbDeviceTokenFresh({ token: account.device_token, expiresAt: account.device_token_expires_at }, now)
     if (imported) return { token: imported, channel: 'account_imported', bytes: imported.length }
   }
   if (!(site && site.ai)) {
-    const global = wbDeviceTokenFresh(store.global, now)
+    const global = wbDeviceTokenFresh(store.global, now, account)
     if (global) return { token: global, channel: 'push_global', bytes: global.length }
-    const literal = wbCleanDeviceToken(store.literal)
+    const literal = wbDeviceTokenFresh(store.literal, now, account)
     if (literal) return { token: literal, channel: 'global_static', bytes: literal.length }
   }
   return { token: '', channel: 'none', bytes: 0 }

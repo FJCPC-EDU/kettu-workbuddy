@@ -399,11 +399,44 @@ test('a late revoked response cannot disable an imported refresh rotation with u
   const reimport = data => p.sendFromPanel({ type: 'account.import', kind: 'file', text: JSON.stringify(data) }, m => m.type === 'snapshot' && m.saved === 'account.import')
   await reimport({ ...a, refresh: 'replacement-refresh-token' })
   release(revoked)
-  assert.equal((await pending).status, 200)
+  assert.equal((await pending).status, 401, 'unchanged access cannot recover this request')
+  assert.equal(users(p).length, 1)
   const sec = Math.floor(now / 1000)
   await reimport({ ...a, access: fakeJwt({ iat: sec - 600, exp: sec + 3600 }) })
   const stored = p.store.get('account:a0')
   assert.equal(stored.refresh, 'replacement-refresh-token')
   assert.equal(stored.expired, false)
   assert.equal(p.store.get('prefs')?.routing?.accounts?.a0?.autoDisabled, undefined)
+})
+
+for (const [label, header, body, renew, expired] of [
+  ['OpenResty', '', '<html>401 OpenResty</html>', 0, false],
+  ['HTML with challenge', 'Bearer error="invalid_token"', '<html>OpenResty</html>', 0, false],
+  ['description', 'Bearer error_description="expired, error=invalid_token, denied"', '{}', 0, false],
+  ['basic', 'Basic error="invalid_token"', '{}', 0, false],
+  ['wrong code', 'Bearer error="invalid_token_hint"', '{}', 0, false],
+  ['revoked directly', 'Bearer error="invalid_token"', revoked.body, 0, true],
+  ['external revocation', '', '{"externalRevocation":true}', 0, true],
+  ['revoked on renewal', 'bEaReR realm="a,b", error = invalid_token', '{}', 1, true],
+]) test('desktop chat second turn stops at one account: ' + label, async () => {
+  const list = [...accounts, { ...accounts[0], id: 'a3', uid: 'u3', access: 'fourth', refresh: 'fourth-r' }]
+  let opens = 0, refreshes = 0
+  const p = await boot('order', {
+    fetch: async url => {
+      if (url.endsWith('/auth/token/refresh')) { refreshes++; return revoked }
+      return apiResponse({})
+    },
+    open: async () => ++opens === 1 ? { status: 200, handle: 'first' } : { status: 401, headers: { 'WWW-Authenticate': header }, handle: 'second' },
+    read: async h => ({ data: h === 'first' ? sse({}) : body, done: true }),
+  }, list)
+  const model = 'deepseek-v4.1-flash', messages = [{ role: 'user', content: 'hello' }]
+  assert.equal((await send(p, 'one', { model, messages })).status, 200)
+  p.clock.now += 5000
+  messages.push({ role: 'assistant', content: 'OK' }, { role: 'user', content: 'next' })
+  const answer = await send(p, 'two', { model, messages })
+  assert.equal(answer.status, 401)
+  assert.doesNotMatch(answer.body, /OpenResty/)
+  assert.deepEqual(users(p), ['u0', 'u0'])
+  assert.equal(refreshes, renew)
+  assert.deepEqual(list.map(a => !!p.store.get('account:' + a.id).expired), [expired, false, false, false])
 })

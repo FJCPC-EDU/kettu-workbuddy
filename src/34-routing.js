@@ -196,6 +196,11 @@ function wbRouteRefusal(status, headers, text) {
   const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
   const reset = wbRoutePickReset(parsed.ok ? parsed.value : null, now) || wbRouteResetFromText(text || '', now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
+  if (status === 401) {
+    if (wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
+    if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
+    return null
+  }
   if (status === 403 || WB_REFUSED.test(text || '') || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) return { reason: 'restricted', until: 0, scope: 'account', safe: false }
   if (String(code) === '14018') return { reason: 'balance-exhausted', until: reset, scope: 'account', safe: true }
   if (String(code) === '6004') {
@@ -211,8 +216,6 @@ function wbRouteRefusal(status, headers, text) {
     if (wbTrialNotActivated(text, code)) return { reason: 'trial-not-activated', until: until || now + WB_TRIAL_REFUSAL_COOLDOWN_MS, scope: 'account', safe: true }
     return { reason: 'rate-limit', until: until || now + 60000, scope: 'account', safe: true }
   }
-  if (status === 401 && ((code === '12153' && /revoked|invalid_grant/i.test(String(e.message || env.msg || ''))) || /invalid_grant|refresh token revoked/i.test(String(e.message || env.msg || '')))) return { reason: 'revoked', until: 0, scope: 'account', safe: true, revoked: true }
-  if (status === 401 && /invalid_token/i.test(wbRouteHeader(headers, 'www-authenticate'))) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: true }
   return null
 }
 

@@ -109,6 +109,12 @@ function wbSameCredentials(a, b) {
   return a.access === b.access && a.refresh === b.refresh
 }
 
+// Only a changed access token for the same principal can recover a refused request.
+function wbRecoveredAccess(sent, fresh) {
+  return fresh.access && fresh.access !== sent.access && fresh.id === sent.id && fresh.uid === sent.uid &&
+    fresh.site === sent.site && (fresh.enterpriseId || '') === (sent.enterpriseId || '')
+}
+
 function wbSignInGone(e) {
   if (!e) return false
   if (e.signInGone === true || e.revoked === true) return true
@@ -419,6 +425,7 @@ async function wbLoginStart(siteId) {
   const site = wbSite(siteId)
   if (site.id !== siteId) throw wbErr('未知的 WorkBuddy 版本：' + siteId)
   const headers = {
+    ...wbClientHeaders(site),
     'X-No-Authorization': 'true',
     'X-No-User-Id': 'true',
     'X-No-Enterprise-Id': 'true',
@@ -528,7 +535,7 @@ async function wbLoginPoll(login) {
   let token
   const loginDeviceToken = site.ai ? '' : await wbResolveDeviceToken(null, site)
   try {
-    token = await wbPluginApi(site, 'GET', '/v2/plugin/auth/token?state=' + q, { headers: loginDeviceToken ? { 'X-Device-Token': loginDeviceToken } : {} })
+    token = await wbPluginApi(site, 'GET', '/v2/plugin/auth/token?state=' + q, { headers: { ...wbClientHeaders(site), ...(loginDeviceToken ? { 'X-Device-Token': loginDeviceToken } : {}) } })
   } catch (e) {
     if (Number(e.code) === 11217 || e.status === 408 || e.status === 429) return { status: 'pending' }
     throw e
@@ -536,6 +543,8 @@ async function wbLoginPoll(login) {
   if (!token || !token.accessToken) return { status: 'pending' }
   let a = await wbMergeToken({ site: login.site, uid: '' }, token)
   a.site = login.site
+  const deviceExpiry = Number(token.deviceTokenExpiresAt || token.device_token_expires_at || 0)
+  const gotDeviceToken = wbDeviceTokenFresh({ token: token.deviceToken || token.device_token, expiresAt: deviceExpiry }, Date.now())
   // The account behind the token (nickname, uid, enterprise).
   let who = null
   let lastErr = null
@@ -543,6 +552,8 @@ async function wbLoginPoll(login) {
     try {
       who = await wbPluginApi(site, 'GET', '/v2/plugin/login/account?state=' + q, {
         headers: {
+          ...wbClientHeaders(site),
+          ...(gotDeviceToken || loginDeviceToken ? { 'X-Device-Token': gotDeviceToken || loginDeviceToken } : {}),
           Authorization: 'Bearer ' + a.access,
           'X-Domain': wbDomainOf(a),
           'X-No-User-Id': 'true',
@@ -578,7 +589,9 @@ async function wbLoginPoll(login) {
     domain: a.domain || '',
     tokenType: a.tokenType || '',
     access: a.access,
-    refresh: a.refresh || (existing && existing.refresh) || '',
+    refresh: a.refresh || '',
+    accessIssuedAt: a.accessIssuedAt,
+    accessLifeMs: a.accessLifeMs || 0,
     expires: a.expires || 0,
     refreshExpiresAt: a.refreshExpiresAt || 0,
     createdAt: existing ? existing.createdAt || now : now,
@@ -588,8 +601,15 @@ async function wbLoginPoll(login) {
     identity: wbIdentityOf(existing),
     lastError: '',
   })
-  const gotDeviceToken = wbCleanDeviceToken(token.deviceToken || token.device_token || '')
-  if (gotDeviceToken) account.deviceToken = gotDeviceToken
+  // A browser sign-in replaces the session, including its device proof and expiry.
+  delete account.deviceToken
+  delete account.device_token
+  delete account.deviceTokenExpiresAt
+  delete account.device_token_expires_at
+  if (gotDeviceToken) {
+    account.deviceToken = gotDeviceToken
+    account.deviceTokenExpiresAt = deviceExpiry
+  }
   // Post-login warm-up is opt-in (hub login_warmup_minutes defaults to 0). When enabled,
   // accounts signed in together end their warm-up at a random offset so they do not resume
   // in lockstep; an existing live window is preserved across re-login.
@@ -623,7 +643,7 @@ async function wbLoginPoll(login) {
   delete account.key
   await wbSaveAccount(account)
   // A fresh CN sign-in may need a real device token; ask the companion after the account is saved.
-  wbAutoDeviceTokenEnsure(true).catch(() => {})
+  if (!site.ai && !gotDeviceToken && !loginDeviceToken) wbAutoDeviceTokenEnsure(false).catch(() => {})
   // Signing in again clears an automatic routing-off left by an earlier revoked sign-in.
   await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
   await wbRemoveLogin(login.id)
@@ -693,6 +713,7 @@ async function wbSessionHeartbeatConfig() {
 
 async function wbSessionDeviceId(account) {
   const runState = await wbLoadState()
+  if (account.site === 'workbuddy' && wbIdentityOf(account) === 'desktop') return wbIdentityUuid(await wbDevice('login-device', String(runState.salt || ''), 32))
   const hex = await wbDevice(account.id || account.uid || 'account', String(runState.salt || '') + ':session-device', 32)
   return wbIdentityUuid(hex)
 }
@@ -931,7 +952,7 @@ async function wbRequest(account, method, path, opts) {
       rateLimited++
       continue
     }
-    if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
       if (options.noReplay) throw wbErr('登录已续期，请刷新核对领取状态', { status: 401 })
@@ -1002,7 +1023,7 @@ async function wbMeter(account, path, body) {
     }, a)
     const parsed = wbJsonParse(res.body || '')
     const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-    if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
       if (path === '/v2/billing/meter/daily-checkin') throw wbErr('登录已续期，请刷新确认签到状态')
@@ -1020,7 +1041,7 @@ async function wbMeter(account, path, body) {
       const said = env.msg || why
       const signal = wbAuthSignal(res.status, env.code !== undefined ? env.code : code, said, res.headers)
       if (signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
-      throw wbErr(said, { status: res.status, code: code, said: said, invalidToken: res.status === 401 && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate')), headers: res.headers || {}, ...(signal && signal.gone ? { signInGone: true } : {}) })
+      throw wbErr(said, { status: res.status, code: code, said: said, invalidToken: res.status === 401 && wbCanRenewChallenge(res.headers, res.body), headers: res.headers || {}, ...(signal && signal.gone ? { signInGone: true } : {}) })
     }
     if (!parsed.ok && res.ok && String(res.body || '').trim() !== '') {
       throw wbErr('无法解析 WorkBuddy 的回答', { status: res.status, code: 0, unreadable: true })
