@@ -7,9 +7,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const MAX_LEN = 131072;
-const CHANNEL_CN_WORKBUDDY = 109144;
-const PRODUCT_WORKBUDDY = 'WorkBuddy';
-const VERSION_WORKBUDDY = '5.13.2';
+const CLIENTS = {
+  workbuddy: { channel: 109144, product: 'WorkBuddy', version: '5.13.2' },
+  cli: { channel: 109137 },
+};
 
 function sdkCandidates(sdkPath) {
   const resolved = path.resolve(String(sdkPath || ''));
@@ -71,7 +72,10 @@ function argValue(argv, name) {
 async function main() {
   const argv = process.argv.slice(2);
   const sdkDir = argValue(argv, 'sdk') || process.env.WB_TURING_SDK_DIR || '';
+  const client = (argValue(argv, 'client') || process.env.WB_TURING_CLIENT || 'workbuddy').toLowerCase();
+  const preset = CLIENTS[client];
   const timeoutMs = Number(argValue(argv, 'timeout-ms')) || 15000;
+  if (!preset) throw new Error('unknown --client: ' + client);
   if (!sdkDir) throw new Error('missing --sdk');
   const { binding, entry } = loadSdk(sdkDir);
   if (typeof binding.configure !== 'function' || typeof binding.fetchDeviceToken !== 'function') {
@@ -81,7 +85,8 @@ async function main() {
     const why = typeof binding.getLoadError === 'function' ? binding.getLoadError() : 'unsupported';
     throw new Error('SDK does not support this platform: ' + why);
   }
-  binding.configure(CHANNEL_CN_WORKBUDDY, PRODUCT_WORKBUDDY, VERSION_WORKBUDDY);
+  if (preset.product && preset.version) binding.configure(preset.channel, preset.product, preset.version);
+  else binding.configure(preset.channel);
   const raw = await binding.fetchDeviceToken({
     usingCachedMessage: true,
     includesOutdatedMessage: false,
@@ -90,7 +95,7 @@ async function main() {
   });
   const token = String(raw || '').trim();
   if (!validToken(token)) throw new Error('SDK returned an empty or invalid token');
-  process.stdout.write(JSON.stringify({ token: token, bytes: Buffer.byteLength(token) }));
+  process.stdout.write(JSON.stringify({ token: token, bytes: Buffer.byteLength(token), client: client }));
 }
 
 main().catch((err) => {

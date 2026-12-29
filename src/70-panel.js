@@ -166,6 +166,7 @@ async function wbBuildSnapshot() {
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
+  const deviceToken = await wbDeviceTokenStatusPublic(rawAccounts, false)
   return {
     version: WB_VERSION,
     now: now,
@@ -182,6 +183,7 @@ async function wbBuildSnapshot() {
     log: log,
     providers: providers,
     tasks: wbTasksPublic(tasksState, rawAccounts),
+    deviceToken: deviceToken,
     mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
@@ -527,6 +529,12 @@ async function wbHandleUiMessage(message, frame) {
   }
 
 
+  if (type === 'deviceToken.refresh') {
+    await wbAutoDeviceTokenEnsure(true).catch(() => null)
+    const status = await wbDeviceTokenStatusPublic(null, true)
+    await reply({ type: 'toast', tone: status.ready ? 'ok' : 'warn', message: status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
+    return await snapReply({ saved: 'deviceToken.refresh' })
+  }
   if (type === 'tasks.refresh') {
     await wbTasksRefresh({ force: true }).catch(() => null)
     return await snapReply({ saved: 'tasks.refresh' })

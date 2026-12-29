@@ -26,7 +26,7 @@ import (
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.7"
+const version = "0.5.8"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
@@ -171,6 +171,8 @@ func (a *app) handle(req protocol.Request) {
 			return
 		}
 		a.reply(req.ID, true, res, "")
+	case "devicetokenstatus":
+		a.reply(req.ID, true, deviceTokenStatus(), "")
 	case "devicetoken":
 		res, err := deviceToken(req.Path, req.Name, req.TimeoutMs)
 		if err != nil {
@@ -198,6 +200,7 @@ const maxDeviceTokenBytes = 512 * 1024
 type workbuddyInstall struct {
 	electron string
 	sdk      string
+	client   string
 }
 
 // deviceToken runs the shipped feeder through the official WorkBuddy Electron binary in
@@ -226,7 +229,6 @@ func deviceToken(sdkArg, client string, timeoutMs int) (protocol.DeviceTokenResu
 		tried++
 		res, runErr := runDeviceToken(install, script, timeoutMs)
 		if runErr == nil {
-			res.Client = client
 			return res, nil
 		}
 		lastErr = runErr
@@ -271,16 +273,18 @@ func deviceTokenScript() (string, error) {
 	return target, nil
 }
 
-// findWorkbuddyInstalls returns official desktop installs that ship native/turing-sdk.
+// findWorkbuddyInstalls returns official clients that ship a Turing SDK: the WorkBuddy desktop
+// app, and a CodeBuddy CLI installed by Kettu under ~/.kettu/harnesses/codebuddy.
 func findWorkbuddyInstalls() []workbuddyInstall {
-	var roots []string
+	out := make([]workbuddyInstall, 0, 4)
 	seen := map[string]bool{}
+	var roots []string
 	for _, env := range []string{"LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"} {
 		base := strings.TrimSpace(os.Getenv(env))
 		if base == "" {
 			continue
 		}
-		for _, name := range []string{"WorkBuddy", "WorkBuddy AI", "WorkBuddyAI", "CodeBuddy"} {
+		for _, name := range []string{"WorkBuddy", "WorkBuddy AI", "WorkBuddyAI"} {
 			for _, dir := range []string{filepath.Join(base, "Programs", name), filepath.Join(base, name)} {
 				key := strings.ToLower(filepath.Clean(dir))
 				if seen[key] {
@@ -291,7 +295,6 @@ func findWorkbuddyInstalls() []workbuddyInstall {
 			}
 		}
 	}
-	out := make([]workbuddyInstall, 0, len(roots))
 	for _, root := range roots {
 		sdk := filepath.Join(root, "resources", "app.asar.unpacked", "native", "turing-sdk")
 		if !hasTuringEntry(sdk) {
@@ -308,9 +311,65 @@ func findWorkbuddyInstalls() []workbuddyInstall {
 		if electron == "" {
 			continue
 		}
-		out = append(out, workbuddyInstall{electron: electron, sdk: sdk})
+		out = append(out, workbuddyInstall{electron: electron, sdk: sdk, client: "workbuddy"})
+	}
+	// CodeBuddy CLI installed by Kettu: ~/.kettu/harnesses/codebuddy/<version>/node_modules/@tencent-ai/codebuddy-code/vendor/turing/<arch>
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		node := nodeProgram()
+		if node != "" {
+			base := filepath.Join(home, ".kettu", "harnesses")
+			for _, product := range []string{"codebuddy", "codebuddy-cn", "codebuddy-cli"} {
+				versions, readErr := os.ReadDir(filepath.Join(base, product))
+				if readErr != nil {
+					continue
+				}
+				for _, version := range versions {
+					if !version.IsDir() {
+						continue
+					}
+					pkg := filepath.Join(base, product, version.Name(), "node_modules", "@tencent-ai", "codebuddy-code")
+					for _, arch := range []string{"win32-x64", "win32-arm64"} {
+						sdk := filepath.Join(pkg, "vendor", "turing", arch)
+						if !hasTuringEntry(sdk) {
+							continue
+						}
+						out = append(out, workbuddyInstall{electron: node, sdk: sdk, client: "cli"})
+					}
+				}
+			}
+		}
 	}
 	return out
+}
+
+// nodeProgram finds a Node runtime for the CodeBuddy CLI SDK.
+func nodeProgram() string {
+	if path, err := exec.LookPath("node"); err == nil && path != "" {
+		return path
+	}
+	for _, env := range []string{"ProgramFiles", "LOCALAPPDATA"} {
+		base := strings.TrimSpace(os.Getenv(env))
+		if base == "" {
+			continue
+		}
+		for _, rel := range []string{filepath.Join("nodejs", "node.exe"), filepath.Join("Programs", "nodejs", "node.exe")} {
+			candidate := filepath.Join(base, rel)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+// deviceTokenStatus lists the official clients this computer can use, without generating a token.
+func deviceTokenStatus() map[string]any {
+	installs := findWorkbuddyInstalls()
+	rows := make([]map[string]any, 0, len(installs))
+	for _, install := range installs {
+		rows = append(rows, map[string]any{"client": install.client, "sdk": install.sdk, "program": install.electron})
+	}
+	return map[string]any{"found": rows, "count": len(rows)}
 }
 
 func hasTuringEntry(dir string) bool {
@@ -325,7 +384,7 @@ func hasTuringEntry(dir string) bool {
 func runDeviceToken(install workbuddyInstall, script string, timeoutMs int) (protocol.DeviceTokenResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+8000)*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, install.electron, script, "--sdk", install.sdk, "--timeout-ms", strconv.Itoa(timeoutMs))
+	cmd := exec.CommandContext(ctx, install.electron, script, "--sdk", install.sdk, "--client", install.client, "--timeout-ms", strconv.Itoa(timeoutMs))
 	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	var stdout, stderr bytes.Buffer
@@ -360,7 +419,7 @@ func runDeviceToken(install workbuddyInstall, script string, timeoutMs int) (pro
 			return protocol.DeviceTokenResult{}, errors.New("设备令牌含不可见字符")
 		}
 	}
-	return protocol.DeviceTokenResult{Ready: true, Bytes: len(token), SDK: install.sdk, Token: token}, nil
+	return protocol.DeviceTokenResult{Ready: true, Bytes: len(token), SDK: install.sdk, Client: install.client, Token: token}, nil
 }
 
 const maxAdoptStorageBytes = 8 * 1024 * 1024

@@ -35,6 +35,18 @@ const STR = {
     tasksClaim: '领取',
     tasksBusy: '处理中…',
     tasksUpdated: '更新于 {time}',
+    deviceTokenTitle: '设备令牌（国内版防踢）',
+    deviceTokenReady: '已生效',
+    deviceTokenNotReady: '未生效',
+    deviceTokenSource: '来源 {source}',
+    deviceTokenExpires: '有效至 {time}',
+    deviceTokenDetected: '检测到：{clients}',
+    deviceTokenNoClient: '未检测到官方客户端',
+    deviceTokenGuideClient: '已找到本机官方客户端。点击「立即生成」即可生成真实设备令牌，之后会自动刷新。',
+    deviceTokenGuideInstall: '未找到官方客户端：请安装 WorkBuddy 桌面端，或在 Kettu 中安装 CodeBuddy CLI（支持 2.192.0 的 vendor/turing SDK）。也可以在面板手动粘贴设备令牌。',
+    deviceTokenGuideError: '最近一次生成失败：{reason}',
+    deviceTokenRefresh: '立即生成',
+    deviceTokenWorking: '生成中…',
     keyAdd: '添加 API Key',
     keyAddTitle: '添加 API Key 账号',
     keyAddHint: '在 WorkBuddy 的密钥页（国内版 workbuddy.cn/profile/keys，国际版 workbuddy.ai/profile/keys）创建 API Key，粘贴到这里即可作为备用账号参与模型与媒体转发。密钥只保存在本机账号存储中，不参与积分查询与自动续期。',
@@ -329,6 +341,18 @@ const STR = {
     tasksClaim: 'Claim',
     tasksBusy: 'Working…',
     tasksUpdated: 'Updated {time}',
+    deviceTokenTitle: 'Device token (CN risk control)',
+    deviceTokenReady: 'Active',
+    deviceTokenNotReady: 'Not active',
+    deviceTokenSource: 'Source {source}',
+    deviceTokenExpires: 'Valid until {time}',
+    deviceTokenDetected: 'Detected: {clients}',
+    deviceTokenNoClient: 'No official client found',
+    deviceTokenGuideClient: 'An official client was found. Press Generate now to create a real device token; it refreshes automatically afterwards.',
+    deviceTokenGuideInstall: 'No official client found. Install the WorkBuddy desktop app, or install the CodeBuddy CLI in Kettu (supports the 2.192.0 vendor/turing SDK). You can also paste a device token manually.',
+    deviceTokenGuideError: 'Last generation failed: {reason}',
+    deviceTokenRefresh: 'Generate now',
+    deviceTokenWorking: 'Generating…',
     keyAdd: 'Add API key',
     keyAddTitle: 'Add an API key account',
     keyAddHint: 'Create an API key on the build\'s keys page (workbuddy.cn/profile/keys or workbuddy.ai/profile/keys) and paste it here to use it as a backup account for model and media relay. The key stays in this computer\'s account storage only; it is not renewed and has no credit balance.',
@@ -707,6 +731,7 @@ const state = {
   tab: 'accounts',
   taskDoneOpen: {},
   tasksBusy: false,
+  deviceTokenBusy: false,
   showImportForm: false,
   importText: '',
   importName: '',
@@ -2490,6 +2515,7 @@ function renderSettings(panel, section = 'general') {
     genCard.append(el('div', { class: 'pref-row' },
       el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setLoginWarmup') }), el('div', { class: 'pref-desc', text: t('setLoginWarmupDesc') })),
       warmInput))
+    kids.push(renderDeviceTokenCard(snap))
   }
   if (section !== 'checkin') kids.push(genCard)
 
@@ -2711,6 +2737,28 @@ function renderAccessSection(snap) {
   card.append(hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') }))
   kids.push(card)
   return kids
+}
+
+function renderDeviceTokenCard(snap) {
+  const dt = (snap && snap.deviceToken) || {}
+  const ready = dt.ready === true
+  const clients = Array.isArray(dt.detected) ? dt.detected.map((d) => d.client || '').filter(Boolean) : []
+  const card = el('div', { class: 'card pref-card device-token-card' })
+  card.append(el('div', { class: 'pref-row' },
+    el('div', { class: 'pref-text' },
+      el('div', { class: 'pref-title', text: t('deviceTokenTitle') }),
+      el('div', { class: 'pref-desc', text: ready ? t('deviceTokenSource', { source: dt.source || '—' }) + (dt.expiresAt ? ' · ' + t('deviceTokenExpires', { time: fmtTime(dt.expiresAt) }) : '') : t('deviceTokenNoClient') })),
+    el('span', { class: 'badge ' + (ready ? 'success' : 'warning'), text: ready ? t('deviceTokenReady') : t('deviceTokenNotReady') })))
+  if (clients.length) card.append(el('p', { class: 'hint', text: t('deviceTokenDetected', { clients: clients.join(' / ') }) }))
+  if (!ready) card.append(el('p', { class: 'hint', text: clients.length ? t('deviceTokenGuideClient') : t('deviceTokenGuideInstall') }))
+  if (dt.lastError) card.append(el('p', { class: 'hint device-token-error', text: t('deviceTokenGuideError', { reason: dt.lastError }) }))
+  card.append(el('button', {
+    class: 'btn small' + (ready ? ' ghost' : ' primary'),
+    type: 'button',
+    disabled: !!state.deviceTokenBusy,
+    on: { click: () => { state.deviceTokenBusy = true; post({ type: 'deviceToken.refresh' }); render() } },
+  }, el('span', { text: state.deviceTokenBusy ? t('deviceTokenWorking') : t('deviceTokenRefresh') })))
+  return card
 }
 
 // ---- render: log -----------------------------------------------------------
@@ -3598,6 +3646,7 @@ kettu.onMessage((msg) => {
     }
     case 'snapshot': {
       state.snap = msg.data
+      state.deviceTokenBusy = false
       state.liveRevision = null
       finishDraft(msg)
       state.refreshingSite = ''

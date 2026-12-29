@@ -88,6 +88,38 @@ let wbAutoDeviceTokenTask = null
 let wbAutoDeviceTokenAt = 0
 let wbAutoDeviceTokenError = ''
 
+const WB_DEVICE_TOKEN_STATUS_KEY = 'device-token-status'
+let wbDeviceTokenDetected = null
+
+/** Settings view: is a CN device token in effect, from where, and which official clients exist. */
+async function wbDeviceTokenStatusPublic(accountsArg, probe) {
+  const now = Date.now()
+  const store = await wbDeviceTokenStore()
+  const global = store.global || null
+  const saved = await wbStoreGet(WB_DEVICE_TOKEN_STATUS_KEY, null)
+  if (probe || !wbDeviceTokenDetected || now - wbDeviceTokenDetected.at > 5 * 60 * 1000) {
+    const got = await wbNativeDeviceTokenStatus().catch((e) => ({ found: [], error: wbScrubText(e && e.message ? e.message : String(e), null) }))
+    wbDeviceTokenDetected = { at: now, found: Array.isArray(got.found) ? got.found : [], error: String(got.error || '') }
+  }
+  const accounts = (accountsArg || await wbListAccounts()).filter((a) => a.site === 'workbuddy' && !a.expired && !wbIsKeyAccount(a))
+  let perAccount = 0
+  for (const a of accounts) if (await wbResolveDeviceToken(a, wbSite(a.site))) perAccount++
+  const globalFresh = !!wbDeviceTokenFresh(global, now)
+  return {
+    ready: globalFresh || perAccount > 0,
+    accounts: accounts.length,
+    perAccount: perAccount,
+    source: global && global.source ? String(global.source) : perAccount ? 'account' : '',
+    at: Number(global && global.at) || 0,
+    expiresAt: Number(global && global.expiresAt) || 0,
+    lastError: wbAutoDeviceTokenError || String((saved && saved.error) || ''),
+    lastAttemptAt: wbAutoDeviceTokenAt || Number((saved && saved.at) || 0),
+    detected: wbDeviceTokenDetected.found.slice(0, 6),
+    detectedAt: wbDeviceTokenDetected.at,
+    detectedError: wbDeviceTokenDetected.error || '',
+  }
+}
+
 async function wbAutoDeviceTokenEnsure(force) {
   if (wbAutoDeviceTokenTask) return wbAutoDeviceTokenTask
   const now = Date.now()
@@ -107,8 +139,9 @@ async function wbAutoDeviceTokenEnsure(force) {
       return !(uid && wbDeviceTokenFresh(store.accounts[uid], now))
     })
     if (!missing.length && !force) return null
-    const got = await wbNativeDeviceToken().catch((e) => {
+    const got = await wbNativeDeviceToken().catch(async (e) => {
       wbAutoDeviceTokenError = wbScrubText(e && e.message ? e.message : String(e), null)
+      await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at: Date.now(), ok: false, error: wbAutoDeviceTokenError }).catch(() => {})
       return null
     })
     if (!got || got.ready !== true || !got.token) return null
@@ -118,6 +151,7 @@ async function wbAutoDeviceTokenEnsure(force) {
     if (!await wbStoreSet('device-tokens', raw)) return null
     wbDeviceTokenStoreCache = null
     wbAutoDeviceTokenError = ''
+    await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at: Date.now(), ok: true, error: '', client: String(got.client || ''), sdk: String(got.sdk || ''), bytes: Number(got.bytes || 0) }).catch(() => {})
     await wbLog('已从本机 WorkBuddy 客户端刷新设备令牌（' + Number(got.bytes || 0) + ' 字节）', 'info', null)
     return { bytes: Number(got.bytes || 0) }
   })().finally(() => {

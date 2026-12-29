@@ -389,6 +389,11 @@ function wbNativeExportWrite(name, text, maxBytes) {
   }, 8000)
 }
 
+/** Tier 3: which official clients this computer can use for X-Device-Token, without generating one. */
+function wbNativeDeviceTokenStatus() {
+  return wbNativeRequest('deviceTokenStatus', {}, 8000)
+}
+
 /** Tier 3: one real X-Device-Token from the installed official client's Turing SDK. */
 function wbNativeDeviceToken(sdkPath) {
   const fields = sdkPath ? { path: String(sdkPath) } : {}
