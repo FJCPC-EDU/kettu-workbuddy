@@ -189,7 +189,7 @@ function bootPanel(options) {
   doc.documentElement.append(tabs)
   const main = make('main', 'main')
   doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) {
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) {
     const tab = make('button', 'tab-' + name)
     tab.className = 'tab'
     tab.dataset.tab = name
@@ -335,7 +335,7 @@ test('panel accounts auto refresh: opening the accounts tab asks once, visibilit
   // Switching to another tab does not ask; coming back inside 60 s is coalesced, after 60 s it asks again.
   host.emit(panelSnapshot())
   clock.advance(80)
-  doc.getElementById('tab-checkin').click()
+  doc.getElementById('tab-tasks').click()
   assert.equal(host.requests('accounts.autoRefresh').length, 2)
   doc.getElementById('tab-accounts').click()
   assert.equal(host.requests('accounts.autoRefresh').length, 2, 'throttled inside 60 s')

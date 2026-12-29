@@ -91,7 +91,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   for (const [tag, id] of [['h1', 'title'], ['span', 'version'], ['span', 'headline'], ['button', 'refresh-btn'], ['div', 'job-banner'], ['div', 'toast']]) doc.documentElement.append(make(tag, id))
   const tabs = make('nav', 'tabs'); doc.documentElement.append(tabs)
   const main = make('main', 'main'); doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const s = make('section', 'panel-' + name); s.className = 'panel'; main.append(s) }
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const s = make('section', 'panel-' + name); s.className = 'panel'; main.append(s) }
   const sandbox = { document: doc, kettu: host.kettu, console, setTimeout: (fn, ms) => clock.setTimeout(fn, ms), clearTimeout: (id) => clock.clearTimeout(id), setInterval: (fn, ms) => clock.setInterval(fn, ms), clearInterval: (id) => clock.clearInterval(id), getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }) }
   vm.createContext(sandbox); vm.runInContext(panel, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }

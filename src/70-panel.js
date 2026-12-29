@@ -128,7 +128,7 @@ async function wbBuildSnapshot() {
     wbMediaTasksListPublic(),
     wbStoreGet('routing-state', {}),
     wbQuotaUsageSnapshot(accountPromise),
-    wbTasksLoad(),
+    accountPromise.then(wbTasksLoad),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const quotaNames = {}
@@ -513,6 +513,7 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'checkin.run') {
+    if (Array.isArray(msg.ids) && !msg.ids.length) return await reply({ type: 'error', message: '未选择签到账号' })
     const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !wbIsKeyAccount(a))
     if (!accounts.length) return await reply({ type: 'error', message: '没有可签到的账号（已过期的账号需要重新登录）' })
     const started = await wbStartJob({ kind: 'checkin', accountIds: accounts.map((a) => a.id), trigger: 'manual' })
@@ -535,39 +536,23 @@ async function wbHandleUiMessage(message, frame) {
     await reply({ type: 'toast', tone: status.ready ? 'ok' : 'warn', message: status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
     return await snapReply({ saved: 'deviceToken.refresh' })
   }
-  if (type === 'tasks.refresh') {
-    await wbTasksRefresh({ force: true }).catch(() => null)
-    return await snapReply({ saved: 'tasks.refresh' })
-  }
-  if (type === 'tasks.sweep') {
-    if (!wbTryJobLock()) return await reply({ type: 'error', message: '已有任务正在运行，请稍后再试' })
+  if (['tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {
-      const result = await wbTasksSweep(await wbListAccounts())
-      await reply({ type: 'toast', tone: result.errors.length ? 'warn' : 'ok', message: '任务处理完成：接取 ' + result.accepted + '，领取 ' + result.claimed + (result.credit ? '，+' + result.credit + ' 积分' : '') })
-    } finally { wbReleaseJobLock() }
-    return await snapReply({ saved: 'tasks.sweep' })
-  }
-  if (type === 'tasks.accept') {
-    const account = (await wbResolveAccounts({ id: String(msg.account || '') }))[0]
-    if (!account) return await reply({ type: 'error', message: '账号不存在' })
-    try {
-      await wbTasksAccept(account, [String(msg.code || '')])
-      await wbTasksRefresh({ force: true }).catch(() => null)
-      return await snapReply({ saved: 'tasks.accept' })
+      const r = await wbTasksBatch(msg, reply)
+      if (type !== 'tasks.refresh' || r.errors.length) {
+        const summary = ['接取 ' + r.accepted, '领取 ' + r.claimed, '已接取 ' + r.alreadyAccepted, '已领 ' + r.alreadyClaimed]
+        if (r.credit) summary.push('+' + r.credit + ' 积分')
+        if (r.energy) summary.push('+' + r.energy + ' 能量')
+        if (r.balanceStale) summary.push('余额待刷新')
+        if (r.unknownCredit) summary.push('金额待确认')
+        if (r.pending) summary.push(r.pending + ' 项结果待确认，请刷新')
+        if (r.skipped) summary.push('状态已变化，已跳过')
+        if (r.errors.length) summary.push(r.errors.length + ' 项失败，' + r.errors[0])
+        await reply({ type: 'toast', tone: r.errors.length || r.pending ? 'warn' : 'ok', message: summary.join(' · ') })
+      }
+      return await snapReply({ saved: type })
     } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), account) })
-    }
-  }
-  if (type === 'tasks.claim') {
-    const account = (await wbResolveAccounts({ id: String(msg.account || '') }))[0]
-    if (!account) return await reply({ type: 'error', message: '账号不存在' })
-    try {
-      const got = await wbTasksClaim(account, String(msg.code || ''))
-      await reply({ type: 'toast', tone: 'ok', message: '已领取' + (got.credit ? '，+' + got.credit + ' 积分' : '') })
-      await wbTasksRefresh({ force: true }).catch(() => null)
-      return await snapReply({ saved: 'tasks.claim' })
-    } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), account) })
+      return await reply({ type: 'error', message: wbScrubText(e.message) })
     }
   }
   if (type === 'provider.sync') {

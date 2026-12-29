@@ -354,7 +354,7 @@ function bootPanel() {
   for (const [tag, id] of [['h1', 'title'], ['span', 'version'], ['span', 'headline'], ['button', 'refresh-btn'], ['div', 'job-banner'], ['div', 'toast']]) doc.documentElement.append(make(tag, id))
   const tabs = make('nav', 'tabs'); doc.documentElement.append(tabs)
   const main = make('main', 'main'); doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) {
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) {
     const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab)
     const section = make('section', 'panel-' + name); section.className = 'panel'; main.append(section)
   }

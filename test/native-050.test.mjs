@@ -102,7 +102,7 @@ async function boot(opts = {}) {
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.8')
+  assert.equal(manifest.version, '0.5.9')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -121,7 +121,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.8')
+  assert.equal(pkg.version, '0.5.9')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -351,7 +351,7 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
   for (const [tag, id] of [['h1', 'title'], ['span', 'version'], ['span', 'headline'], ['button', 'refresh-btn'], ['div', 'job-banner'], ['div', 'toast']]) doc.documentElement.append(make(tag, id))
   const tabs = make('nav', 'tabs'); doc.documentElement.append(tabs)
   const main = make('main', 'main'); doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const sec = make('section', 'panel-' + name); sec.className = 'panel'; main.append(sec) }
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const sec = make('section', 'panel-' + name); sec.className = 'panel'; main.append(sec) }
   const sandbox = { document: doc, kettu: host.kettu, console, setTimeout: (fn, ms) => clock.setTimeout(fn, ms), clearTimeout: (id) => clock.clearTimeout(id), setInterval: (fn, ms) => clock.setInterval(fn, ms), clearInterval: (id) => clock.clearInterval(id), getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }) }
   vm.createContext(sandbox); vm.runInContext(panelCode, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }

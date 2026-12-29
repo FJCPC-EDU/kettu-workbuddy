@@ -1,178 +1,251 @@
-// kettu-workbuddy — 国内版成长任务（WorkBuddy 任务中心）：只读列表 + 官方接取/领取。
-// Ports the task contract of workbuddy2api-hub backend/wb_tasks.py. Real events are never
-// simulated: tasks that need a real manual action are hidden instead of faked.
-
+// Domestic personal growth tasks. Only the official list can authorize a write.
 'use strict'
 
-const WB_TASKS_KEY = 'tasks-state'
-const WB_TASKS_TTL_MS = 60 * 1000
-// Tasks that need a real-world action (follow the official WeChat account, donate) are hidden.
-const WB_TASK_HIDDEN_CODES = {
-  wb_wechat_oa_subscribe_task: true,
-  Expert_Philanthropy: true,
-  black_cat: true,
-  wb_finder_follow: true,
+const wbTaskLocks = new Set()
+const wbTaskReads = new Map()
+const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000 }
+const WB_TASK_WRITE = { forwardIdentity: 'desktop', timeoutMs: 20000, noRetry: true, noReplay: true }
+
+async function wbWithTaskLock(id, work) {
+  if (wbTaskLocks.has(id)) throw wbErr('该账号正在处理任务，请等本轮结束')
+  wbTaskLocks.add(id)
+  try { return await work() } finally { wbTaskLocks.delete(id) }
 }
-const WB_TASK_DONE = { claimed: true, finished: true, done: true }
-const WB_TASK_CLAIMABLE = { completed: true, claimable: true, complete: true }
 
-/** A short pause between task calls; these are read/list operations, not long jobs. */
-function wbTaskGap() { return 300 + Math.floor(Math.random() * 500) }
+function wbTaskEligible(a) {
+  return a && !a.expired && !a.enterpriseId && !wbIsKeyAccount(a) && !wbSite(a.site).ai && !wbAuthPaused(a)
+}
 
-function wbTaskItem(raw) {
-  const t = raw && typeof raw === 'object' ? raw : {}
+async function wbTaskAccount(id) {
+  const a = await wbLoadAccount(id, true)
+  if (!wbTaskEligible(a)) throw wbErr('账号不可用或鉴权暂停，请检查登录与设备令牌')
+  return a
+}
+
+function wbTaskText(value, a) {
+  return wbScrubText(value, a).replace(/\S+:\/\/\S+/g, '').slice(0, 200)
+}
+
+function wbTaskNumber(v) {
+  return (typeof v === 'number' || (typeof v === 'string' && v.trim())) && Number.isFinite(+v) && +v >= 0 ? +v : null
+}
+
+function wbTaskTime(v) {
+  if (!v) return 0
+  return Number(v) ? Number(v) * (Number(v) < 1e11 ? 1000 : 1) : Date.parse(v)
+}
+
+function wbTaskItem(t, a) {
+  if (!t) return null
   const code = String(t.task_code || t.taskCode || '')
-  if (!code || WB_TASK_HIDDEN_CODES[code]) return null
-  const title = String(t.title || t.name || '')
-  const desc = String(t.description || t.task_desc || '')
-  // Manual actions (follow an official account / donate) cannot be done by a plugin.
-  if (/(关注|订阅).*(公众号|视频号)|(公众号|视频号).*(关注|订阅)|公益|捐赠|捐款/.test(title + ' ' + desc)) return null
-  const p = t.progress && typeof t.progress === 'object' ? t.progress : {}
-  const current = Math.max(0, Number(p.current !== undefined ? p.current : t.current) || 0)
-  const target = Math.max(0, Number(p.target !== undefined ? p.target : t.target) || 0)
-  const status = String(t.accept_status || t.acceptStatus || 'not_accepted').toLowerCase()
-  const done = !!WB_TASK_DONE[status]
-  const claimable = !done && (!!WB_TASK_CLAIMABLE[status] || (status === 'accepted' && target > 0 && current >= target))
-  return {
-    code: code.slice(0, 120),
-    name: String(title || code).slice(0, 160),
-    description: desc.slice(0, 400),
-    jumpUrl: String(t.jump_url || '').slice(0, 500),
-    status: status.slice(0, 40),
-    current: current,
-    target: target,
-    rewardCredit: Number(t.reward_credit || t.rewardCredit || 0) || 0,
-    rewardEnergy: Number(t.reward_energy || t.rewardEnergy || 0) || 0,
-    done: done,
-    claimable: claimable,
-    action: done ? 'done' : claimable ? 'claim' : status === 'not_accepted' ? 'accept' : 'progress',
-  }
+  const name = wbTaskText(t.title || t.name || code, a)
+  const description = wbTaskText(t.description || t.task_desc, a)
+  if (!/^[\w.-]+$/.test(code) || code !== wbScrubText(code, a) ||
+      /^(wb_wechat_oa_subscribe_task|Expert_Philanthropy|wb_finder_follow|black_cat)$/i.test(code) ||
+      /公众号|视频号|公益|捐赠|捐款|邀请好友/.test(name + description)) return null
+  const p = t.progress || t
+  const current = wbTaskNumber(p.current), target = wbTaskNumber(p.target)
+  const states = [t.accept_status || t.acceptStatus, t.status].map(s => String(s || '').toLowerCase())
+  const has = (...values) => states.some(s => values.includes(s))
+  const done = has('claimed', 'finished', 'done', 'already_claimed') || !!t.claimed_at
+  const endsAt = wbTaskTime(t.valid_end)
+  const locked = !!t.locked || has('locked', 'expired', 'disabled') || (!!t.valid_end && !(endsAt > Date.now()))
+  const manual = /^(Buddy_App|RichMeow_Chat|skill_share|Sequential_Tasks_|school_season|app$|invite|desktop)/i.test(code) || /桌面|手机|小程序|授权|分享/.test(name + description)
+  const known = /^(ai_chat|expert|first_buddy|create_canvas|template_5|expert_5|Expert_team_use_3|skill_1|automation_1|playbook_prompt|Expert_lighthouse|WorkBuddy_Valorant|workstation_expert|expert_use_[\w.-]+|Hp_Appearance|Library_read|chat_5|Model_chat_GLM5.2)$/i.test(code)
+  const ready = has('completed', 'claimable', 'complete') || (target > 0 && current >= target)
+  const auto = code === 'first_buddy' || has('auto') || t.task_type === 'auto' || t.auto === true
+  const claimable = !done && !locked && (known || (manual && has('completed', 'claimable', 'complete'))) && ready
+  const accept = known && !manual && !auto && !locked && has('not_accepted') && !has('accepted')
+  return { code, name, description, current, target, endsAt, manual, locked, done, claimable,
+    period: wbTaskText(t.period_key || (t.task_type === 'daily' ? wbDay() : ''), a),
+    rewardCredit: wbTaskNumber(t.reward_credit), rewardEnergy: wbTaskNumber(t.reward_energy), rewardBuddy: !!t.reward_buddy,
+    action: done ? 'done' : claimable ? 'claim' : accept ? 'accept' : 'progress' }
 }
 
-async function wbTasksForAccount(account) {
-  if (!account || account.expired || wbIsKeyAccount(account)) return { tasks: [], skipped: 'unusable' }
-  if (account.enterpriseId) return { tasks: [], skipped: 'enterprise' }
-  const data = await wbGet(account, '/v2/activity/growth/tasks', { timeoutMs: 15000 })
-  const raw = data && Array.isArray(data.tasks) ? data.tasks : []
-  const tasks = []
-  const seen = {}
-  for (const row of raw) {
-    const task = wbTaskItem(row)
-    if (!task || seen[task.code]) continue
-    seen[task.code] = true
-    tasks.push(task)
-  }
-  return { tasks: tasks, skipped: '' }
+async function wbTasksLoad(list) {
+  const legacy = await wbStoreGet('tasks-state', {})
+  const accounts = {}
+  await Promise.all(list.filter(wbTaskEligible).map(async ({ id }) => {
+    const row = await wbStoreGet('tasks:v2:' + id, null)
+    if (row) accounts[id] = row
+    else if (legacy && legacy.accounts && legacy.accounts[id]) accounts[id] = { error: '旧版数据，请刷新任务' }
+  }))
+  return { accounts }
 }
 
-async function wbTasksLoad() {
-  const saved = await wbStoreGet(WB_TASKS_KEY, null)
-  return saved && typeof saved === 'object' && saved.accounts && typeof saved.accounts === 'object' ? saved : { at: 0, accounts: {} }
-}
-
-let wbTasksBusy = null
-async function wbTasksRefresh(opts) {
-  const options = opts || {}
-  const state = await wbTasksLoad()
-  if (!options.force && state.at && Date.now() - state.at < WB_TASKS_TTL_MS) return state
-  if (wbTasksBusy) return wbTasksBusy
-  wbTasksBusy = (async () => {
-    const next = { at: Date.now(), accounts: {} }
-    const accounts = (await wbListAccounts()).filter((a) => !a.expired && !wbIsKeyAccount(a))
-    for (const account of accounts) {
-      try {
-        const got = await wbTasksForAccount(account)
-        next.accounts[account.id] = { at: Date.now(), error: '', skipped: got.skipped || '', tasks: got.tasks }
-      } catch (e) {
-        next.accounts[account.id] = { at: Date.now(), error: wbScrubText(e && e.message ? e.message : String(e), account), skipped: '', tasks: [] }
-      }
-      await wbWaitAccountGap('tasks', wbTaskGap()).catch(() => {})
-    }
-    await wbStoreSet(WB_TASKS_KEY, next)
-    return next
-  })().finally(() => { wbTasksBusy = null })
-  return wbTasksBusy
-}
-
-async function wbTasksAccept(account, codes) {
-  const list = (Array.isArray(codes) ? codes : []).filter((c) => typeof c === 'string' && c).slice(0, 40)
-  if (!list.length) return { accepted: [], failed: [] }
-  const data = await wbRequest(account, 'POST', '/v2/activity/growth/tasks/accept', { body: { task_codes: list }, timeoutMs: 20000 })
-  const results = data && Array.isArray(data.results) ? data.results : []
-  const accepted = []
-  const failed = []
-  for (const item of results) {
-    const code = String((item && item.task_code) || '')
-    const status = String((item && item.status) || '')
-    if (status === 'accepted' || status === 'already_accepted') accepted.push(code)
-    else failed.push({ code: code, message: String((item && item.message) || status || '') })
-  }
-  return { accepted: accepted, failed: failed }
-}
-
-async function wbTasksClaim(account, code) {
-  const data = await wbRequest(account, 'POST', '/activity/growth/tasks/' + encodeURIComponent(String(code || '')) + '/claim', { body: {}, timeoutMs: 20000 })
-  return { credit: Number((data && data.credit) || 0) || 0, energy: Number((data && data.energy) || 0) || 0 }
-}
-
-/** Runs accept on every not-accepted task and claim on every claimable task, serially per account. */
-async function wbTasksSweep(accounts) {
-  const list = Array.isArray(accounts) ? accounts : []
-  const state = await wbTasksLoad()
-  const result = { accounts: 0, accepted: 0, claimed: 0, credit: 0, errors: [] }
-  for (const account of list) {
-    if (!account || account.expired || wbIsKeyAccount(account) || account.enterpriseId) continue
-    const held = state.accounts[account.id] && Array.isArray(state.accounts[account.id].tasks) ? state.accounts[account.id].tasks : []
-    const accepts = held.filter((t) => t.action === 'accept').map((t) => t.code)
-    const claims = held.filter((t) => t.action === 'claim').map((t) => t.code)
-    try {
-      if (accepts.length) {
-        const got = await wbTasksAccept(account, accepts)
-        result.accepted += got.accepted.length
-        for (const f of got.failed) result.errors.push((account.name || account.id) + '：' + (f.code || '') + ' ' + f.message)
-      }
-      for (const code of claims) {
-        try {
-          const got = await wbTasksClaim(account, code)
-          result.claimed++
-          result.credit += got.credit
-        } catch (e) {
-          result.errors.push((account.name || account.id) + '：' + code + ' ' + wbScrubText(e && e.message ? e.message : String(e), account))
-        }
-        await wbWaitAccountGap('tasks', wbTaskGap()).catch(() => {})
-      }
-      result.accounts++
-    } catch (e) {
-      result.errors.push((account.name || account.id) + '：' + wbScrubText(e && e.message ? e.message : String(e), account))
-    }
-    await wbWaitAccountGap('tasks', wbTaskGap()).catch(() => {})
-  }
-  if (result.accepted || result.claimed) await wbTasksRefresh({ force: true })
-  return result
-}
-
-/** Public task view for the snapshot: account names plus their task rows. */
 function wbTasksPublic(state, accounts) {
-  const saved = state && typeof state === 'object' && state.accounts ? state : { at: 0, accounts: {} }
-  const byId = {}
-  for (const a of accounts || []) byId[a.id] = a
-  const out = []
-  for (const id of Object.keys(saved.accounts)) {
-    const row = saved.accounts[id]
-    const account = byId[id]
-    if (!row || !account) continue
-    const tasks = Array.isArray(row.tasks) ? row.tasks : []
-    out.push({
-      id: id,
-      name: account.name || account.id,
-      site: account.site,
-      siteName: wbSite(account.site).nameZh,
-      at: Number(row.at) || 0,
-      error: String(row.error || ''),
-      skipped: String(row.skipped || ''),
-      open: tasks.filter((t) => !t.done),
-      done: tasks.filter((t) => t.done),
-    })
+  const rows = accounts.filter(wbTaskEligible).map(a => {
+    const row = state.accounts[a.id] || {}
+    const stale = !row.at || wbDay(row.at) !== wbDay() || !!row.error || Date.now() - (row.at || 0) > 60000
+    const tasks = row.tasks || []
+    return { id: a.id, name: a.name || a.id, site: a.site, siteName: wbSite(a.site).nameZh,
+      at: row.at || 0, error: row.error || '', sections: row.sections || {}, stale,
+      open: tasks.filter(t => !t.done), done: tasks.filter(t => t.done) }
+  })
+  return { at: Math.max(0, ...rows.map(r => r.at)), accounts: rows }
+}
+
+async function wbTaskSave(id, row) {
+  if (!await wbLoadAccount(id, true)) throw wbErr('账号已移除')
+  if (!await wbStoreSet('tasks:v2:' + id, row)) throw wbErr('任务缓存保存失败')
+}
+
+function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, action]) }
+
+async function wbTaskList(a, row, receipts) {
+  const data = await wbGet(await wbTaskAccount(a.id), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
+  if (!data || !Array.isArray(data.tasks)) throw wbErr('任务列表不完整，请刷新')
+  const seen = new Map()
+  for (const raw of data.tasks) {
+    const t = wbTaskItem(raw, a)
+    if (!t) continue
+    if (seen.has(t.code)) {
+      // Ambiguous channels cannot be addressed safely by a code-only endpoint.
+      const previous = seen.get(t.code)
+      previous.action = 'progress'
+      previous.claimable = false
+      previous.locked = true
+      continue
+    }
+    for (const action of ['accept', 'claim']) {
+      const key = wbReceiptKey(t, action)
+      if (!receipts[key]) continue
+      if (t.done || (action === 'accept' && (t.claimable || raw.accept_status === 'accepted'))) receipts[key].confirmed = true
+      if (t.action === action) {
+        t.pending = true
+        t.claimable = false
+        t.action = 'progress'
+      }
+    }
+    seen.set(t.code, t)
   }
-  return { at: Number(saved.at) || 0, accounts: out }
+  const rank = { claim: 0, accept: 1, progress: 2, done: 3 }
+  row.tasks = Array.from(seen.values()).sort((x, y) => rank[x.action] - rank[y.action] ||
+    (x.endsAt || Infinity) - (y.endsAt || Infinity) || y.rewardCredit - x.rewardCredit)
+  row.at = Date.now()
+  row.error = ''
+  await wbTaskSave(a.id, row)
+  return row.tasks
+}
+
+async function wbTaskRun(a, msg, result) {
+  const id = a.id, key = 'tasks:receipts:' + id, day = wbDay()
+  const row = await wbStoreGet('tasks:v2:' + id, {}, true)
+  const receipts = await wbStoreGet(key, {}, true)
+  for (const k of Object.keys(receipts)) {
+    if (receipts[k].confirmed && Date.now() - receipts[k].at > 7 * 86400000) delete receipts[k]
+  }
+  async function persist() {
+    if (!await wbStoreSet(key, receipts)) throw wbErr('无法保存领取记录，已停止提交')
+  }
+  let claimedHere = false
+  async function submit(items, action) {
+    const account = await wbTaskAccount(id)
+    if (day !== wbDay() || items.some(t => t.endsAt && t.endsAt <= Date.now())) throw wbErr('任务跨日或已过期，请刷新')
+    const accept = action === 'accept', codes = items.map(t => t.code)
+    for (const t of items) receipts[wbReceiptKey(t, action)] = { at: Date.now() }
+    await persist()
+    try {
+      const path = accept ? '/v2/activity/growth/tasks/accept' : '/activity/growth/tasks/' + encodeURIComponent(codes[0]) + '/claim'
+      const data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, body: accept ? { task_codes: codes } : {} })
+      for (const t of items) {
+        const k = wbReceiptKey(t, action)
+        if (accept) {
+          const r = data && Array.isArray(data.results) && data.results.find(r => r && r.task_code === t.code)
+          if (!r || !r.status) { result.pending++; continue }
+          if (r.status === 'accepted') result.accepted++
+          else if (r.status === 'already_accepted') result.alreadyAccepted++
+          else {
+            delete receipts[k]
+            result.errors.push(t.name + ' ' + wbTaskText(r.message || r.status, a))
+            continue
+          }
+        } else if (data && (data.already_claimed || data.status === 'already_claimed')) result.alreadyClaimed++
+        else if (data && (wbTaskNumber(data.credit) !== null || wbTaskNumber(data.energy) !== null || data.buddy || data.claimed === true)) {
+          claimedHere = true
+          result.claimed++
+          if (wbTaskNumber(data.credit) === null) result.unknownCredit++
+          else result.credit += Number(data.credit)
+          result.energy += wbTaskNumber(data.energy) || 0
+        } else { result.pending++; continue }
+        receipts[k].confirmed = true
+      }
+    } catch (e) {
+      if (e.status === 429 || e.status === 400 || e.status === 401 || Number(e.code) === 12153) for (const t of items) delete receipts[wbReceiptKey(t, action)]
+      else result.pending += items.length
+      await persist()
+      if (e.status === 401 || e.status === 429 || e.restricted || e.signInGone || Number(e.code) === 12153) throw e
+      result.errors.push(wbTaskText(e.message, a))
+    }
+    await persist()
+    await wbSleep(1000)
+  }
+  try {
+    if (msg.section && msg.type === 'tasks.refresh') {
+      await wbTaskRewards(a, row, msg.section, msg.force)
+      return
+    }
+    if (msg.type === 'tasks.refresh' && msg.force === false && row.at && wbDay(row.at) === day && !row.error && Date.now() - row.at < 60000) return
+    const tasks = await wbTaskList(a, row, receipts)
+    await persist()
+    if (msg.type === 'tasks.refresh') return
+    if (msg.type !== 'tasks.sweep') {
+      const item = tasks.find(t => t.code === msg.code)
+      if (!item || !['claim', 'accept'].includes(item.action) || msg.type !== 'tasks.' + item.action) {
+        if (item && msg.type === 'tasks.accept' && item.action === 'progress' && !item.locked) result.skipped++
+        else throw wbErr('当前任务不可操作，请刷新状态')
+        return
+      }
+      await submit([item], item.action)
+    } else {
+      const written = new Set()
+      async function claim(list) {
+        for (const t of list) if (t.claimable && !t.manual && !written.has(t.code)) {
+          written.add(t.code)
+          await submit([t], 'claim')
+        }
+      }
+      await claim(tasks)
+      if (msg.mode !== 'claimOnly') {
+        const accepts = tasks.filter(t => t.action === 'accept')
+        for (let i = 0; i < accepts.length; i += 20) await submit(accepts.slice(i, i + 20), 'accept')
+        if (accepts.length) await claim(await wbTaskList(a, row, receipts))
+      }
+    }
+    await wbTaskList(a, row, receipts)
+    await persist()
+    if (claimedHere) {
+      await wbTaskRewards(a, row, 'streak', true)
+      await wbFetchCredits(await wbTaskAccount(id)).catch(() => { result.balanceStale = true })
+    }
+  } catch (e) {
+    if (e.signInGone) await wbNoteAccountError(a, e)
+    row.error = wbTaskText(e.message, a)
+    if (await wbLoadAccount(id, true)) await wbTaskSave(id, row)
+    throw e
+  }
+}
+
+async function wbTasksBatch(msg, progress) {
+  const single = msg.type === 'tasks.accept' || msg.type === 'tasks.claim'
+  const ids = single ? [msg.account] : msg.accountIds
+  if (msg.type === 'tasks.sweep' && msg.mode !== undefined && !['claimOnly', 'acceptAndClaim'].includes(msg.mode)) throw wbErr('清扫模式无效')
+  const list = (await wbListAccounts()).filter(a => wbTaskEligible(a) && (ids === undefined || (Array.isArray(ids) && ids.includes(a.id))))
+  const result = { accepted: 0, alreadyAccepted: 0, claimed: 0, alreadyClaimed: 0, pending: 0, skipped: 0, credit: 0, energy: 0, unknownCredit: 0, errors: [] }
+  if (!list.length && msg.type !== 'tasks.refresh') throw wbErr('没有可操作的国内个人账号')
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i]
+    if (i) await wbWaitAccountGap('tasks', 300 + Math.floor(Math.random() * 500))
+    if (msg.type === 'tasks.sweep') await progress({ type: 'tasks.progress', index: i + 1, total: list.length, accepted: result.accepted, claimed: result.claimed, pending: result.pending, failed: result.errors.length }).catch(() => {})
+    try {
+      const key = a.id + ':' + (msg.section || 'growth')
+      if (msg.type === 'tasks.refresh' && wbTaskReads.has(key)) await wbTaskReads.get(key)
+      else {
+        const run = wbWithTaskLock(a.id, () => wbTaskRun(a, msg, result))
+        if (msg.type === 'tasks.refresh') wbTaskReads.set(key, run)
+        try { await run } finally { if (wbTaskReads.get(key) === run) wbTaskReads.delete(key) }
+      }
+    } catch (e) { result.errors.push(wbTaskText(a.name + ' ' + e.message, a)) }
+  }
+  return result
 }

@@ -921,6 +921,7 @@ async function wbRequest(account, method, path, opts) {
     if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
+      if (options.noReplay) throw wbErr('登录已续期，请刷新核对领取状态', { status: 401 })
       continue
     }
     const refused = res.status >= 400 || (code !== 0 && !Number.isNaN(code))
@@ -991,6 +992,7 @@ async function wbMeter(account, path, body) {
     if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
+      if (path === '/v2/billing/meter/daily-checkin') throw wbErr('登录已续期，请刷新确认签到状态')
       continue
     }
     if (res.status >= 400 && !parsed.ok) {

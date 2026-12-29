@@ -214,6 +214,8 @@ function wbUpdateAccount(id, update) {
 function wbRemoveAccount(id) {
   return wbAccountWrite(async () => {
     await wbStoreDel('account:' + id)
+    await wbStoreDel('tasks:v2:' + id)
+    await wbStoreDel('tasks:receipts:' + id)
     const ids = (await wbAccountIds()).filter((x) => x !== id)
     await wbStoreSet('account-index', ids)
     // Keep retired tokens in the in-memory redaction set for the remaining lifetime of live rows.
@@ -237,6 +239,7 @@ function wbPublicAccount(a) {
     uidTail: wbTail(a.uid || '', 6),
     keyTail: wbIsKeyAccount(a) ? String(a.key || a.access || '').slice(-4) : '',
     enterprise: !!a.enterpriseId,
+    authPaused: wbAuthPaused(a),
     enterpriseName: a.enterpriseName || '',
     expired: !!a.expired,
     expiredReason: a.expired ? String(a.expiredReason || '登录已过期') : '',

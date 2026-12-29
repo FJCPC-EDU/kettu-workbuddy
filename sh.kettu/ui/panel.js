@@ -20,7 +20,6 @@ const STR = {
     liveHourTitle: '最近 24 小时请求', liveHourTip: '{h}:00 · 成功 {ok} · 失败 {fail}', liveModelMix: '模型分布', liveModelCalls: '{n} 次', liveModelOther: '其他 {n} 个', liveModelEmpty: '暂无可统计的模型请求', liveChartRows: '最近 {n} 条记录', statSparkTip: '{h}:00 · {n} 次请求',
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
-    tabCheckin: '签到',
     tabTasks: '任务',
     tasksTitle: '任务中心',
     tasksRefresh: '刷新任务',
@@ -326,7 +325,6 @@ const STR = {
     liveHourTitle: 'Requests in the last 24 h', liveHourTip: '{h}:00 · {ok} ok · {fail} failed', liveModelMix: 'Model mix', liveModelCalls: '{n} calls', liveModelOther: '{n} more', liveModelEmpty: 'No model requests to chart yet', liveChartRows: 'last {n} rows', statSparkTip: '{h}:00 · {n} calls',
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
-    tabCheckin: 'Check-in',
     tabTasks: 'Tasks',
     tasksTitle: 'Task center',
     tasksRefresh: 'Refresh tasks',
@@ -729,7 +727,7 @@ const state = {
   liveSelected: '',
   liveFollowing: true,
   tab: 'accounts',
-  taskDoneOpen: {},
+  taskDoneOpen: {}, taskExpanded: {},
   tasksBusy: false,
   deviceTokenBusy: false,
   showImportForm: false,
@@ -980,7 +978,7 @@ function checkinText(a) {
   if (rec.outcome === 'done') return t('checkedToday') + (rec.credit ? ' +' + rec.credit : '')
   if (rec.outcome === 'inactive') return t('noActivity')
   if (rec.outcome === 'ineligible') return t('checkinIneligible')
-  if (rec.outcome === 'failed') return t('checkinFailed')
+  if (rec.outcome === 'failed' || rec.outcome === 'blocked') return t('checkinFailed')
   return t('notCheckedToday')
 }
 
@@ -1033,15 +1031,14 @@ function renderHeader() {
   else refresh.classList.remove('spinning')
 }
 
-const PANEL_TABS = ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']
+const PANEL_TABS = ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']
 
 function renderTabs() {
   const snap = state.snap
   const tabs = [
     ['accounts', 'user', 'tabAccounts', snap ? snap.accounts.length : 0],
     ['usage', 'chart', 'tabUsage', 0],
-    ['checkin', 'calendar', 'tabCheckin', snap && snap.job && snap.job.state === 'running' ? '•' : 0],
-    ['tasks', 'list', 'tabTasks', snap && snap.tasks ? snap.tasks.accounts.reduce((n, a) => n + (a.open ? a.open.length : 0), 0) : 0],
+    ['tasks', 'list', 'tabTasks', snap && snap.tasks ? snap.tasks.accounts.reduce((n, a) => n + (a.open && !a.stale ? a.open.filter(task => task.action === 'claim').length : 0), 0) : 0],
     ['provider', 'layers', 'tabProvider', snap ? Object.keys(snap.providers || {}).filter((k) => snap.providers[k].registered).length : 0],
     ['settings', 'gear', 'tabSettings', 0],
     ['log', 'clock', 'tabLog', 0],
@@ -1732,14 +1729,56 @@ function renderJobCard(job) {
   return card
 }
 
-function renderCheckin(panel) {
-  const snap = state.snap
-  const settings = el('div')
-  renderSettings(settings, 'checkin')
-  panel.replaceChildren(settings, el('h2', { class: 'section-title', text: t('jobTitle') }),
-    snap.job ? renderJobCard(snap.job) : el('div', { class: 'note' }, el('p', { text: t('jobEmpty') })))
+function taskLabel(zh, en) { return lang() === 'en' ? en : zh }
+
+function taskButton(text, click, disabled, primary) {
+  return el('button', { class: 'btn small ' + (primary ? 'primary' : 'ghost'), type: 'button', disabled, on: { click }, text })
 }
 
+function taskFold(parent, key, items, draw) {
+  if (!items.length) return
+  const open = !!state.taskDoneOpen[key]
+  const button = taskButton(t('tasksDone', { n: items.length }) + (open ? ' ▾' : ' ▸'), () => {
+    state.taskDoneOpen[key] = !open
+    render()
+  })
+  button.setAttribute('aria-expanded', String(open))
+  parent.append(button)
+  if (open) for (const item of items) parent.append(draw(item))
+}
+
+function renderTaskCenter(panel) {
+  const checkin = el('div', { class: 'daily-tasks' }), growth = el('div', { class: 'growth-tasks' })
+  const search = el('input', { class: 'input task-search', type: 'search', placeholder: taskLabel('查找账号', 'Find account'), value: state.taskQuery || '' })
+  function update() {
+    const q = (state.taskQuery || '').trim().toLowerCase()
+    const accounts = state.snap.accounts.filter(a => !a.isKey && !a.enterprise && !a.expired && (a.name + ' ' + a.siteName).toLowerCase().includes(q))
+    renderCheckin(checkin, accounts)
+    renderTasks(growth, accounts)
+  }
+  search.addEventListener('input', () => { state.taskQuery = search.value; update() })
+  update()
+  panel.replaceChildren(search, checkin, growth)
+}
+
+function renderCheckin(panel, accounts) {
+  const snap = state.snap, settings = el('div')
+  renderSettings(settings, 'checkin')
+  const pending = accounts.filter(a => !accountCheckedToday(a) && !a.authPaused)
+  const rows = el('div', { class: 'task-stack' })
+  const draw = a => {
+    const rec = a.checkin && a.checkin.day === bjToday() ? a.checkin : null
+    return el('div', { class: 'task-line' }, el('strong', { text: a.name, title: a.name }),
+      el('span', { class: 'hint', text: [a.siteShort, a.authPaused ? taskLabel('鉴权暂停', 'Authentication paused') : checkinText(a), rec && rec.message, rec && rec.at && fmtTime(rec.at)].filter(Boolean).join(' · ') }),
+      accountCheckedToday(a) ? null : taskButton(t('checkinOne'), () => post({ type: 'checkin.run', id: a.id }), snap.busy || a.authPaused))
+  }
+  for (const a of accounts) if (!accountCheckedToday(a)) rows.append(draw(a))
+  taskFold(rows, 'daily', accounts.filter(accountCheckedToday), draw)
+  panel.replaceChildren(el('h2', { class: 'section-title', text: taskLabel('每日签到', 'Daily check-in') }),
+    el('div', { class: 'task-actions' }, taskButton(taskLabel('刷新状态', 'Refresh status'), () => post({ type: 'refresh.run', ids: accounts.map(a => a.id) }), snap.busy || !accounts.length),
+      taskButton(t('checkinAll') + ' (' + pending.length + ')', () => post({ type: 'checkin.run', ids: pending.map(a => a.id) }), snap.busy || !pending.length, true)), rows, settings)
+  if (snap.job) panel.append(renderJobCard(snap.job))
+}
 // ---- render: provider ------------------------------------------------------
 
 function providerStatus(p) {
@@ -2194,18 +2233,21 @@ function renderNonChatModels(p) {
 
 function taskCard(account, task, done) {
   const kids = []
-  const reward = Number(task.rewardCredit) > 0 ? t('tasksReward', { credit: String(task.rewardCredit) }) : ''
+  const reward = [task.rewardCredit != null ? t('tasksReward', { credit: String(task.rewardCredit) }) : '',
+    task.rewardEnergy != null ? taskLabel('能量 ', 'Energy ') + task.rewardEnergy : '', task.rewardBuddy ? 'Buddy' : ''].filter(Boolean).join(' · ')
   kids.push(el('div', { class: 'task-card-head' },
     el('span', { class: 'task-name', text: task.name }),
     reward ? el('span', { class: 'task-reward', text: reward }) : null,
   ))
   if (task.description) kids.push(el('div', { class: 'task-desc', text: task.description }))
-  if (!done && Number(task.target) > 0) kids.push(el('div', { class: 'task-progress', text: t('tasksProgress', { current: String(task.current), target: String(task.target) }) }))
+  if (!done && Number(task.target) > 0) kids.push(el('div', { class: 'task-progress', text: t('tasksProgress', { current: String(task.current ?? '—'), target: String(task.target) }) }))
+  if (task.endsAt) kids.push(el('span', { class: 'hint', text: taskLabel('截至 ', 'Until ') + fmtTime(task.endsAt) }))
+  if (!done && task.action === 'progress') kids.push(el('span', { class: 'hint', text: task.pending ? taskLabel('结果待确认', 'Pending confirmation') : task.locked ? taskLabel('未解锁或已过期', 'Locked or expired') : taskLabel('需真人操作 · 在官方客户端完成后刷新', 'Complete in the official client, then refresh') }))
   if (!done && (task.action === 'accept' || task.action === 'claim')) {
     kids.push(el('button', {
       class: 'btn small' + (task.action === 'claim' ? ' primary' : ' ghost') + ' task-action',
       type: 'button',
-      disabled: !!state.tasksBusy,
+      disabled: !!state.tasksBusy || account.stale,
       on: { click: () => {
         state.tasksBusy = true
         post({ type: task.action === 'claim' ? 'tasks.claim' : 'tasks.accept', account: account.id, code: task.code })
@@ -2216,48 +2258,86 @@ function taskCard(account, task, done) {
   return el('div', { class: 'task-card' + (done ? ' is-done' : '') }, ...kids)
 }
 
-function renderTasks(panel) {
-  if (!panel) return
-  const snap = state.snap
-  const data = (snap && snap.tasks) || { accounts: [], at: 0 }
-  const kids = []
-  kids.push(el('div', { class: 'section-head' },
-    el('h2', { class: 'section-title', text: t('tasksTitle') }),
-    el('div', { class: 'task-actions' },
-      el('button', { class: 'btn small ghost', type: 'button', on: { click: () => post({ type: 'tasks.refresh' }) } }, icon('refresh', 13), el('span', { text: t('tasksRefresh') })),
-      el('button', { class: 'btn small', type: 'button', disabled: !!state.tasksBusy, on: { click: () => { state.tasksBusy = true; post({ type: 'tasks.sweep' }); render() } } }, el('span', { text: state.tasksBusy ? t('tasksBusy') : t('tasksSweep') })),
-    ),
-  ))
-  if (!data.accounts.length) kids.push(el('div', { class: 'note' }, el('p', { text: t('tasksEmpty') })))
-  for (const account of data.accounts) {
-    const card = el('div', { class: 'card task-account' })
-    card.append(el('div', { class: 'task-account-head' },
-      el('span', { class: 'task-account-name', text: account.name }),
-      el('span', { class: 'task-account-site', text: account.siteName }),
-      account.at ? el('span', { class: 'task-account-at', text: t('tasksUpdated', { time: fmtTime(account.at) }) }) : null,
-    ))
-    if (account.error) card.append(el('div', { class: 'account-error', text: account.error }))
-    else if (account.skipped === 'enterprise') card.append(el('p', { class: 'hint', text: t('tasksEnterpriseSkip') }))
-    else {
-      if (!account.open.length && !account.done.length) card.append(el('p', { class: 'hint', text: t('tasksEmpty') }))
-      for (const task of account.open) card.append(taskCard(account, task, false))
-      if (account.done.length) {
-        const opened = !!(state.taskDoneOpen && state.taskDoneOpen[account.id])
-        card.append(el('button', {
-          class: 'btn small ghost task-done-toggle',
-          type: 'button',
-          'aria-expanded': opened ? 'true' : 'false',
-          on: { click: () => { state.taskDoneOpen[account.id] = !opened; render() } },
-        }, el('span', { text: t('tasksDone', { n: String(account.done.length) }) + (opened ? ' ▾' : ' ▸') })))
-        if (opened) for (const task of account.done) card.append(taskCard(account, task, true))
-      }
-    }
-    kids.push(card)
-  }
-  kids.push(el('p', { class: 'hint task-hide-note', text: t('tasksHideNote') }))
-  panel.replaceChildren.apply(panel, kids)
+const TASK_SECTIONS = {
+  travel: ['猫猫旅行', 'Buddy travel'], box: ['Buddy 盲盒 · 开盒额度', 'Buddy boxes · quota'],
+  streak: ['能量 · 抽奖 · 连登', 'Energy · lottery · streak'], benefits: ['日常福利 · 活动', 'Benefits · campaigns'],
 }
 
+function rewardCard(item) {
+  const labels = {
+    travel: '旅程', buddy: '当前 Buddy', destination: '目的地', collection: '收藏', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
+    campaign_starbucks_2026: '星巴克协作', campaign_reporter_2026: '记者节',
+    credit: '积分', days: '天数', month: '本月天数', next: '下档', remaining: '剩余', cards: '补签卡', chances: '机会', affordable: '可开', limit: '单次上限', score: '活跃值', unused: '未使用',
+    idle: '空闲', traveling: '旅行中', arrived: '到站待领', closed: '未开放', active: '进行中', claimable: '可领取', manual: '需真人操作', claimed: '已领取', locked: '未解锁', available: '可兑换', redeemed: '已兑换',
+  }
+  const label = key => taskLabel(labels[key] || key, key.replace(/_/g, ' '))
+  const facts = []
+  if (item.done) facts.push(t('tasksDone', { n: '' }))
+  else if (item.state) facts.push(label(item.state))
+  if (item.type === 'lottery') facts.push(label(item.enabled ? 'active' : 'closed'))
+  if (item.limited) facts.push(taskLabel('已达今日上限', 'Daily limit reached'))
+  if (item.current) facts.push(label('buddy'))
+  if (item.rarity) facts.push(item.rarity)
+  if (item.target > 0) facts.push((item.progress ?? '—') + '/' + item.target)
+  for (const key of ['days', 'month', 'next', 'remaining', 'credit', 'energy', 'cards', 'chances', 'affordable', 'limit', 'score', 'unused']) {
+    if (item[key] != null) facts.push(label(key) + ' ' + item[key])
+  }
+  if (item.start || item.end) facts.push(fmtTime(item.start) + ' → ' + fmtTime(item.end))
+  return el('div', { class: 'task-card' }, el('strong', { text: [label(item.type), item.name].filter(Boolean).join(' · ') }),
+    el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : taskLabel('状态未知', 'Unknown')) }))
+}
+
+function renderTasks(panel, accounts) {
+  const data = state.snap.tasks || { accounts: [] }
+  const rows = data.accounts.filter(r => accounts.some(a => a.id === r.id))
+  const ids = rows.map(r => r.id)
+  const send = msg => {
+    state.tasksBusy = true
+    post({ accountIds: ids, ...msg })
+    render()
+  }
+  const disabled = state.tasksBusy || !ids.length
+  const head = (a, at) => el('div', { class: 'task-account-head' }, el('strong', { text: a.name, title: a.name }),
+    el('span', { class: 'task-account-at', text: [a.siteName, at && fmtTime(at)].filter(Boolean).join(' · ') }))
+  const kids = [el('h2', { class: 'section-title', text: taskLabel('成长任务', 'Growth tasks') + ' (' + ids.length + ')' }),
+    el('div', { class: 'task-actions' },
+      taskButton(t('tasksRefresh'), () => send({ type: 'tasks.refresh', force: true }), disabled),
+      taskButton(taskLabel('仅领达标', 'Claim only'), () => send({ type: 'tasks.sweep', mode: 'claimOnly' }), disabled),
+      taskButton(state.tasksBusy ? t('tasksBusy') + (state.taskProgress || '') : t('tasksSweep'), () => send({ type: 'tasks.sweep', mode: 'acceptAndClaim' }), disabled, true)),
+    el('p', { class: 'hint', text: t('tasksHideNote') })]
+  if (!rows.length) kids.push(el('p', { class: 'hint', text: taskLabel('没有匹配的国内个人账号', 'No matching personal China accounts') }))
+  for (const a of rows) {
+    const card = el('div', { class: 'card task-account' }, head(a, a.at))
+    if (a.error || a.stale) card.append(el('span', { class: 'account-error', text: a.error || taskLabel('请刷新任务', 'Refresh tasks') }))
+    if (!a.open.length && !a.done.length && !a.error && !a.stale) card.append(el('span', { class: 'hint', text: t('tasksEmpty') }))
+    for (const task of a.open) card.append(taskCard(a, task, false))
+    taskFold(card, 'growth:' + a.id, a.done, task => taskCard(a, task, true))
+    kids.push(card)
+  }
+  for (const [section, names] of Object.entries(TASK_SECTIONS)) {
+    const open = state.taskExpanded[section]
+    const refresh = force => send({ type: 'tasks.refresh', section, force })
+    const toggle = taskButton((open ? '▾ ' : '▸ ') + taskLabel(...names), () => {
+      state.taskExpanded[section] = !open
+      if (!open && ids.length) refresh(false)
+      else render()
+    }, state.tasksBusy)
+    toggle.setAttribute('aria-expanded', String(!!open))
+    kids.push(el('div', { class: 'task-actions task-section' }, toggle, open ? taskButton(taskLabel('刷新', 'Refresh'), () => refresh(true), disabled) : null))
+    if (!open) continue
+    kids.push(el('p', { class: 'hint', text: taskLabel('只读 · 领取和消耗操作请在官方客户端完成。', 'Read only · Use the official client to claim or spend.') }))
+    for (const a of rows) {
+      const s = (a.sections || {})[section] || {}, items = s.items || []
+      const card = el('div', { class: 'card task-account' }, head(a, s.at))
+      if (s.error || !items.length) card.append(el('span', { class: 'hint', text: s.error || (state.tasksBusy ? t('tasksBusy') : taskLabel('暂无数据', 'No data')) }))
+      if (section === 'box' && !items.some(i => i.type === 'travel' && i.state === 'idle')) card.append(el('span', { class: 'account-error', text: taskLabel('未确认旅行空闲，请勿开盒', 'Travel not confirmed idle. Do not open a box.') }))
+      for (const item of items) if (!item.done) card.append(rewardCard(item))
+      taskFold(card, section + ':' + a.id, items.filter(i => i.done), rewardCard)
+      kids.push(card)
+    }
+  }
+  panel.replaceChildren(...kids)
+}
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
@@ -3542,8 +3622,7 @@ function render() {
   renderJobBanner()
   renderAccounts(document.getElementById('panel-accounts'))
   renderUsage(document.getElementById('panel-usage'))
-  renderCheckin(document.getElementById('panel-checkin'))
-  renderTasks(document.getElementById('panel-tasks'))
+  renderTaskCenter(document.getElementById('panel-tasks'))
   renderProvider(document.getElementById('panel-provider'))
   renderSettings(document.getElementById('panel-settings'))
   renderLog(document.getElementById('panel-log'))
@@ -3644,7 +3723,12 @@ kettu.onMessage((msg) => {
       }
       break
     }
+    case 'tasks.progress':
+      state.taskProgress = msg.index + '/' + msg.total
+      markPanelDirty(['full'])
+      break
     case 'snapshot': {
+      if (String(msg.saved || '').startsWith('tasks.')) { state.tasksBusy = false; state.taskProgress = '' }
       state.snap = msg.data
       state.deviceTokenBusy = false
       state.liveRevision = null
@@ -3729,6 +3813,8 @@ kettu.onMessage((msg) => {
       break
     }
     case 'error': {
+      state.tasksBusy = false
+      state.taskProgress = ''
       for (const [type, req] of Object.entries(state.draftRequests)) {
         if (req.id !== msg.requestId) continue
         delete state.draftRequests[type]
@@ -3773,11 +3859,12 @@ if (typeof kettu.onTheme === 'function') {
 // ---- wiring ----------------------------------------------------------------
 
 function switchTab(tab) {
+  if (tab === 'checkin') tab = 'tasks'
   state.tab = tab
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
   if (tab === 'accounts') requestAccountsAutoRefresh()
-  if (tab === 'tasks') post({ type: 'tasks.refresh' })
+  if (tab === 'tasks' && !state.tasksBusy) post({ type: 'tasks.refresh', force: false })
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
@@ -3796,6 +3883,7 @@ document.getElementById('refresh-btn').addEventListener('click', () => {
 
 // The script does not know that a page opened, so the page speaks first.
 // Paint the chrome and a loading placeholder immediately, before the snapshot arrives.
+if (typeof location !== 'undefined' && /[?&]tab=checkin(?:&|$)/.test(location.search)) state.tab = 'tasks'
 applyPanelTheme()
 renderBoot()
 post({ type: 'hello' })

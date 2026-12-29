@@ -26,9 +26,14 @@ async function wbSaveCheckin(account, record) {
 
 /** Daily check-in for one account: read the activity status, then claim when unchecked. */
 async function wbCheckin(account) {
+  return wbWithTaskLock(account.id, () => wbCheckinLocked(account))
+}
+
+async function wbCheckinLocked(account) {
   const site = wbSite(account.site)
   const day = wbDay()
   const mk = (outcome, extra) => Object.assign({ day: day, outcome: outcome, at: Date.now() }, extra || {})
+  if (account.enterpriseId || account.expired) return mk('ineligible', { message: '该账号不支持个人签到' })
   if (wbIsKeyAccount(account)) return mk('ineligible', { message: 'API Key 账号不支持个人签到' })
   // A paused CN account (401 / 12153) makes no upstream request at all, so batch jobs
   // never hammer the session into a revocation.
@@ -63,57 +68,56 @@ async function wbCheckin(account) {
     await wbLog('今日已签到' + (record.credit ? '（+' + record.credit + ' 积分）' : ''), 'ok', account)
     return record
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const got = await wbMeter(account, '/v2/billing/meter/daily-checkin', {})
-      const credit = Number(got && got.credit)
-      const streak = Number(got && got.streak_days)
-      const record = await wbSaveCheckin(
-        account,
-        mk('claimed', {
-          credit: Number.isFinite(credit) && credit > 0 ? credit : 0,
-          streak: Number.isFinite(streak) && streak > 0 ? streak : 0,
-          message: got && got.message ? wbScrubText(got.message, account) : '',
-        }),
-      )
-      await wbLog('签到成功' + (record.credit ? '，+' + record.credit + ' 积分' : '') + (record.streak ? '，连续 ' + record.streak + ' 天' : ''), 'ok', account)
-      return record
-    } catch (e) {
-      const code = Number(e.code)
-      if (code === 1001) return await wbSaveCheckin(account, mk('done'))
-      if (code === 1002) return await wbSaveCheckin(account, mk('ineligible', { message: wbScrubText(e.message || '', account) }))
-      if (code === 1003) return await wbSaveCheckin(account, mk('inactive', { message: wbScrubText(e.message || '', account) }))
-      if (e.status === 401) {
-        // The check-in takes the app's own session; a refusal here is not a failure of the sign-in.
-        let usable = false
-        try {
-          await wbMeter(account, '/billing/meter/get-user-resource-summary', {})
-          usable = true
-        } catch (err) {
-          usable = false
-        }
-        if (usable) return await wbSaveCheckin(account, mk('ineligible', { message: site.name + ' 的签到需要在官方客户端内完成' }))
-        throw e
-      }
-      const said = String(e.said || e.message || '')
-      const blocked = WB_CHECKIN_BLOCKED.test(said)
-      const transient = (e.status >= 500 || code === 10000) && !blocked && !e.network
-      if (transient && attempt < 2) {
-        await wbSleep(attempt === 0 ? 1000 : 2000)
-        continue
-      }
-      if (e.network || wbDropped(e)) throw e
-      const message = wbScrubText(e.message || said, account)
-      // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
-      if (blocked) {
-        await wbLog('签到被安全检查拦截，今天不再自动重试：' + message, 'warn', account)
-        return await wbSaveCheckin(account, mk('blocked', { message: message }))
-      }
-      await wbLog('签到失败：' + message, 'error', account)
-      return await wbSaveCheckin(account, mk('failed', { message: message }))
+  if (checked !== false || day !== wbDay()) return wbSaveCheckin(account, mk('failed', { message: '签到状态不完整，请刷新' }))
+  try {
+    const latest = await wbLoadAccount(account.id, true)
+    if (!latest || latest.expired || latest.enterpriseId || wbIsKeyAccount(latest) || wbAuthPaused(latest) || latest.site !== account.site || latest.uid !== account.uid) {
+      return mk('ineligible', { message: '账号状态已变化，请刷新' })
     }
+    if (latest.checkin && latest.checkin.day === day && ['claimed', 'done'].includes(latest.checkin.outcome)) return latest.checkin
+    const got = await wbMeter(latest, '/v2/billing/meter/daily-checkin', {})
+    if (!got || typeof got !== 'object' || !Object.keys(got).length) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    const credit = Number(got && got.credit)
+    const streak = Number(got && got.streak_days)
+    const record = await wbSaveCheckin(
+      account,
+      mk('claimed', {
+        credit: Number.isFinite(credit) && credit > 0 ? credit : 0,
+        streak: Number.isFinite(streak) && streak > 0 ? streak : 0,
+        message: got && got.message ? wbScrubText(got.message, account) : '',
+      }),
+    )
+    await wbLog('签到成功' + (record.credit ? '，+' + record.credit + ' 积分' : '') + (record.streak ? '，连续 ' + record.streak + ' 天' : ''), 'ok', account)
+    return record
+  } catch (e) {
+    const code = Number(e.code)
+    if (code === 1001) return await wbSaveCheckin(account, mk('done'))
+    if (code === 1002) return await wbSaveCheckin(account, mk('ineligible', { message: wbScrubText(e.message || '', account) }))
+    if (code === 1003) return await wbSaveCheckin(account, mk('inactive', { message: wbScrubText(e.message || '', account) }))
+    if (e.status === 401) {
+      // The check-in takes the app's own session; a refusal here is not a failure of the sign-in.
+      let usable = false
+      try {
+        await wbMeter(account, '/billing/meter/get-user-resource-summary', {})
+        usable = true
+      } catch (err) {
+        usable = false
+      }
+      if (usable) return await wbSaveCheckin(account, mk('ineligible', { message: site.name + ' 的签到需要在官方客户端内完成' }))
+      throw e
+    }
+    const said = String(e.said || e.message || '')
+    const blocked = WB_CHECKIN_BLOCKED.test(said)
+    if (e.network || wbDropped(e)) throw e
+    const message = wbScrubText(e.message || said, account)
+    // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
+    if (blocked) {
+      await wbLog('签到被安全检查拦截，今天不再自动重试：' + message, 'warn', account)
+      return await wbSaveCheckin(account, mk('blocked', { message: message }))
+    }
+    await wbLog('签到失败：' + message, 'error', account)
+    return await wbSaveCheckin(account, mk('failed', { message: message }))
   }
-  return await wbSaveCheckin(account, mk('failed', { message: '签到重试后仍失败' }))
 }
 
 /** Read-only check-in status, used by the account refresh. */

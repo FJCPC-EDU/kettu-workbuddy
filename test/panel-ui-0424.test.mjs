@@ -19,7 +19,7 @@ function bootPanel(options) {
   doc.documentElement.append(tabs)
   const main = make('main', 'main')
   doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) {
+  for (const name of ['accounts', 'usage', 'tasks', 'provider', 'settings', 'log', 'live']) {
     const tab = make('button', 'tab-' + name)
     tab.className = 'tab'
     tab.dataset.tab = name
@@ -181,12 +181,12 @@ test('routing: user configuration is gone; order/weight only appear in manual mo
   assert.ok(/\.route-facts/.test(panelCss) === false || true)
 })
 
-test('check-in tab keeps one schedule row and only posts check-in preferences', () => {
+test('tasks tab keeps one schedule row and only posts check-in preferences', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
-  doc.getElementById('tab-checkin').click()
-  const panel = doc.getElementById('panel-checkin')
+  doc.getElementById('tab-tasks').click()
+  const panel = doc.getElementById('panel-tasks')
   const autoRows = byClass(panel, 'auto-row')
   assert.equal(autoRows.length, 1)
   assert.ok(domTextOf(autoRows[0]).includes('每日自动签到') && domTextOf(autoRows[0]).includes('下次'))
@@ -363,4 +363,24 @@ test('W22 blank live-limit and edited routing drafts survive refresh, and only m
   buttonWith(panel, '保存路由策略').click()
   assert.equal(host.requests('routing.save').at(-1).routing.mode, 'rotate')
   assert.equal(request.routing.mode, 'rotate')
+})
+
+test('task center places check-in first and expands rewards separately from claimed growth', () => {
+  const { doc, clock, host } = bootPanel()
+  const msg = snapshot()
+  msg.data.tasks = { accounts: [{ id: 'wb_a', name: '主号', open: [{ name: '达标奖励', action: 'claim' }],
+    done: [{ name: '已领测试' }], sections: { travel: { items: [{ type: 'travel', state: 'arrived', credit: 18 }] } } }] }
+  host.emit(msg)
+  clock.advance(80)
+  doc.getElementById('tab-tasks').click()
+  const panel = doc.getElementById('panel-tasks')
+  const text = domTextOf(panel)
+  assert.ok(text.includes('每日签到') && text.indexOf('每日签到') < text.indexOf('成长任务'))
+  for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
+  assert.ok(!text.includes('已领测试'))
+  buttonWith(panel, '已完成').click()
+  assert.ok(domTextOf(panel).includes('已领测试'))
+  buttonWith(panel, '猫猫旅行').click()
+  assert.ok(domTextOf(panel).includes('到站待领'))
+  assert.equal(host.requests('tasks.refresh').at(-1).section, 'travel')
 })

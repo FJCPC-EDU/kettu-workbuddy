@@ -400,7 +400,7 @@ async function wbStartJobLocked(options) {
   const accounts = []
   for (const id of options.accountIds || []) {
     const acc = await wbLoadAccount(id)
-    if (acc && !acc.expired && !wbIsKeyAccount(acc)) accounts.push(acc)
+    if (acc && !acc.expired && !wbIsKeyAccount(acc) && (options.kind !== 'checkin' || !acc.enterpriseId)) accounts.push(acc)
   }
   if (!accounts.length) return { error: '没有可用的 WorkBuddy 账号' }
   const state = await wbLoadState()
@@ -630,7 +630,7 @@ async function wbTick() {
         // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
         // not 'failed'); only a "failed" attempt and accounts without a record are retried.
         const settled = new Set((wbSlotEntry(state, { kind: 'checkin', day: day }).settled || {})[due] || [])
-        const pending = accounts.filter((a) => !settled.has(a.id) && !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
+        const pending = accounts.filter((a) => !a.enterpriseId && !settled.has(a.id) && !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
         if (pending.length) {
           const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
           return { started: started.job ? 'checkin' : started.error }
