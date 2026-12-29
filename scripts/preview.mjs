@@ -168,7 +168,7 @@ const stub = `
     const a = snapshot.accounts[0];
     Object.assign(a, { name: '演示个人账号', enterprise: false, enterpriseName: '' });
     const section = (...items) => ({ at: Date.now(), revision: 'demo', items });
-    snapshot.tasks = { accounts: [{ id: a.id, name: a.name, siteName: a.siteName, open: [], done: [], sections: {
+    snapshot.tasks = { accounts: [{ id: a.id, name: a.name, siteName: a.siteName, open: snapshot.tasks.accounts[0].open, done: snapshot.tasks.accounts[0].done, sections: {
       travel: section({ type: 'travel', state: 'idle' }, { type: 'destination', name: '杭州', action: 'depart' }),
       box: section({ type: 'travel', state: 'idle' }, { type: 'energy', energy: 28 }, { type: 'quota', cost: 8, balance: 28, affordable: 3, limit: 5, action: 'open' }),
       streak: section({ type: 'tier', days: 7, done: true }, { type: 'tier', days: 14, action: 'redeem' }, { type: 'lottery', enabled: true, chances: 1, action: 'draw' }),
