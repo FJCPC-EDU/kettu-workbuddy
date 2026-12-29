@@ -105,6 +105,10 @@ async function wbPluginApi(site, method, path, opts) {
 
 const wbRefreshing = new Map() // account id -> Promise<account> while a renewal is in flight
 
+function wbSameCredentials(a, b) {
+  return a.access === b.access && a.refresh === b.refresh
+}
+
 function wbSignInGone(e) {
   if (!e) return false
   if (e.signInGone === true || e.revoked === true) return true
@@ -215,7 +219,7 @@ async function wbPauseAccountAuth(account, kind, detail) {
   const reason = wbScrubText(detail || kind || '401/12153', account).slice(0, 200)
   let until = 0
   const latest = await wbUpdateAccount(account.id, (current) => {
-    if (account.access && current.access && current.access !== account.access) return false
+    if (!wbSameCredentials(current, account) || current.expired) return false
     if (Number(account.loginAt) && Number(current.loginAt) > Number(account.loginAt)) return false
     if (Number(current.authPauseUntil) > now) return false
     until = now + WB_AUTH_PAUSE_MS
@@ -247,11 +251,11 @@ async function wbMarkExpiredOnce(account, reason) {
   try {
     let notify = false
     const latest = await wbUpdateAccount(account.id, (current) => {
-      if (current.access !== account.access) return false
+      if (!wbSameCredentials(current, account)) return false
       notify = !current.expiredNotifiedAt
       current.expired = true
       current.expiredAt = current.expiredAt || Date.now()
-      current.expiredReason = wbScrubText(reason || '登录已过期', account)
+      if (!wbRevokedReason(current.expiredReason)) current.expiredReason = wbScrubText(reason || '登录已过期', account)
       current.expiredNotifiedAt = current.expiredNotifiedAt || Date.now()
       current.heartbeatStopped = true
       current.sessionState = 'revoked'
@@ -294,9 +298,9 @@ async function wbEnsureFresh(account, opts) {
   const current = await wbLoadAccount(account.id)
   if (!current) throw wbErr('账号不存在', { status: 401 })
   const now = Date.now()
-  if (force && account.access && current.access && current.access !== account.access) return current
   if (current.expired === true) return failExpired(current)
   if (wbAuthPaused(current, now)) throw wbAuthPausedError(current, now)
+  if (force && !wbSameCredentials(current, account)) return current
   const near = wbTokenNear(current, now)
   if (!force && !near) return current
   if (!current.refresh) {
@@ -321,7 +325,7 @@ async function wbEnsureFresh(account, opts) {
       // A fresh sign-in saved while the shared renewal failed wins; otherwise concurrent 401s
       // share this one attempt so a rotating refresh token is never spent twice.
       const latest = await wbLoadAccount(current.id)
-      if (latest && current.access && latest.access && latest.access !== current.access) return latest
+      if (latest && !wbSameCredentials(latest, current) && !latest.expired) return latest
       throw e
     }
   }
@@ -346,20 +350,20 @@ async function wbEnsureFresh(account, opts) {
       if (!got || !got.accessToken) throw wbErr('WorkBuddy 没有返回新的访问令牌', { status: 500, bare: true })
       // Merge onto the latest stored copy so fields saved meanwhile (credits, check-in) are kept.
       const next = await wbUpdateAccount(current.id, async (latest) => {
-        if (latest.access !== current.access) return
+        if (!wbSameCredentials(latest, current) || latest.expired) return false
         Object.assign(latest, await wbMergeToken(latest, got), { expired: false, lastError: '', updatedAt: Date.now() })
         for (const key of ['expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt']) delete latest[key]
       })
       if (!next) {
         // A fresh sign-in replaced the credential while this renewal was in flight: keep it.
         const latest = await wbLoadAccount(current.id)
-        if (latest && latest.access && latest.access !== current.access) return latest
+        if (latest && !wbSameCredentials(latest, current) && !latest.expired) return latest
         throw wbErr('账号已移除或无法保存续期结果', { status: 401, accountWriteFailed: true })
       }
       return next
     } catch (e) {
       const latestNow = await wbLoadAccount(current.id)
-      if (latestNow && current.access && latestNow.access && latestNow.access !== current.access) return latestNow
+      if (latestNow && !wbSameCredentials(latestNow, current) && !latestNow.expired) return latestNow
       const signal = wbAuthSignal(e.status, e.code, String(e.said || e.message || ''), e.headers)
       if (wbSignInGone(e) || (signal && signal.gone)) {
         await wbMarkExpired(current, '续期令牌被 WorkBuddy 拒绝：' + (e.said || e.message || ''))
@@ -390,6 +394,7 @@ async function failExpired(account) {
 async function wbNoteAccountError(account, error) {
   try {
     const latest = await wbUpdateAccount(account.id, (current) => {
+      if (!wbSameCredentials(current, account)) return false
       current.lastError = wbScrubText(error && error.message ? error.message : String(error), account)
       current.lastErrorAt = Date.now()
     })
@@ -722,7 +727,7 @@ async function wbSessionPresenceHeaders(account, site, deviceId, includeReport) 
 
 async function wbSessionSave(account, update) {
   return await wbUpdateAccount(account.id, (current) => {
-    if (account.access && current.access && current.access !== account.access) return false
+    if (!wbSameCredentials(current, account) || current.expired) return false
     update(current)
     current.updatedAt = Date.now()
   })
@@ -876,7 +881,7 @@ function wbAccountReadHeaders(site, account) {
 
 /**
  * Reads the catalogue or account status for a build.
- * opts: { base, forwardIdentity, timeoutMs, noRetry }
+ * opts: { base, forwardIdentity, timeoutMs, noRetry, optionalCatalog }
  * Retries HTTP 429 twice (Retry-After or 5 s / 20 s), renews once on an invalid_token 401.
  */
 async function wbRequest(account, method, path, opts) {
@@ -904,12 +909,20 @@ async function wbRequest(account, method, path, opts) {
         for (const key of ['Origin', 'Referer', 'Content-Type', 'X-No-Enterprise-Id']) delete headers[key]
       }
     }
-    if (!options.headers) await wbAttachDeviceToken(headers, requestSite, a)
+    if (!options.headers) await wbAttachDeviceToken(headers, requestSite, path === '/v3/config' ? identityAccount : a)
     const init = { method: method, headers: headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
     const res = await wbHttp(base + path, init, a)
     const env = wbParseEnvelope(res)
     const code = env.code !== undefined ? Number(env.code) : 0
+    // Chat only needs catalogue hints. Let the actual chat challenge the access token.
+    if (options.optionalCatalog && (res.status >= 400 || code)) {
+      const why = env.msg || env.message || (env.error && env.error.message) || ''
+      const signal = wbAuthSignal(res.status, env.code, why, res.headers)
+      if (env.externalRevocation === true || (env.data && env.data.externalRevocation === true)) await wbMarkExpired(a, 'externalRevocation')
+      else if ((signal && signal.gone) || /invalid_grant/i.test(why)) await wbMarkExpired(a, why)
+      throw wbErr('可选模型目录不可用', { status: res.status, code: env.code })
+    }
     if (res.status === 429) {
       if (options.noRetry || rateLimited >= 2) {
         throw wbErr(path + ': 上游限流（HTTP 429），稍后会自动重试', { status: 429, code: env.code, said: env.msg || env.message, limited: true })

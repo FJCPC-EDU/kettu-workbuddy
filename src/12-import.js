@@ -252,6 +252,7 @@ async function wbImportBuild(raw, now, implicitSite) {
     lastError: '',
   }
   if (accessLifeMs > 0) account.accessLifeMs = accessLifeMs
+  if (Number(accessClaims && accessClaims.iat) > 0) account.accessIssuedAt = Number(accessClaims.iat) * 1000
   if (accessExpired && refreshUsable) account.expires = expires // wbEnsureFresh renews near/expired tokens with a refresh token
   if (expired) account.expiredReason = '导入的访问令牌已过期'
   return { account: account }
@@ -307,28 +308,36 @@ async function wbImportMerge(parsed) {
     const now = Date.now()
     let account
     if (hit) {
-      account = Object.assign({}, hit)
-      // Keep local facts (credits, check-in, streak, identity, id, createdAt); refresh credentials from the file.
-      if (cand.access) account.access = cand.access
-      if (cand.refresh) account.refresh = cand.refresh
-      if (cand.expires) account.expires = cand.expires
-      if (cand.refreshExpiresAt) account.refreshExpiresAt = cand.refreshExpiresAt
-      if (cand.uid) account.uid = cand.uid
-      if (cand.name && (!hit.name || hit.name === hit.uid || hit.name === wbSite(hit.site).nameZh)) account.name = cand.name
-      if (cand.enterpriseId) account.enterpriseId = cand.enterpriseId
-      if (cand.enterpriseName) account.enterpriseName = cand.enterpriseName
-      if (cand.domain) account.domain = cand.domain
-      if (cand.tokenType) account.tokenType = cand.tokenType
-      if (cand.accessLifeMs) account.accessLifeMs = cand.accessLifeMs
-      account.loginAt = now
-      account.expired = cand.expired === true
-      if (cand.expired === true) account.expiredReason = cand.expiredReason || '导入的访问令牌已过期'
-      else { delete account.expiredReason; delete account.expiredAt; delete account.expiredNotifiedAt }
-      account.lastError = ''
-      delete account.aheadFails
-      delete account.aheadRetryAt
-      await wbSaveAccount(account)
-      await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
+      const changed = cand.access !== hit.access || !!(cand.refresh && cand.refresh !== hit.refresh)
+      const older = cand.accessIssuedAt && hit.accessIssuedAt && cand.accessIssuedAt < Math.floor(hit.accessIssuedAt / 1000) * 1000
+      if (changed && (older || (cand.expired && !hit.expired) || (hit.expired && cand.refresh && cand.refresh === hit.refresh))) {
+        parsed.errors.push('已跳过旧凭据，请使用新的登录凭据')
+        continue
+      }
+      const fields = {}
+      if (changed) {
+        // Keep access and refresh from one session, including their own expiry dates.
+        Object.assign(fields, { refresh: cand.refresh, refreshExpiresAt: cand.refreshExpiresAt, loginAt: now, expired: cand.expired, lastError: '' })
+        if (cand.access !== hit.access) Object.assign(fields, { access: cand.access, expires: cand.expires, accessIssuedAt: cand.accessIssuedAt || 0, accessLifeMs: cand.accessLifeMs || 0 })
+      }
+      if (cand.uid) fields.uid = cand.uid
+      if (cand.name && (!hit.name || hit.name === hit.uid || hit.name === wbSite(hit.site).nameZh)) fields.name = cand.name
+      if (cand.enterpriseId) fields.enterpriseId = cand.enterpriseId
+      if (cand.enterpriseName) fields.enterpriseName = cand.enterpriseName
+      if (cand.domain) fields.domain = cand.domain
+      if (cand.tokenType) fields.tokenType = cand.tokenType
+      account = await wbUpdateAccount(hit.id, (latest) => {
+        if (!wbSameCredentials(latest, hit)) return false
+        Object.assign(latest, fields, { updatedAt: now })
+        if (!changed) return
+        for (const key of ['expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt', 'heartbeatStopped', 'sessionState', 'nextHeartbeatAt', 'sessionReportedFp']) delete latest[key]
+        if (cand.expired) latest.expiredReason = cand.expiredReason
+      })
+      if (!account) {
+        parsed.errors.push('未能更新账号，请核对登录状态')
+        continue
+      }
+      if (changed && !account.expired) await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
       seen.add(account.id)
       updated.push(account)
     } else {

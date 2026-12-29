@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
+import { loadPlugin, makeAccount, storageWithAccounts, apiResponse, fakeJwt } from './helpers.mjs'
 
 const now = Date.now(), hour = 3600000
 const accounts = [0, 1, 2].map(i => makeAccount({ id: 'a' + i, uid: 'u' + i, name: 'Account ' + i, access: 'secret-access-' + i, refresh: 'secret-refresh-' + i, expires: now + 86400000 }))
@@ -313,4 +313,97 @@ test('disabled accounts are skipped by routing, all-disabled returns clear error
   })
   assert.equal(allOff.status, 503)
   assert.equal(users(q).length, 0)
+})
+
+const challenge = { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' }
+const revoked = { status: 401, headers: {}, body: JSON.stringify({ code: 12153, msg: 'refresh token failed:idsvc token: invalid_grant: refresh token revoked' }) }
+
+test('same-turn optional config 401 cannot spend a refresh token or drain four accounts', async () => {
+  const list = [...accounts, makeAccount({ id: 'a3', uid: 'u3' })]
+  const seen = new Set()
+  let refreshes = 0
+  const p = await boot('smart', { fetch: async (url, init) => {
+    if (url.endsWith('/v3/config')) {
+      const uid = init.headers['X-User-Id']
+      if (seen.has(uid)) return challenge
+      seen.add(uid)
+    }
+    if (url.endsWith('/auth/token/refresh')) { refreshes++; return revoked }
+    return apiResponse({})
+  } }, list)
+  const statuses = []
+  for (let i = 0; i < 9; i++) {
+    statuses.push((await send(p, i, { model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'same question' }] })).status)
+    p.clock.now += 6000
+  }
+  assert.deepEqual({ statuses, refreshes, expired: list.filter(a => p.store.get('account:' + a.id).expired).length },
+    { statuses: Array(9).fill(200), refreshes: 0, expired: 0 })
+  assert.equal(seen.size, 1)
+  assert.equal(new Set(users(p)).size, 1)
+})
+
+test('explicit config revocation survives a generic route error and identical import; fresh credentials restore chat', async () => {
+  const a = accounts[0]
+  let refused = true
+  const p = await boot('smart', { fetch: async url => refused && url.endsWith('/v3/config') ? revoked : apiResponse({}) }, [a])
+  const stored = () => p.store.get('account:' + a.id)
+  const routing = () => p.store.get('prefs').routing.accounts[a.id]
+  const reimport = async data => p.sendFromPanel({ type: 'account.import', kind: 'file', text: JSON.stringify(data) }, m => m.type === 'snapshot' && m.saved === 'account.import')
+  assert.equal((await send(p, 'gone')).status, 401)
+  assert.equal(users(p).length, 0)
+  assert.match(stored().expiredReason, /invalid_grant/)
+  assert.equal(routing().autoDisabled, true)
+  await reimport(a)
+  assert.equal(stored().expired, true)
+  assert.equal(routing().autoDisabled, true)
+  refused = false
+  await reimport({ uid: a.uid, site: a.site, access: 'replacement-access-token' })
+  assert.equal(stored().refresh, '')
+  assert.equal(stored().refreshExpiresAt, 0)
+  assert.equal(stored().expired, false)
+  assert.equal(stored().heartbeatStopped, undefined)
+  assert.equal(routing().enabled, true)
+  assert.equal((await send(p, 'back')).status, 200)
+})
+
+test('chat challenge still renews once after optional config challenge and preserves the rotated pair', async () => {
+  let opens = 0, renewals = 0
+  const p = await boot('smart', {
+    fetch: async url => {
+      if (url.endsWith('/v3/config')) return challenge
+      if (url.endsWith('/auth/token/refresh')) {
+        renewals++
+        return apiResponse({ accessToken: 'new-access-token', refreshToken: 'rotated-refresh-token', expiresIn: 3600 })
+      }
+      return apiResponse({})
+    },
+    open: async () => ++opens === 1 ? { ...challenge, handle: 'denied' } : { status: 200, handle: 'up' },
+    read: async handle => ({ data: handle === 'denied' ? '{}' : sse({}), done: true })
+  }, [accounts[0]])
+  assert.equal((await send(p, 'renew')).status, 200)
+  assert.equal(opens, 2)
+  assert.equal(renewals, 1)
+  assert.equal(p.store.get('account:a0').refresh, 'rotated-refresh-token')
+})
+
+test('a late revoked response cannot disable an imported refresh rotation with unchanged access', async () => {
+  let release
+  const a = { ...accounts[0], accessIssuedAt: now }
+  const p = await boot('smart', {
+    fetch: async url => url.endsWith('/auth/token/refresh') ? new Promise(resolve => { release = resolve }) : apiResponse({}),
+    open: async () => release ? { status: 200, handle: 'up' } : { ...challenge, handle: 'denied' },
+    read: async handle => ({ data: handle === 'denied' ? '{}' : sse({}), done: true })
+  }, [a])
+  const pending = send(p, 'rotate')
+  await p.waitFor(() => release)
+  const reimport = data => p.sendFromPanel({ type: 'account.import', kind: 'file', text: JSON.stringify(data) }, m => m.type === 'snapshot' && m.saved === 'account.import')
+  await reimport({ ...a, refresh: 'replacement-refresh-token' })
+  release(revoked)
+  assert.equal((await pending).status, 200)
+  const sec = Math.floor(now / 1000)
+  await reimport({ ...a, access: fakeJwt({ iat: sec - 600, exp: sec + 3600 }) })
+  const stored = p.store.get('account:a0')
+  assert.equal(stored.refresh, 'replacement-refresh-token')
+  assert.equal(stored.expired, false)
+  assert.equal(p.store.get('prefs')?.routing?.accounts?.a0?.autoDisabled, undefined)
 })

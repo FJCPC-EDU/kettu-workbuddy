@@ -1584,7 +1584,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
   let catalog = null
   try {
-    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true })
+    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true, optionalCatalog: true })
     const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
     await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))
     const cli = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
