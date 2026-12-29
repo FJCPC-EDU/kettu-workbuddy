@@ -1,0 +1,20 @@
+/* Shared layout scale for the main panel and the Live Usage sidebar. */
+:root {
+  --s-1: 2px;
+  --s-2: 4px;
+  --s-3: 6px;
+  --s-4: 8px;
+  --s-5: 12px;
+  --s-6: 16px;
+  --s-8: 24px;
+  --wb-card-pad: var(--s-6);
+  --wb-card-gap: var(--s-6);
+  --h-1: calc(26px * var(--ui-scale, 1));
+  --h-2: calc(32px * var(--ui-scale, 1));
+}
+
+@media (max-width: 680px) {
+  :root {
+    --wb-card-pad: var(--s-5);
+  }
+}

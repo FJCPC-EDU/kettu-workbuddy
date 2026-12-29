@@ -9,8 +9,7 @@
  *   - blue accent (#4c8dff dark / #3b82f6 light) only for primary actions, selection,
  *     primary metrics and progress fills; semantic green / amber / red for states; the
  *     data palette (blue, purple, teal, orange, pink, yellow) only for charts / tags;
- *   - generous vertical rhythm: 16–18px card padding, 12–16px gaps between cards,
- *     18–24px between sections, so the page breathes;
+ *   - shared spacing and control sizes from ui-tokens.css;
  *   - numbers are tabular, ids / times / endpoints are monospace.
  * Class names are the contract with panel.js; the look lives here. */
 
@@ -59,9 +58,6 @@
   --wb-c-yellow: #eab308;
 
   /* control heights */
-  --h-1: calc(26px * var(--ui-scale, 1));
-  --h-2: calc(32px * var(--ui-scale, 1));
-  --h-3: calc(36px * var(--ui-scale, 1));
   --head-h: calc(58px * var(--ui-scale, 1));
   --tabs-h: calc(48px * var(--ui-scale, 1));
 
@@ -69,20 +65,6 @@
   --r-1: 8px;
   --r-2: 14px;
   --r-3: 999px;
-
-  /* spacing scale */
-  --s-1: 2px;
-  --s-2: 4px;
-  --s-3: 6px;
-  --s-4: 8px;
-  --s-5: 12px;
-  --s-6: 16px;
-  --s-8: 24px;
-
-  /* vertical spacing: breathing room between blocks and inside rows */
-  --s-v1: 10px;
-  --s-v2: 14px;
-  --s-v3: 20px;
 
   /* type scale */
   --fs-micro: calc(11px * var(--ui-scale, 1));
@@ -287,8 +269,8 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--h-2);
+  height: var(--h-2);
   flex: none;
   padding: 0;
   border: 1px solid var(--wb-border);
@@ -334,7 +316,7 @@ select {
   display: inline-flex;
   align-items: center;
   gap: var(--s-3);
-  height: 32px;
+  height: var(--h-2);
   flex: none;
   padding: 0 var(--s-5);
   border: 1px solid transparent;
@@ -446,13 +428,13 @@ select {
 
 main {
   flex: 1;
-  padding: var(--s-8) var(--s-6) 44px;
+  padding: var(--s-8) var(--s-6) var(--s-8);
 }
 
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: var(--wb-card-gap);
   min-width: 0;
 }
 
@@ -460,22 +442,27 @@ main {
 .panel > div:not([class]) {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--wb-card-gap);
   min-width: 0;
+}
+
+/* Stacks own the gap below headings. Give each new section more room above. */
+:is(.panel, .panel > div:not([class])) > :is(.section-title, .section-head):not(:first-child) {
+  margin-top: var(--s-4);
 }
 
 .section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-4);
+  gap: var(--s-4) var(--s-5);
   flex-wrap: wrap;
 }
 
 .section-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-4);
   margin: 0;
   color: var(--wb-fg);
   font-size: calc(14px * var(--ui-scale, 1));
@@ -496,7 +483,7 @@ main {
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .stats.stats-5 {
@@ -506,9 +493,9 @@ main {
 .stat {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--s-2);
   min-width: 0;
-  padding: 14px 16px 15px;
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: var(--r-2);
   background: var(--wb-surface);
@@ -623,7 +610,7 @@ main {
   justify-content: center;
   gap: 7px;
   height: var(--h-2);
-  padding: 0 14px;
+  padding: 0 var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 9px;
   background: var(--wb-surface);
@@ -683,8 +670,8 @@ main {
 }
 
 .btn.small {
-  height: 28px;
-  padding: 0 10px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border-radius: 8px;
   font-size: var(--fs-sm);
 }
@@ -726,7 +713,7 @@ main {
 }
 
 .seg .btn {
-  height: 26px;
+  height: var(--h-1);
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -776,7 +763,7 @@ main {
 /* ---- cards ---- */
 
 .card {
-  padding: 16px 18px;
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: var(--r-2);
   background: var(--wb-surface);
@@ -785,7 +772,7 @@ main {
 .cards {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--wb-card-gap);
 }
 
 /* ---- badges: soft pills with a status dot ---- */
@@ -847,7 +834,6 @@ main {
 /* ---- account card ---- */
 
 .account-card {
-  padding: 16px 18px 15px;
   transition: border-color 0.12s ease;
 }
 
@@ -875,7 +861,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-3) var(--s-6);
-  margin-top: 10px;
+  margin-top: var(--s-5);
   color: var(--wb-fg-2);
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
@@ -902,8 +888,8 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-3) var(--s-4);
-  margin-top: 14px;
-  padding-top: 12px;
+  margin-top: var(--s-5);
+  padding-top: var(--s-5);
   border-top: 1px solid var(--border-subtle, var(--wb-border));
   color: var(--wb-fg-3);
   font-size: var(--fs-sm);
@@ -990,7 +976,7 @@ main {
   justify-content: space-between;
   gap: var(--s-4);
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin-top: var(--s-5);
   padding: 9px 12px;
   border: 1px solid color-mix(in srgb, var(--wb-bad) 32%, transparent);
   border-radius: 10px;
@@ -1004,7 +990,7 @@ main {
 
 
 .account-model-limits {
-  margin-top: 10px;
+  margin-top: var(--s-5);
   padding: 9px 12px;
   border: 1px solid var(--wb-border);
   border-radius: 10px;
@@ -1076,8 +1062,8 @@ main {
 .account-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-3);
-  margin-top: 14px;
+  gap: var(--s-4);
+  margin-top: var(--s-6);
 }
 
 .account-card.routing-disabled {
@@ -1152,7 +1138,7 @@ main {
 }
 
 .login-url {
-  margin-top: var(--s-4);
+  margin-top: var(--s-5);
   padding: 9px 12px;
   border: 1px solid var(--wb-border);
   border-radius: 9px;
@@ -1168,7 +1154,7 @@ main {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-top: var(--s-4);
+  margin-top: var(--s-5);
   color: var(--wb-fg-2);
   font-size: var(--fs-sm);
 }
@@ -1227,14 +1213,14 @@ main {
 .action-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 10px;
+  gap: var(--s-4);
 }
 
 .action-btn {
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 40px;
+  height: var(--h-2);
   padding: 0 12px;
   border: 1px solid var(--wb-border);
   border-radius: 11px;
@@ -1286,7 +1272,7 @@ main {
 
 .inline-form {
   display: flex;
-  gap: var(--s-3);
+  gap: var(--s-4);
   align-items: center;
 }
 
@@ -1309,7 +1295,7 @@ main {
 }
 
 .job-msg {
-  margin: 10px 0 0;
+  margin: var(--s-5) 0 0;
   color: var(--wb-fg-2);
   font-size: var(--fs-sm);
   line-height: 1.55;
@@ -1319,7 +1305,7 @@ main {
 .result-list {
   display: flex;
   flex-direction: column;
-  margin-top: 12px;
+  margin-top: var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 11px;
   overflow: hidden;
@@ -1329,7 +1315,7 @@ main {
   display: flex;
   align-items: flex-start;
   gap: var(--s-4);
-  padding: 10px 12px;
+  padding: var(--s-5);
   background: var(--wb-surface);
   font-size: var(--fs-sm);
 }
@@ -1398,8 +1384,7 @@ main {
 .provider-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 18px;
+  gap: var(--s-5);
 }
 
 .provider-card .provider-head {
@@ -1477,7 +1462,7 @@ main {
 /* ---- notes ---- */
 
 .note {
-  padding: 12px 14px;
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: 12px;
   background: var(--wb-surface);
@@ -1518,15 +1503,15 @@ main {
 .pref-card {
   display: flex;
   flex-direction: column;
-  padding: 0 18px;
+  padding: var(--s-2) var(--wb-card-pad);
 }
 
 .pref-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-6);
-  padding: 15px 0;
+  gap: var(--s-4) var(--s-6);
+  padding: var(--s-5) 0;
 }
 
 .pref-row + .pref-row {
@@ -1602,7 +1587,7 @@ main {
 .routing-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--s-5);
 }
 
 .routing-card .hint {
@@ -1612,12 +1597,12 @@ main {
 .route-modes {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s-4);
 }
 
 .route-modes .btn {
-  height: 28px;
-  padding: 0 11px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 1px solid var(--wb-border);
   border-radius: 999px;
   background: var(--wb-surface);
@@ -1642,7 +1627,7 @@ main {
   display: flex;
   align-items: center;
   gap: var(--s-4);
-  margin-top: var(--s-2);
+  margin: var(--s-2) 0 0;
   color: var(--wb-fg-3);
   font-size: var(--fs-micro);
   font-weight: 650;
@@ -1737,7 +1722,7 @@ main {
   flex: none;
   width: 100%;
   height: 30px;
-  margin-top: var(--s-2);
+  margin-top: var(--s-4);
   font-size: var(--fs-sm);
 }
 
@@ -1761,8 +1746,8 @@ main {
 .mp {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px;
+  gap: var(--s-5);
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: 12px;
   background: var(--wb-canvas);
@@ -1788,15 +1773,11 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
-.mp-hint {
-  margin: calc(var(--s-2) * -1) 0 0;
-}
-
 .mp-search {
   display: flex;
   align-items: center;
   gap: var(--s-3);
-  height: 34px;
+  height: var(--h-2);
   padding: 0 6px 0 11px;
   border: 1px solid var(--wb-border);
   border-radius: 9px;
@@ -1831,8 +1812,8 @@ main {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: var(--h-1);
+  height: var(--h-1);
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -1849,13 +1830,13 @@ main {
 .mp-filters {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s-4);
   flex-wrap: wrap;
 }
 
 .mp-tab {
-  height: 26px;
-  padding: 0 10px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
@@ -1883,19 +1864,19 @@ main {
 .mp-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 
 .mp-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--s-6);
 }
 
 .mp-group {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: var(--s-4);
 }
 
 .mp-dev {
@@ -1920,7 +1901,7 @@ main {
 .mp-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: var(--s-4);
 }
 
 .mp-pill {
@@ -1928,8 +1909,8 @@ main {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  height: 28px;
-  padding: 0 10px;
+  height: var(--h-1);
+  padding: 0 var(--s-4);
   border: 1px solid var(--wb-border);
   border-radius: 999px;
   background: var(--wb-surface);
@@ -2049,7 +2030,7 @@ main {
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  height: 26px;
+  height: var(--h-1);
   padding: 0 8px;
   border: 0;
   border-radius: 7px;
@@ -2080,7 +2061,7 @@ main {
   grid-template-columns: 64px 8px minmax(0, 1fr);
   align-items: baseline;
   gap: 9px;
-  padding: 10px 16px;
+  padding: var(--s-5) var(--wb-card-pad);
   font-size: var(--fs-sm);
 }
 
@@ -2200,7 +2181,7 @@ main {
 
 .live-card {
   min-width: 0;
-  padding: 16px 18px;
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: var(--r-2);
   background: var(--wb-surface);
@@ -2211,8 +2192,8 @@ main {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  margin-bottom: 14px;
+  gap: var(--s-4) var(--s-5);
+  margin-bottom: var(--s-5);
 }
 
 .live-card-title-wrap {
@@ -2302,7 +2283,7 @@ main {
   flex-direction: column;
   gap: var(--s-2);
   min-width: 0;
-  padding: 11px 11px 10px;
+  padding: var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 11px;
   background: var(--wb-canvas);
@@ -2411,7 +2392,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-3) var(--s-5);
-  margin-top: 14px;
+  margin-top: var(--s-5);
   color: var(--wb-fg-2);
   font-family: var(--wb-mono);
   font-size: var(--fs-micro);
@@ -2484,7 +2465,7 @@ main {
 .live-kpi {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--wb-card-gap);
   min-width: 0;
 }
 
@@ -2493,7 +2474,7 @@ main {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  padding: 12px 13px;
+  padding: var(--wb-card-pad);
   border: 1px solid var(--wb-border);
   border-radius: 12px;
   background: var(--wb-surface);
@@ -2549,7 +2530,7 @@ main {
 .live-overview {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--wb-card-gap);
 }
 
 .live-chart-legend {
@@ -2796,7 +2777,7 @@ main {
 .live-timing-list {
   display: flex;
   flex-direction: column;
-  margin-top: 14px;
+  margin-top: var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 11px;
   overflow: hidden;
@@ -2808,7 +2789,7 @@ main {
   align-items: center;
   gap: var(--s-4);
   min-width: 0;
-  padding: 9px 12px;
+  padding: var(--s-4) var(--s-5);
   font-size: var(--fs-micro);
 }
 
@@ -2941,7 +2922,7 @@ main {
   grid-template-columns: 8px minmax(100px, 1.25fr) 62px 58px 46px minmax(95px, 1.2fr) minmax(90px, 1.5fr) 92px 64px;
   align-items: center;
   gap: var(--s-4);
-  padding: 10px 16px;
+  padding: var(--s-5) var(--wb-card-pad);
   font-size: var(--fs-sm);
   line-height: 1.5;
 }
@@ -3044,8 +3025,8 @@ main {
 .live-detail {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: var(--s-3) var(--s-6);
-  padding: 12px 16px 14px calc(16px + 15px);
+  gap: var(--s-4) var(--s-6);
+  padding: var(--s-5) var(--wb-card-pad) var(--s-6) calc(var(--wb-card-pad) + var(--s-6));
   border-top: 1px solid var(--border-subtle, var(--wb-border));
   background: var(--wb-sunken);
   color: var(--wb-fg-2);
@@ -3076,10 +3057,6 @@ main {
     display: none;
   }
 
-  .live-kpi {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
   /* Seven tiles in four columns: the last one takes the free pair so no cell stays empty. */
   .live-kpi > :last-child {
     grid-column: span 2;
@@ -3108,15 +3085,11 @@ main {
   }
 
   main {
-    padding: var(--s-6) var(--s-5) 36px;
+    padding-inline: var(--s-5);
   }
 
   .job-banner {
     margin: var(--s-4) var(--s-5) 0;
-  }
-
-  .panel {
-    gap: 18px;
   }
 
   .stats.stats-5 {
@@ -3125,15 +3098,6 @@ main {
 
   .stats.stats-5 > :last-child {
     grid-column: span 2;
-  }
-
-  .card,
-  .live-card {
-    padding: 14px;
-  }
-
-  .pref-card {
-    padding: 0 14px;
   }
 
   .pref-row {
@@ -3146,10 +3110,6 @@ main {
 
   .pref-inline .input {
     flex: 1 1 100%;
-  }
-
-  .mp {
-    padding: 12px;
   }
 
   .mp-filters {
@@ -3173,7 +3133,6 @@ main {
   .live-row {
     grid-template-columns: 8px minmax(0, 1fr) 62px 54px 44px;
     gap: var(--s-2) var(--s-3);
-    padding: 10px 12px;
   }
 
   .live-route {
@@ -3189,7 +3148,7 @@ main {
   }
 
   .live-detail {
-    padding: 12px;
+    padding-inline: var(--wb-card-pad);
   }
 
   .live-flow {
@@ -3210,10 +3169,6 @@ main {
   .live-kpi {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
-  }
-
-  .live-kpi-item {
-    padding: 10px 12px;
   }
 
   .live-kpi-value {
@@ -3294,14 +3249,14 @@ main {
 .key-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s-5);
 }
 
 .key-form {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-4);
 }
 
 .key-form .input {
@@ -3319,13 +3274,13 @@ main {
 .nonchat-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s-5);
 }
 
 .nc-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--s-5);
 }
 
 .nc-group-title {
@@ -3334,24 +3289,28 @@ main {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  margin-bottom: 4px;
+  margin-bottom: var(--s-4);
 }
 
 .nc-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s-4);
 }
 
 .nc-pill {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+  gap: var(--s-2) var(--s-3);
+  padding: var(--s-2) var(--s-4);
   border: 1px solid var(--wb-border);
   border-radius: 8px;
   background: var(--wb-surface);
   font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 
 .nc-id {
@@ -3371,16 +3330,11 @@ main {
 /* ---- 0.4.24: routing, usage tab, import, UA, media cards ---- */
 
 /* Tasks: automatic task rows (title + switch + time + next run) are compact single rows */
-.auto-card {
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
-
 .auto-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 0;
+  gap: var(--s-4);
+  padding: var(--s-5) 0;
   border-radius: 10px;
 }
 
@@ -3406,7 +3360,7 @@ main {
 }
 
 .auto-row .pref-desc {
-  margin-top: 2px;
+  margin-top: var(--s-2);
   font-size: var(--fs-micro);
   line-height: 1.45;
 }
@@ -3422,7 +3376,7 @@ main {
   flex: 0 1 128px;
   width: 128px;
   max-width: 38vw;
-  height: 28px;
+  height: var(--h-2);
   padding: 0 8px;
   font-family: var(--wb-mono);
   font-size: var(--fs-sm);
@@ -3444,10 +3398,6 @@ main {
 
 /* Options: whole option is a clickable chip button; on = lit green (theme success) */
 /* Routing: tight rows with the account UA tag at the right */
-.routing-card {
-  gap: 10px;
-}
-
 .route-account {
   flex-wrap: nowrap;
   gap: var(--s-3);
@@ -3540,7 +3490,7 @@ main {
 .route-manual-select {
   flex: 0 1 220px;
   min-width: 0;
-  height: 28px;
+  height: var(--h-2);
   font-size: var(--fs-sm);
 }
 
@@ -3550,7 +3500,6 @@ main {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  margin-top: -3px;
   color: var(--wb-fg-3);
   font-family: var(--wb-mono);
   font-size: 10px;
@@ -3579,8 +3528,7 @@ main {
 .live-limit-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
+  gap: var(--s-4);
 }
 
 .live-limit-row {
@@ -3607,7 +3555,7 @@ main {
 .live-limit-input {
   flex: 0 0 84px;
   width: 84px;
-  height: 28px;
+  height: var(--h-2);
   padding: 0 8px;
   font-family: var(--wb-mono);
   font-size: var(--fs-sm);
@@ -3628,14 +3576,14 @@ main {
 .import-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s-5);
 }
 
 .import-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 
 .import-fallback-note {
@@ -3665,11 +3613,8 @@ main {
 }
 
 .provider-refresh {
-  height: 24px;
-  padding: 0 8px;
   border: 1px solid var(--wb-border);
   border-radius: 999px;
-  font-size: var(--fs-micro);
 }
 
 .provider-refresh.spinning .icon svg {
@@ -3699,13 +3644,13 @@ main {
 .usage-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--wb-card-gap);
 }
 
 .usage-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--s-5);
   min-width: 0;
 }
 
@@ -3721,14 +3666,14 @@ main {
 .usage-bars {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: var(--s-5);
   min-width: 0;
 }
 
 .usage-bar-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--s-2);
   min-width: 0;
 }
 
@@ -3821,8 +3766,7 @@ main {
 .usage-source {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: var(--s-5);
 }
 
 .usage-source-head {
@@ -3855,7 +3799,7 @@ main {
 
 .usage-kinds th,
 .usage-kinds td {
-  padding: 6px 6px;
+  padding: var(--s-4) var(--s-3);
   border-bottom: 1px solid var(--border-subtle, var(--wb-border));
   text-align: right;
   white-space: nowrap;
@@ -3960,16 +3904,22 @@ main {
   font-size: var(--fs-micro);
 }
 
-.nc-list-state {
-  margin-top: 8px;
+.access-card,
+.device-token-card {
+  padding-bottom: var(--s-5);
 }
 
-.access-card {
-  gap: 0;
+.device-token-card > .hint + .hint,
+.device-token-card > .btn {
+  margin-top: var(--s-4);
+}
+
+.device-token-card > .btn {
+  align-self: flex-start;
 }
 
 .access-block {
-  padding: 12px 0 14px;
+  padding: var(--s-6) 0;
   border-top: 1px solid var(--border-subtle, var(--wb-border));
 }
 
@@ -3977,25 +3927,51 @@ main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--s-4);
+  margin-top: var(--s-5);
 }
 
-.access-key-input {
+.access-key-input,
+.access-lanip-input {
   flex: 1 1 240px;
   font-family: var(--wb-mono);
   font-size: var(--fs-sm);
 }
 
+.access-lanips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-4);
+  margin-top: var(--s-5);
+}
+
+.access-lanips-label {
+  color: var(--wb-fg-2);
+  font-size: var(--fs-sm);
+}
+
+.btn.access-lanip-chip {
+  height: auto;
+  min-height: var(--h-1);
+  padding: 3px 9px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.access-lanip-chip.ghost {
+  border-color: var(--wb-border);
+}
+
 .access-kv {
-  margin-top: 4px;
+  margin-top: var(--s-4);
 }
 
 .access-kv dd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--s-4);
   flex-wrap: wrap;
 }
 
@@ -4020,22 +3996,23 @@ main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--s-4) var(--s-5);
   flex-wrap: wrap;
-  margin-top: 14px;
-  padding-top: 12px;
+  margin-top: var(--s-6);
+  padding-top: var(--s-6);
   border-top: 1px solid var(--border-subtle, var(--wb-border));
 }
 
 .access-host-switch {
   display: inline-flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: var(--s-4);
 }
 
 .access-endpoints {
   display: flex;
   flex-direction: column;
-  margin-top: 10px;
+  margin-top: var(--s-5);
   border: 1px solid var(--wb-border);
   border-radius: 11px;
   overflow: hidden;
@@ -4044,8 +4021,8 @@ main {
 .access-ep {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 11px;
+  gap: var(--s-4);
+  padding: var(--s-4) var(--s-5);
   font-size: var(--fs-sm);
 }
 
@@ -4097,40 +4074,40 @@ main {
   }
 }
 
-.task-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.task-account { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
-.task-account-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.task-actions { display: flex; gap: var(--s-4); flex-wrap: wrap; }
+.task-account { display: flex; flex-direction: column; gap: var(--s-5); }
+.task-account-head { display: flex; align-items: baseline; gap: var(--s-4); flex-wrap: wrap; }
 .task-account-name { font-weight: 600; }
 .task-account-site, .task-account-at { color: var(--muted, #7a7a7a); font-size: 12px; }
-.task-card { border: 1px solid var(--line, #e4e4e4); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.task-card { border: 1px solid var(--line, #e4e4e4); border-radius: 10px; padding: var(--s-5); display: flex; flex-direction: column; gap: var(--s-4); }
 .task-card.is-done { opacity: .72; }
-.task-card-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.task-card-head { display: flex; justify-content: space-between; gap: var(--s-4); align-items: baseline; flex-wrap: wrap; }
 .task-name { font-weight: 600; }
 .task-reward { color: var(--accent, #b36b00); font-size: 12px; white-space: nowrap; }
 .task-desc { color: var(--muted, #6d6d6d); font-size: 12px; }
 .task-progress { font-size: 12px; color: var(--muted, #6d6d6d); }
 .task-action { align-self: flex-start; }
 .task-done-toggle { align-self: flex-start; }
-.task-hide-note { margin-top: 8px; }
+.task-hide-note { margin-top: var(--s-4); }
 
-#panel-tasks .task-account { padding: 6px 8px; margin: 4px 0; overflow-wrap: anywhere; }
-#panel-tasks .task-card { padding: 6px 8px; gap: 3px; }
-#panel-tasks .task-actions { gap: 4px; margin: 4px 0; }
-#panel-tasks .task-section, #panel-tasks .section-title { margin-top: 12px; }
-.task-stack { display: grid; gap: 4px; margin: 4px 0; }
-.task-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 4px 6px; min-height: 32px; border-bottom: 1px solid var(--line); }
+#panel-tasks .task-account { padding: var(--s-3) var(--s-4); margin: var(--s-2) 0; overflow-wrap: anywhere; }
+#panel-tasks .task-card { padding: var(--s-3) var(--s-4); gap: 3px; }
+#panel-tasks .task-actions { gap: var(--s-2); margin: var(--s-2) 0; }
+#panel-tasks .task-section, #panel-tasks .section-title { margin-top: var(--s-5); }
+.task-stack { display: grid; gap: var(--s-2); margin: var(--s-2) 0; }
+.task-line { display: flex; gap: var(--s-3); align-items: center; flex-wrap: wrap; padding: var(--s-2) var(--s-3); min-height: var(--h-2); border-bottom: 1px solid var(--line); }
 .task-line strong, .task-account-head strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-line .hint { margin: 0; flex: 1; overflow-wrap: anywhere; }
 .task-search { width: 100%; box-sizing: border-box; }
 .task-card-head { flex-wrap: wrap; }
 #panel-tasks .task-reward { white-space: normal; }
 
-#panel-tasks .task-fold { flex: 1; justify-content: flex-start; text-align: left; padding: 7px 9px; border-radius: 6px; }
-#panel-tasks .auto-card { gap: 14px; padding-block: 16px; }
-#panel-tasks .auto-row { padding-block: 6px; }
-#panel-tasks .auto-row-next { margin-top: 10px; }
-#panel-tasks .auto-row .pref-desc { margin-top: 6px; }
-#panel-tasks .task-line { flex-wrap: nowrap; padding-block: 8px; }
+#panel-tasks .task-fold { flex: 1; justify-content: flex-start; text-align: left; padding: var(--s-4) var(--s-5); border-radius: 6px; }
+#panel-tasks .auto-card { gap: var(--s-6); padding-block: var(--s-6); }
+#panel-tasks .auto-row { padding-block: var(--s-3); }
+#panel-tasks .auto-row-next { margin-top: var(--s-5); }
+#panel-tasks .auto-row .pref-desc { margin-top: var(--s-3); }
+#panel-tasks .task-line { flex-wrap: nowrap; padding-block: var(--s-4); }
 #panel-tasks .task-line strong { max-width: 40%; }
 #panel-tasks .task-line button { flex-shrink: 0; }
-#panel-tasks .travel-section { margin-block: 16px; }
+#panel-tasks .travel-section { margin-block: var(--s-6); }
