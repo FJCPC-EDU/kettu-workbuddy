@@ -54,6 +54,19 @@ async function wbRewardSubmit(a, msg, result) {
   const keys = Object.keys(item)
   const matches = fresh.items.filter(i => Object.keys(i).length === keys.length && keys.every(k => i[k] === item[k]))
   if (fresh.blocked || matches.length !== 1) throw wbErr(fresh.error || '资格或费用已变化，请重新核对')
+  const selected = action === 'depart' ? wbRandomDestination(fresh.items) : item
+  return wbRewardExecute(a, row, section, selected, day, result)
+}
+
+function wbRandomDestination(items) {
+  const destinations = items.filter(i => i.action === 'depart')
+  return destinations[wbRandomInt(0, destinations.length - 1)]
+}
+
+async function wbRewardExecute(a, row, section, source, day, result) {
+  // Marking pending removes the action from the display row. Keep the receipt independent.
+  const item = { ...source }
+  const fresh = row.sections[section]
   const { path, base, body } = await wbRewardRequest(a, item)
   await wbRewardGap()
   if (day !== wbDay() || (item.expiresAt && item.expiresAt <= Date.now())) throw wbErr('已跨日或活动已结束，请刷新')
@@ -77,14 +90,17 @@ async function wbRewardSubmit(a, msg, result) {
   if (failure) result.errors.push(wbTaskText(failure.status === 429 ? '上游限流，请稍后刷新' : failure.message, a))
   if (after.pending.includes(item)) result.pending++
   if (after.blocked && after.error) result.errors.push(after.error)
-  if (failure) return
+  if (failure) {
+    result.stopped = failure.restricted || failure.signInGone || [401, 429].includes(failure.status) || Number(failure.code) === 12153
+    return
+  }
   const prize = data?.prize || data || {}
   const name = wbTaskText(data?.prize_name || prize.name || data?.buddy?.name || data?.buddies?.[0]?.name, a)
   const address = [data, prize].some(p => p && (p.need_address || p.require_address || /physical|实物/i.test(p.prize_type || p.type)))
   result.notice = [result.pending ? '已提交' : '已回查确认', name, address && '实物奖励请到官方客户端填写收货地址'].filter(Boolean).join(' · ')
   if (!result.pending && !data?.already_claimed) {
     result.credit = wbTaskNumber(data?.reward_credit ?? data?.credit)
-    if (result.credit === null && ['arrival', 'gift', 'compensation'].includes(action)) result.unknownCredit++
+    if (result.credit === null && ['arrival', 'gift', 'compensation'].includes(item.action)) result.unknownCredit++
   }
 }
 
@@ -97,4 +113,62 @@ function wbRewardMarkPending(s) {
       delete i.action
     }
   }
+}
+
+// Called under the same account lock as check-in. Each write consumes a fresh projection.
+async function wbScheduledRewards(a, day, autoTravel) {
+  const row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
+  const notes = []
+  const steps = [
+    ['travel', 'arrival', '到站领奖', '未到站'],
+    ['travel', 'depart', '派出', '非空闲、已达上限或缺少目的地'],
+    ['box', 'open', '开盒', '旅行未空闲、费用未知或能量额度不足'],
+    ['streak', 'draw', '抽奖', '未开放或机会不足'],
+    ['streak', 'redeem', '兑换', '无可兑换档位'],
+    ['benefits', 'gift', '礼包', '无明确资格'],
+    ['benefits', 'compensation', '补偿', '不可领'],
+    ['benefits', 'campaign', '活动', '未达标或未开放'],
+  ]
+  let section, status, tripUncertain = false
+  for (const [group, action, label, reason] of steps) {
+    if (action === 'depart' && (!autoTravel || tripUncertain)) continue
+    if (group === 'box' && tripUncertain) { notes.push('开盒跳过：旅行待核对'); continue }
+    if (day !== wbDay()) break
+    if (section !== group) {
+      section = group
+      await wbTaskRewards(a, row, section, true)
+      status = row.sections[section]
+      if (group === 'travel') tripUncertain = !!status.pending.length
+    }
+    // The previous write's readback is the next eligibility check. Never expand the initial budget.
+    const candidates = status.items.filter(i => i.action === action)
+    const first = candidates[0]
+    let limit = candidates.length
+    if (first && action === 'open') limit = Math.floor(Math.min(first.affordable, first.limit, first.balance / first.cost))
+    if (first && action === 'draw') limit = first.chances
+    if (action === 'depart') limit = Math.min(1, limit)
+    if (status.stopped) return notes.concat(label + '跳过：' + (status.error || '状态不可用'))
+    if (status.blocked || !limit || status.pending.length) {
+      notes.push(label + '跳过：' + (status.pending.length ? '待核对' : status.error || reason))
+      continue
+    }
+    for (let n = 0; n < limit; n++) {
+      const item = action === 'depart' ? wbRandomDestination(status.items) : status.items.find(i => i.action === action)
+      if (!item) break
+      if (action === 'open' && item.cost !== first.cost) { notes.push('开盒跳过：费用变化'); break }
+      const settings = await wbReadSettings()
+      if (!settings.autoCheckin) return notes.concat('总开关已关闭')
+      if (action === 'depart' && !settings.autoTravel) break
+      const result = wbTaskResult()
+      await wbRewardExecute(a, row, section, item, day, result)
+      status = row.sections[section]
+      notes.push(label + ' ' + (result.errors[0] || result.notice || '待核对'))
+      if (result.stopped || status.stopped) return notes
+      if (status.blocked || result.pending || result.errors.length) {
+        if (section === 'travel') tripUncertain = true // Never open over an unsettled trip.
+        break
+      }
+    }
+  }
+  return notes
 }

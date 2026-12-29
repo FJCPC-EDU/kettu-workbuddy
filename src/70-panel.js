@@ -187,6 +187,7 @@ async function wbBuildSnapshot() {
     mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
+      autoTravel: settings.autoTravel,
       checkinTime: settings.checkinTime,
       checkinTimes: checkinTimes,
       notify: settings.notify,
@@ -676,14 +677,14 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { checkin: ['autoCheckin', 'checkinTime'], models: ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'], general: ['notify'], live: ['liveLimit'] }
+    const scopes = { checkin: ['autoCheckin', 'autoTravel', 'checkinTime'], models: ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'], general: ['notify'], live: ['liveLimit'] }
     const allowed = scopes[msg.scope]
     if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
       const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
       if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
       patch.liveLimit = wbLiveLimitOf(n)
     }
-    for (const key of ['autoCheckin', 'notify', 'registerProviders']) {
+    for (const key of ['autoCheckin', 'autoTravel', 'notify', 'registerProviders']) {
     if ((!allowed || allowed.includes('loginWarmupMinutes')) && input.loginWarmupMinutes !== undefined) {
       const minutes = Number(String(input.loginWarmupMinutes).trim())
       if (!Number.isFinite(minutes) || minutes < 0 || minutes > WB_LOGIN_WARMUP_MAX_MINUTES || Math.floor(minutes) !== minutes) return await reply({ type: 'error', message: '登录预热需为 0–' + WB_LOGIN_WARMUP_MAX_MINUTES + ' 之间的整数分钟' })
@@ -694,7 +695,7 @@ async function wbHandleUiMessage(message, frame) {
     if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }
     if ((!allowed || allowed.includes('checkinTime')) && input.checkinTime !== undefined) {
       const text = String(input.checkinTime || '').trim()
-      if (!wbParseTimes(text).length) return await reply({ type: 'error', message: '签到时间格式应为 HH:MM，例如 09:05' })
+      if (!/^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(text)) return await reply({ type: 'error', message: '最多两个北京时间（HH:MM），例如 09:05,18:00' })
       patch.checkinTime = text
     }
     await wbSavePrefs(patch)

@@ -119,6 +119,10 @@ test('prefs.save from the panel stores the settings and reconciles providers', a
   // An invalid time is refused.
   const error = await plugin.sendFromPanel({ type: 'prefs.save', prefs: { checkinTime: 'soon' } }, (m) => m.type === 'error')
   assert.ok(error.message.includes('HH:MM'))
+  for (const checkinTime of ['09:00,12:00,18:00', '09:00,25:00']) {
+    const bad = await plugin.sendFromPanel({ type: 'prefs.save', scope: 'checkin', prefs: { checkinTime } }, m => m.type === 'error')
+    assert.match(bad.message, /HH:MM/)
+  }
   assert.equal(plugin.store.get('prefs').checkinTime, '08:30')
 })
 

@@ -17,6 +17,8 @@ function wbMeterNum() {
 
 async function wbSaveCheckin(account, record) {
   await wbUpdateAccount(account.id, (latest) => {
+    const previous = latest.checkin
+    if (record.outcome === 'done' && previous?.day === record.day && ['claimed', 'done'].includes(previous.outcome) && previous.at) record.at = previous.at
     latest.checkin = record
     if (record.streak) latest.streak = Object.assign({}, latest.streak || {}, { days: record.streak, at: record.at })
     latest.updatedAt = Date.now()

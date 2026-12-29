@@ -200,7 +200,8 @@ test('tasks tab keeps one schedule row and only posts check-in preferences', () 
   const saved = host.requests('prefs.save').at(-1)
   assert.equal(saved.scope, 'checkin')
   assert.equal(saved.prefs.autoCheckin, false)
-  assert.deepEqual(Object.keys(saved.prefs).sort(), ['autoCheckin', 'checkinTime'])
+  assert.equal(saved.prefs.autoTravel, true)
+  assert.deepEqual(Object.keys(saved.prefs).sort(), ['autoCheckin', 'autoTravel', 'checkinTime'])
 })
 
 test('live tab: keep-rows setting posts live.limit, validates the range, and the route card shows the account UA', () => {
@@ -375,12 +376,53 @@ test('task center places check-in first and expands rewards separately from clai
   doc.getElementById('tab-tasks').click()
   const panel = doc.getElementById('panel-tasks')
   const text = domTextOf(panel)
-  assert.ok(text.includes('每日签到') && text.indexOf('每日签到') < text.indexOf('成长任务'))
+  assert.ok(!text.includes('每日签到') && text.includes('今天未签到') && text.indexOf('每日自动签到') < text.indexOf('成长任务'))
   for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
   assert.ok(!text.includes('已领测试'))
   buttonWith(panel, '已完成').click()
   assert.ok(domTextOf(panel).includes('已领测试'))
-  buttonWith(panel, '猫猫旅行').click()
+  assert.match(panelCss, /task-fold[^}]+text-align: left/)
+  assert.ok(text.includes('自动旅行'))
+  assert.equal(host.requests('tasks.refresh')[0].includeTravel, true)
+  buttonWith(panel, '刷新旅行').click()
   assert.ok(domTextOf(panel).includes('到站待领'))
   assert.equal(host.requests('tasks.refresh').at(-1).section, 'travel')
+})
+
+test('account cards keep model limits without routing cooldowns', () => {
+  const { doc, clock, host } = bootPanel()
+  const msg = snapshot()
+  const a = msg.data.accounts[0]
+  a.routingBlocks = ['', 'hy4.1-flash', 'deepseek'].map(model => ({ model, reason: 'model-quota', until: Date.now() + 60000 }))
+  a.modelLimits = [{ model: 'hy4.1-flash', quota: 10, used: 3, hours: 24 }]
+  host.emit(msg)
+  clock.advance(80)
+  const text = domTextOf(doc.getElementById('panel-accounts'))
+  assert.doesNotMatch(text, /冷却至|路由冷却/)
+  assert.match(text, /有限额模型/)
+  assert.match(text, /hy4.1-flash/)
+})
+
+test('task card shows Beijing check-in time, separate random travel and compact box status', () => {
+  const { doc, clock, host } = bootPanel()
+  const msg = snapshot()
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  msg.data.accounts[0].checkin = { day, at: Date.parse(day + 'T09:23:00+08:00'), outcome: 'claimed' }
+  msg.data.tasks = { accounts: [{ id: 'wb_a', name: '主号', open: [], done: [], sections: {
+    travel: { items: ['甲地', '乙地'].map(name => ({ type: 'destination', name, action: 'depart' })) },
+    box: { items: [{ type: 'collection', name: '旧收藏' }, { type: 'quota', cost: 8, action: 'open' }] },
+  } }] }
+  host.emit(msg)
+  clock.advance(80)
+  doc.getElementById('tab-tasks').click()
+  const panel = doc.getElementById('panel-tasks')
+  const card = byClass(panel, 'auto-card')[0]
+  assert.match(domTextOf(card), /已签到 09:23/)
+  assert.ok(buttonWith(card, '一键签到').disabled)
+  const travel = byClass(panel, 'travel-section')[0]
+  assert.match(domTextOf(travel), /猫猫旅行/)
+  assert.equal(domTextOf(travel).match(/去旅行/g).length, 1)
+  assert.doesNotMatch(domTextOf(travel), /甲地|乙地|成长任务/)
+  buttonWith(panel, 'Buddy 盲盒').click()
+  assert.doesNotMatch(domTextOf(panel), /收藏|开一次/)
 })

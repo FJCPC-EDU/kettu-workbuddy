@@ -52,9 +52,6 @@ async function wbTaskRewards(a, row, section, force) {
   }
   if (section === 'box') {
     await read('/v2' + growth + 'buddy/quota', d => items.push({ type: 'quota', cost: num(d.energy_cost ?? d.cost_per_open ?? d.open_cost), affordable: num(d.affordable), limit: num(d.max_open_count) }))
-    await read(growth + 'buddy/list', d => {
-      for (const b of (d.buddies || []).slice(0, 30)) items.push({ type: 'collection', name: clean(b.nickname || b.name), rarity: clean(b.rarity), current: b.current_buddy === true })
-    })
   }
   if (section === 'streak') {
     await read(growth + 'streak', d => {
@@ -118,13 +115,13 @@ async function wbTaskRewards(a, row, section, force) {
   }
   if (quota) {
     quota.balance = find('energy')?.energy ?? null
-    if (travel?.state === 'idle' && quota.affordable >= 1 && quota.limit >= 1 && quota.cost > 0 && quota.balance >= quota.cost) quota.action = 'open'
+    if (travel?.state === 'idle' && Number.isSafeInteger(quota.affordable) && Number.isSafeInteger(quota.limit) && quota.affordable >= 1 && quota.limit >= 1 && quota.cost > 0 && quota.balance >= quota.cost) quota.action = 'open'
   }
   for (const i of items) {
     if (i.done) continue
     if (i.type === 'heat' && i.name === wbDay(Date.now() - 86400000) && i.score === 0 && streak?.cards >= 1) i.action = 'makeup'
     if (i.type === 'tier' && i.tier && ['available', 'claimable', 'unlocked', 'ready'].includes(i.state)) i.action = 'redeem'
-    if (i.type === 'lottery' && i.enabled && i.chances >= 1) i.action = 'draw'
+    if (i.type === 'lottery' && i.enabled && Number.isSafeInteger(i.chances) && i.chances >= 1) i.action = 'draw'
     if (i.type === 'gift') i.action = 'gift'
     if (i.type === 'compensation' && i.state === 'claimable') i.action = 'compensation'
     if (i.type === 'campaign' && i.code && i.state === 'claimable') i.action = 'campaign'
@@ -134,7 +131,7 @@ async function wbTaskRewards(a, row, section, force) {
     for (const i of items) delete i.action
   }
   const pending = (old.pending || []).filter(p => !wbRewardSettled(p, items))
-  sections[section] = { revision: await wbRandomHex(24), pending, blocked: !!stopped || (!items.length && !!errors.length), at: items.length ? Date.now() : old.at || 0, error: clean(errors.join(' · ')), items: !items.length && errors.length ? old.items || [] : items }
+  sections[section] = { revision: await wbRandomHex(24), pending, stopped: !!stopped, blocked: !!stopped || (!items.length && !!errors.length), at: items.length ? Date.now() : old.at || 0, error: clean(errors.join(' · ')), items: !items.length && errors.length ? old.items || [] : items }
   wbRewardMarkPending(sections[section])
   await wbTaskSave(a.id, row)
 }

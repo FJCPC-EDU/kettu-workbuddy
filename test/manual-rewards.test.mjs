@@ -122,15 +122,15 @@ test('unknown or changed prices and ineligible accounts never open boxes', async
   }
 })
 
-test('panel requires a second click, supports cancellation and quotes the current balance', async () => {
+test('panel sends random travel immediately and confirms other manual spending', async () => {
   const { readFile } = await import('node:fs/promises')
   const panel = await readFile(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
   const controls = new Function('el', 'state', 'taskLabel', 'taskButton', panel.slice(panel.indexOf('function rewardControls'), panel.indexOf('function rewardCard')) + 'return rewardControls')(
     () => ({ replaceChildren(...nodes) { this.nodes = nodes } }), {}, zh => zh, (text, click) => ({ text, click }))
-  for (const action of ['open', 'depart', 'draw', 'redeem', 'makeup']) {
+  for (const action of ['depart', 'draw', 'redeem', 'makeup']) {
     const sent = []
     const bar = controls({ action, cost: 8, balance: 28 }, x => sent.push(x))
-    if (action === 'open') assert.match(bar.nodes[0].text, /消耗 8 能量（当前 28）/)
+    if (action === 'depart') { assert.equal(bar.nodes[0].text, '去旅行'); bar.nodes[0].click(); assert.deepEqual(sent, [true]); continue }
     bar.nodes[0].click()
     bar.nodes[2].click()
     bar.nodes[0].click()

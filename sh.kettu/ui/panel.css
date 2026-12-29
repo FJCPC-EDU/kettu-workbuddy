@@ -1001,17 +1001,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-.account-cooldown {
-  margin-top: 10px;
-  padding: 9px 12px;
-  border: 1px solid color-mix(in srgb, var(--wb-warn) 32%, transparent);
-  border-radius: 10px;
-  background: var(--wb-warn-soft);
-  color: var(--wb-warn);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
+
 
 .account-model-limits {
   margin-top: 10px;
@@ -4134,3 +4124,13 @@ main {
 .task-search { width: 100%; box-sizing: border-box; }
 .task-card-head { flex-wrap: wrap; }
 #panel-tasks .task-reward { white-space: normal; }
+
+#panel-tasks .task-fold { flex: 1; justify-content: flex-start; text-align: left; padding: 7px 9px; border-radius: 6px; }
+#panel-tasks .auto-card { gap: 14px; padding-block: 16px; }
+#panel-tasks .auto-row { padding-block: 6px; }
+#panel-tasks .auto-row-next { margin-top: 10px; }
+#panel-tasks .auto-row .pref-desc { margin-top: 6px; }
+#panel-tasks .task-line { flex-wrap: nowrap; padding-block: 8px; }
+#panel-tasks .task-line strong { max-width: 40%; }
+#panel-tasks .task-line button { flex-shrink: 0; }
+#panel-tasks .travel-section { margin-block: 16px; }

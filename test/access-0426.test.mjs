@@ -75,13 +75,13 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   const panel = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
   const zhBlock = panel.slice(panel.indexOf('zh: {'), panel.indexOf('en: {'))
   const enBlock = panel.slice(panel.indexOf('en: {'), panel.indexOf('const ICONS = {'))
-  for (const key of ['balanceReserveBadge', 'balanceReserveHint', 'coolReasonBalanceReserve']) {
+  for (const key of ['balanceReserveBadge', 'balanceReserveHint']) {
     assert.ok(new RegExp('\\b' + key + ':').test(zhBlock), 'zh has ' + key)
     assert.ok(new RegExp('\\b' + key + ':').test(enBlock), 'en has ' + key)
   }
   assert.ok(zhBlock.includes("balanceReserveBadge: '预留 20 积分 · 已暂停路由'"))
   assert.ok(enBlock.includes("balanceReserveBadge: 'Reserved 20 credits · routing paused'"))
-  assert.ok(panel.includes("'balance-reserve': 'coolReasonBalanceReserve'"))
+  assert.doesNotMatch(panel, /coolReasonBalanceReserve/)
   assert.ok(panel.includes("'balance-reserve': ['余额低于 20 积分预留', 'Balance below the 20-credit reserve']"))
   // Render the real account card through a fake DOM (same boot as panel-access test).
   const doc = createFakeDocument()

@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.10'
+const WB_VERSION = '0.5.11'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
@@ -111,7 +111,7 @@ function wbBeijingMs(text) {
   return Number.isFinite(t) ? t : 0
 }
 
-/** Parses "09:15, 21:15" into sorted unique HH:MM list, at most 12 entries. */
+/** Parses "09:15, 21:15" into sorted unique HH:MM list, at most two entries. */
 function wbParseTimes(text) {
   const out = []
   const parts = String(text || '').split(/[,，;；\s]+/)
@@ -124,7 +124,7 @@ function wbParseTimes(text) {
     const value = wbPad2(h) + ':' + wbPad2(mi)
     if (out.indexOf(value) < 0) out.push(value)
   }
-  return out.sort().slice(0, 12)
+  return out.sort().slice(0, 2)
 }
 
 /** The HH:MM whose time has come on `day`, or '' when none is due yet. */

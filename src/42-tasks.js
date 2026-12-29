@@ -140,6 +140,12 @@ async function wbTaskRun(a, msg, result) {
   }
   let claimedHere = false
   async function submit(items, action) {
+    if (msg.scheduled) {
+      if (!(await wbReadSettings()).autoCheckin) throw wbErr('总开关已关闭')
+      const latest = await wbTaskList(a, row, receipts)
+      items = items.filter(t => latest.some(i => i.action === action && !i.manual && i.code === t.code && i.period === t.period))
+      if (!items.length) return
+    }
     const account = await wbTaskAccount(id)
     if (day !== wbDay() || items.some(t => t.endsAt && t.endsAt <= Date.now())) throw wbErr('任务跨日或已过期，请刷新')
     const accept = action === 'accept', codes = items.map(t => t.code)
@@ -185,6 +191,10 @@ async function wbTaskRun(a, msg, result) {
       await wbTaskRewards(a, row, msg.section, msg.force)
       return
     }
+    if (msg.type === 'tasks.refresh' && msg.includeTravel) {
+      await wbTaskRewards(a, row, 'travel', msg.force)
+      if (row.sections.travel.stopped) return
+    }
     if (msg.type === 'tasks.refresh' && msg.force === false && row.at && wbDay(row.at) === day && !row.error && Date.now() - row.at < 60000) return
     const tasks = await wbTaskList(a, row, receipts)
     await persist()
@@ -214,7 +224,7 @@ async function wbTaskRun(a, msg, result) {
     }
     await wbTaskList(a, row, receipts)
     await persist()
-    if (claimedHere) {
+    if (claimedHere && !msg.scheduled) {
       await wbTaskRewards(a, row, 'streak', true)
       await wbFetchCredits(await wbTaskAccount(id)).catch(() => { result.balanceStale = true })
     }
@@ -226,12 +236,16 @@ async function wbTaskRun(a, msg, result) {
   }
 }
 
+function wbTaskResult() {
+  return { accepted: 0, alreadyAccepted: 0, claimed: 0, alreadyClaimed: 0, pending: 0, skipped: 0, credit: 0, energy: 0, unknownCredit: 0, errors: [] }
+}
+
 async function wbTasksBatch(msg, progress) {
   const single = msg.type === 'tasks.reward' || msg.type === 'tasks.accept' || msg.type === 'tasks.claim'
   const ids = single ? [msg.account] : msg.accountIds
   if (msg.type === 'tasks.sweep' && msg.mode !== undefined && !['claimOnly', 'acceptAndClaim'].includes(msg.mode)) throw wbErr('清扫模式无效')
   const list = (await wbListAccounts()).filter(a => wbTaskEligible(a) && (ids === undefined || (Array.isArray(ids) && ids.includes(a.id))))
-  const result = { accepted: 0, alreadyAccepted: 0, claimed: 0, alreadyClaimed: 0, pending: 0, skipped: 0, credit: 0, energy: 0, unknownCredit: 0, errors: [] }
+  const result = wbTaskResult()
   if (!list.length && msg.type !== 'tasks.refresh') throw wbErr('没有可操作的国内个人账号')
   for (let i = 0; i < list.length; i++) {
     const a = list[i]

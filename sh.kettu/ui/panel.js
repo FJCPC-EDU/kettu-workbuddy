@@ -108,11 +108,9 @@ const STR = {
     routingToggleAria: '切换账号 {name} 的会话路由启用状态',
     routingOnTitle: '当前已启用会话路由，点击改为未启用（仅签到、刷新和自动续签）',
     routingOffTitle: '当前未启用会话路由（仅签到、刷新和自动续签），点击启用会话路由',
-    cooldownLabel: '路由冷却', cooldownLine: '路由冷却：{text}', cooldownUntil: '{who} 冷却至 {time}（{reason}）', cooldownPaused: '{who} 已暂停路由（{reason}）', cooldownAccount: '账号', cooldownModel: '模型 {model}',
     modelLimitUpstreamTag: '上游限额', modelLimitUpstreamTagTitle: '上游已提示该模型额度用满；本地统计未到时按满值显示', modelLimitUpstreamFullNote: '上游提示已用满', modelLimitUpstreamNote: '上游额度用满', modelLimitCalls: '{n} 次调用',
     modelLimitsLabel: '有限额模型', modelLimitEstimated: '估算', modelLimitEstimatedTitle: '额度按本机使用记录与实测上限估算，不是上游给出的数值', modelLimitQuotaDaily: '日额度 {quota}', modelLimitQuotaWindow: '{hours} 小时额度 {quota}', modelLimitUsed: '已用 {used}', modelLimitResetAt: '{time} 重置', modelLimitUpstreamReset: '上游重置 {time}', modelLimitUpstreamFull: '上游额度用满', modelLimitReservePaused: '已暂停路由（保留 5%）',
     sessionRevokedBadge: '会话已吊销', sessionRevokedHint: '登录已被 WorkBuddy 吊销，会话路由已自动停用；重新登录后自动恢复。',
-    coolReasonRateLimit: '上游限流', coolReasonBalance: '积分耗尽', coolReasonBalanceEmpty: '积分不足', coolReasonBalanceReserve: '预留 20 积分（余额低于 20）', coolReasonModelQuota: '模型额度用满', coolReasonModelReserve: '模型额度预留（剩 5%）', coolReasonModelOffline: '模型已下线', coolReasonAuth: '登录凭证失效', coolReasonRevoked: '会话已吊销', coolReasonRestricted: '账号受限', coolReasonCapacity: '额度状态容量上限', coolReasonTrial: '试用未激活', coolReasonOther: '{reason}',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
     neverChecked: '今日未签到',
@@ -223,11 +221,10 @@ const STR = {
     failReason: '原因：{reason}',
     tabSettings: '设置',
     settingsTitle: '设置',
-    settingsHint: '自动签到偏好保存在插件存储中；模型页管理路由和供应商，设置页管理通知。时间均为北京时间。',
-    secAuto: '自动签到',
     secGeneral: '通知与模型',
+    autoTravel: '自动旅行', travelDesc: '随总开关执行，空闲时随机派出。',
     setAutoCheckin: '每日自动签到',
-    setAutoCheckinDesc: '每天在下方时间（北京时间）为每个可用账号签到一次。',
+    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。开启后会自动领取奖励、开盒、抽奖及兑换，可能消耗能量和机会。',
     setCheckinTime: '签到时间',
     setCheckinTimePh: 'HH:MM，例如 09:05',
     setNotify: '系统通知',
@@ -297,7 +294,7 @@ const STR = {
     saveSettings: '保存设置',
     resetDefaults: '恢复默认',
     settingsSaved: '设置已保存',
-    timeInvalid: '时间格式应为 HH:MM，多个用逗号分隔，例如 09:15,21:15',
+    timeInvalid: '时间格式应为 HH:MM，最多两个，用逗号分隔，例如 09:15,21:15',
     logTitle: '运行记录',
     logEmpty: '还没有记录。',
     clearLog: '清空记录',
@@ -413,11 +410,9 @@ const STR = {
     routingToggleAria: 'Toggle chat routing for account {name}',
     routingOnTitle: 'Chat routing enabled; click to disable (check-in, refresh and token renewal still run)',
     routingOffTitle: 'Chat routing disabled (check-in, refresh and token renewal still run); click to enable',
-    cooldownLabel: 'Routing cooldown', cooldownLine: 'Routing cooldown: {text}', cooldownUntil: '{who} cooling until {time} ({reason})', cooldownPaused: '{who} routing paused ({reason})', cooldownAccount: 'Account', cooldownModel: 'Model {model}',
     modelLimitUpstreamTag: 'upstream limit', modelLimitUpstreamTagTitle: 'Upstream reported this model\'s quota reached; shown full even before the local count gets there', modelLimitUpstreamFullNote: 'upstream reported full', modelLimitUpstreamNote: 'upstream full', modelLimitCalls: '{n} calls',
     modelLimitsLabel: 'Limited models', modelLimitEstimated: 'est.', modelLimitEstimatedTitle: 'Quota is estimated from local usage against a measured cap, not a value reported upstream', modelLimitQuotaDaily: 'Daily quota {quota}', modelLimitQuotaWindow: '{hours}h quota {quota}', modelLimitUsed: 'used {used}', modelLimitResetAt: 'resets {time}', modelLimitUpstreamReset: 'upstream reset {time}', modelLimitUpstreamFull: 'upstream quota reached', modelLimitReservePaused: 'routing paused (5% kept)',
     sessionRevokedBadge: 'Session revoked', sessionRevokedHint: 'WorkBuddy revoked this sign-in; chat routing was switched off automatically and comes back after signing in again.',
-    coolReasonRateLimit: 'rate limited upstream', coolReasonBalance: 'credits exhausted', coolReasonBalanceEmpty: 'no credits left', coolReasonBalanceReserve: '20-credit reserve kept (balance below 20)', coolReasonModelQuota: 'model quota reached', coolReasonModelReserve: 'model quota reserve (5% kept)', coolReasonModelOffline: 'model offline', coolReasonAuth: 'sign-in expired', coolReasonRevoked: 'session revoked', coolReasonRestricted: 'account restricted', coolReasonCapacity: 'quota-state capacity cap', coolReasonTrial: 'trial not activated', coolReasonOther: '{reason}',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
     neverChecked: 'Not checked in today',
@@ -528,11 +523,10 @@ const STR = {
     failReason: 'Reason: {reason}',
     tabSettings: 'Settings',
     settingsTitle: 'Settings',
-    settingsHint: 'Check-in preferences are stored in the plugin. Models manages routing and providers; Settings manages notifications. Schedule times use Beijing time.',
-    secAuto: 'Automatic check-in',
     secGeneral: 'Notifications and models',
+    autoTravel: 'Auto travel', travelDesc: 'Send to a random destination when idle on the shared schedule.',
     setAutoCheckin: 'Daily check-in',
-    setAutoCheckinDesc: 'Check in every usable account once a day at the time below (Beijing time).',
+    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. Claims, boxes, draws and redemptions may spend energy and chances.',
     setCheckinTime: 'Check-in time',
     setCheckinTimePh: 'HH:MM, such as 09:05',
     setNotify: 'System notifications',
@@ -601,7 +595,7 @@ const STR = {
     saveSettings: 'Save settings',
     resetDefaults: 'Restore defaults',
     settingsSaved: 'Settings saved',
-    timeInvalid: 'Times must be HH:MM, comma separated, such as 09:15,21:15',
+    timeInvalid: 'Up to two times in HH:MM, comma separated, such as 09:15,21:15',
     logTitle: 'Run log',
     logEmpty: 'Nothing logged yet.',
     clearLog: 'Clear log',
@@ -1132,24 +1126,6 @@ function accountRoutingEnabled(a) {
   return !opt || opt.enabled !== false
 }
 
-const COOLDOWN_REASON_KEYS = {
-  'rate-limit': 'coolReasonRateLimit', 'balance-exhausted': 'coolReasonBalance', 'balance-empty': 'coolReasonBalanceEmpty', 'balance-reserve': 'coolReasonBalanceReserve',
-  'model-quota': 'coolReasonModelQuota', 'model-quota-reserve': 'coolReasonModelReserve', 'model-offline': 'coolReasonModelOffline', authentication: 'coolReasonAuth',
-  revoked: 'coolReasonRevoked', restricted: 'coolReasonRestricted', 'quota-state-capacity': 'coolReasonCapacity', 'trial-not-activated': 'coolReasonTrial',
-}
-
-function cooldownSummary(a, now) {
-  const list = Array.isArray(a.routingBlocks) ? a.routingBlocks : []
-  const parts = []
-  for (const b of list) {
-    const who = b.model ? t('cooldownModel', { model: b.model }) : t('cooldownAccount')
-    const key = COOLDOWN_REASON_KEYS[b.reason]
-    const reason = key ? t(key) : t('coolReasonOther', { reason: b.label || b.reason || '' })
-    parts.push(b.until && b.until > now ? t('cooldownUntil', { who: who, time: fmtTime(b.until), reason: reason }) : t('cooldownPaused', { who: who, reason: reason }))
-  }
-  return parts.join('；')
-}
-
 function renderModelLimits(a) {
   const list = Array.isArray(a.modelLimits) ? a.modelLimits : []
   const rows = []
@@ -1330,7 +1306,6 @@ function renderAccountCard(a) {
     a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
     accountBalanceReserved(a) ? el('p', { class: 'identity-warning balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
-    cooldownSummary(a, now) ? el('div', { class: 'account-cooldown', role: 'note', text: t('cooldownLine', { text: cooldownSummary(a, now) }) }) : null,
     renderModelLimits(a),
     el('div', { class: 'account-actions' }, actions),
   )
@@ -1484,14 +1459,6 @@ function renderAccounts(panel) {
           },
         },
       }, icon('login', 14), el('span', { text: t('addIntl') })),
-      el('button', {
-        class: 'btn',
-        type: 'button',
-        disabled: busy || !alive,
-        on: {
-          click: () => post({ type: 'checkin.run' }),
-        },
-      }, icon('check', 14), el('span', { text: t('checkinAll') })),
       el('button', {
         class: 'btn ghost',
         type: 'button',
@@ -1738,45 +1705,44 @@ function taskButton(text, click, disabled, primary) {
 function taskFold(parent, key, items, draw) {
   if (!items.length) return
   const open = !!state.taskDoneOpen[key]
-  const button = taskButton(t('tasksDone', { n: items.length }) + (open ? ' ▾' : ' ▸'), () => {
+  const button = taskButton((open ? '▾ ' : '▸ ') + t('tasksDone', { n: items.length }), () => {
     state.taskDoneOpen[key] = !open
     render()
   })
+  button.className += ' task-fold'
   button.setAttribute('aria-expanded', String(open))
   parent.append(button)
   if (open) for (const item of items) parent.append(draw(item))
 }
 
 function renderTaskCenter(panel) {
-  const checkin = el('div', { class: 'daily-tasks' }), growth = el('div', { class: 'growth-tasks' })
+  const checkin = el('div'), growth = el('div'), travel = el('section', { class: 'travel-section' })
   const search = el('input', { class: 'input task-search', type: 'search', placeholder: taskLabel('查找账号', 'Find account'), value: state.taskQuery || '' })
   function update() {
     const q = (state.taskQuery || '').trim().toLowerCase()
     const accounts = state.snap.accounts.filter(a => !a.isKey && !a.enterprise && !a.expired && (a.name + ' ' + a.siteName).toLowerCase().includes(q))
     renderCheckin(checkin, accounts)
-    renderTasks(growth, accounts)
+    renderTasks(growth, accounts, travel)
   }
   search.addEventListener('input', () => { state.taskQuery = search.value; update() })
   update()
-  panel.replaceChildren(search, checkin, growth)
+  panel.replaceChildren(search, checkin, travel, growth)
 }
 
 function renderCheckin(panel, accounts) {
-  const snap = state.snap, settings = el('div')
-  renderSettings(settings, 'checkin')
+  const snap = state.snap
   const pending = accounts.filter(a => !accountCheckedToday(a) && !a.authPaused)
   const rows = el('div', { class: 'task-stack' })
-  const draw = a => {
-    const rec = a.checkin && a.checkin.day === bjToday() ? a.checkin : null
-    return el('div', { class: 'task-line' }, el('strong', { text: a.name, title: a.name }),
-      el('span', { class: 'hint', text: [a.siteShort, a.authPaused ? taskLabel('鉴权暂停', 'Authentication paused') : checkinText(a), rec && rec.message, rec && rec.at && fmtTime(rec.at)].filter(Boolean).join(' · ') }),
-      accountCheckedToday(a) ? null : taskButton(t('checkinOne'), () => post({ type: 'checkin.run', id: a.id }), snap.busy || a.authPaused))
+  for (const a of accounts) {
+    const checked = accountCheckedToday(a)
+    const at = checked && Number(a.checkin.at)
+    const time = at && Number.isFinite(at) && Math.abs(at) < 8e15 ? new Date(at + 8 * 3600000).toISOString().slice(11, 16) : ''
+    const status = checked ? taskLabel('已签到', 'Checked in') + (a.checkin.outcome === 'done' ? taskLabel(' · 确认于 ', ' · confirmed at ') : ' ') + time : taskLabel('今天未签到', 'Not checked in today')
+    rows.append(el('div', { class: 'task-line' }, el('strong', { text: a.name, title: a.name }),
+      el('span', { class: 'hint', text: status + (a.authPaused ? taskLabel(' · 鉴权暂停', ' · Auth paused') : '') }),
+      taskButton(t('checkinOne'), () => post({ type: 'checkin.run', id: a.id }), checked || snap.busy || a.authPaused)))
   }
-  for (const a of accounts) if (!accountCheckedToday(a)) rows.append(draw(a))
-  taskFold(rows, 'daily', accounts.filter(accountCheckedToday), draw)
-  panel.replaceChildren(el('h2', { class: 'section-title', text: taskLabel('每日签到', 'Daily check-in') }),
-    el('div', { class: 'task-actions' }, taskButton(taskLabel('刷新状态', 'Refresh status'), () => post({ type: 'refresh.run', ids: accounts.map(a => a.id) }), snap.busy || !accounts.length),
-      taskButton(t('checkinAll') + ' (' + pending.length + ')', () => post({ type: 'checkin.run', ids: pending.map(a => a.id) }), snap.busy || !pending.length, true)), rows, settings)
+  renderSettings(panel, 'checkin', rows, taskButton(t('checkinAll'), () => post({ type: 'checkin.run', ids: pending.map(a => a.id) }), snap.busy || !pending.length, true))
   if (snap.job) panel.append(renderJobCard(snap.job))
 }
 // ---- render: provider ------------------------------------------------------
@@ -2239,7 +2205,7 @@ function taskCard(account, task, done) {
     el('span', { class: 'task-name', text: task.name }),
     reward ? el('span', { class: 'task-reward', text: reward }) : null,
   ))
-  if (task.description) kids.push(el('div', { class: 'task-desc', text: task.description }))
+  if (!done && task.action === 'accept' && /chat|对话/i.test(task.code + task.name)) kids.push(el('span', { class: 'hint', text: taskLabel('接取后需本人对话', 'Requires a real conversation after acceptance') }))
   if (!done && Number(task.target) > 0) kids.push(el('div', { class: 'task-progress', text: t('tasksProgress', { current: String(task.current ?? '—'), target: String(task.target) }) }))
   if (task.endsAt) kids.push(el('span', { class: 'hint', text: taskLabel('截至 ', 'Until ') + fmtTime(task.endsAt) }))
   if (!done && task.action === 'progress') kids.push(el('span', { class: 'hint', text: task.pending ? taskLabel('结果待确认', 'Pending confirmation') : task.locked ? taskLabel('未解锁或已过期', 'Locked or expired') : taskLabel('需真人操作 · 在官方客户端完成后刷新', 'Complete in the official client, then refresh') }))
@@ -2265,8 +2231,7 @@ const TASK_SECTIONS = {
 
 function rewardControls(i, submit) {
   const labels = {
-    arrival: ['领取到站奖励', 'Claim arrival reward'], depart: ['派往 ' + i.name, 'Send to ' + i.name],
-    open: ['开一次 · 消耗 ' + i.cost + ' 能量（当前 ' + i.balance + '）', 'Open one · costs ' + i.cost + ' energy (' + i.balance + ' available)'],
+    arrival: ['领取到站奖励', 'Claim arrival reward'], depart: ['去旅行', 'Go traveling'],
     makeup: ['补签 ' + i.name + ' · 消耗 1 张卡', 'Make up ' + i.name + ' · use 1 card'],
     redeem: ['兑换 ' + i.days + ' 天档奖励', 'Redeem ' + i.days + '-day reward'],
     draw: ['抽一次 · 消耗 1 次机会', 'Draw once · use 1 chance'], gift: ['领取新手礼包', 'Claim starter gift'],
@@ -2274,10 +2239,10 @@ function rewardControls(i, submit) {
   }
   const text = taskLabel(...labels[i.action])
   const bar = el('div', { class: 'task-actions' })
-  const confirm = ['depart', 'open', 'makeup', 'redeem', 'draw'].includes(i.action)
+  const confirm = ['makeup', 'redeem', 'draw'].includes(i.action)
   function start() {
     bar.replaceChildren(taskButton(text, () => {
-      if (!confirm) return submit(false)
+      if (!confirm) return submit(i.action === 'depart')
       bar.replaceChildren(el('strong', { text: text + '？' }),
         taskButton(taskLabel('确认执行', 'Confirm'), () => submit(true), false, true),
         taskButton(taskLabel('取消', 'Cancel'), start, false))
@@ -2289,7 +2254,7 @@ function rewardControls(i, submit) {
 
 function rewardCard(item) {
   const labels = {
-    gift: '新手礼包', cost: '单次能量', travel: '旅程', buddy: '当前 Buddy', destination: '目的地', collection: '收藏', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
+    gift: '新手礼包', cost: '单次能量', travel: '旅程', buddy: '当前 Buddy', destination: '目的地', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
     campaign_starbucks_2026: '星巴克协作', campaign_reporter_2026: '记者节',
     credit: '积分', days: '天数', month: '本月天数', next: '下档', remaining: '剩余', cards: '补签卡', chances: '机会', affordable: '可开', limit: '单次上限', score: '活跃值', unused: '未使用',
     idle: '空闲', traveling: '旅行中', arrived: '到站待领', closed: '未开放', active: '进行中', claimable: '可领取', manual: '需真人操作', claimed: '已领取', locked: '未解锁', available: '可兑换', redeemed: '已兑换',
@@ -2300,8 +2265,6 @@ function rewardCard(item) {
   else if (item.state) facts.push(label(item.state))
   if (item.type === 'lottery') facts.push(label(item.enabled ? 'active' : 'closed'))
   if (item.limited) facts.push(taskLabel('已达今日上限', 'Daily limit reached'))
-  if (item.current) facts.push(label('buddy'))
-  if (item.rarity) facts.push(item.rarity)
   if (item.target > 0) facts.push((item.progress ?? '—') + '/' + item.target)
   for (const key of ['days', 'month', 'next', 'remaining', 'credit', 'energy', 'cards', 'chances', 'affordable', 'limit', 'cost', 'score', 'unused']) {
     if (item[key] != null) facts.push(label(key) + ' ' + item[key])
@@ -2311,7 +2274,7 @@ function rewardCard(item) {
     el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : taskLabel('状态未知', 'Unknown')) }))
 }
 
-function renderTasks(panel, accounts) {
+function renderTasks(panel, accounts, travel) {
   const data = state.snap.tasks || { accounts: [] }
   const rows = data.accounts.filter(r => accounts.some(a => a.id === r.id))
   const ids = rows.map(r => r.id)
@@ -2339,17 +2302,24 @@ function renderTasks(panel, accounts) {
     kids.push(card)
   }
   for (const [section, names] of Object.entries(TASK_SECTIONS)) {
-    const open = state.taskExpanded[section]
     const refresh = force => send({ type: 'tasks.refresh', section, force })
-    const toggle = taskButton((open ? '▾ ' : '▸ ') + taskLabel(...names), () => {
-      state.taskExpanded[section] = !open
-      if (!open && ids.length) refresh(false)
-      else render()
-    }, state.tasksBusy)
-    toggle.setAttribute('aria-expanded', String(!!open))
-    kids.push(el('div', { class: 'task-actions task-section' }, toggle, open ? taskButton(taskLabel('刷新', 'Refresh'), () => refresh(true), disabled) : null))
-    if (!open) continue
-    kids.push(el('p', { class: 'hint', text: taskLabel('仅手动单项操作，不随清扫执行。消耗资源前需再次确认。', 'Manual only. Spending requires confirmation. Sweeps exclude these rewards.') }))
+    const isTravel = section === 'travel'
+    if (isTravel) {
+      travel.replaceChildren(el('div', { class: 'task-account-head' },
+        el('h2', { class: 'section-title', text: taskLabel(...names) }),
+        taskButton(taskLabel('刷新旅行', 'Refresh travel'), () => refresh(true), disabled)))
+    } else {
+      const open = state.taskExpanded[section]
+      const toggle = taskButton((open ? '▾ ' : '▸ ') + taskLabel(...names), () => {
+        state.taskExpanded[section] = !open
+        if (!open && ids.length) refresh(false)
+        else render()
+      }, state.tasksBusy)
+      toggle.className += ' task-fold'
+      toggle.setAttribute('aria-expanded', String(!!open))
+      kids.push(el('div', { class: 'task-actions task-section' }, toggle, open ? taskButton(taskLabel('刷新', 'Refresh'), () => refresh(true), disabled) : null))
+      if (!open) continue
+    }
     for (const a of rows) {
       const s = (a.sections || {})[section] || {}, items = s.items || []
       const card = el('div', { class: 'card task-account' }, head(a, s.at))
@@ -2367,15 +2337,21 @@ function renderTasks(panel, accounts) {
       }
       if (s.pending?.length) card.append(el('span', { class: 'account-error', text: taskLabel('有操作待核对，请刷新，勿重复提交', 'Result pending. Refresh before retrying.') }))
       items.forEach((item, index) => {
-        if (item.done) return
+        if (item.done || ['collection', 'destination', 'buddy'].includes(item.type) || (item.type === 'travel' && !isTravel)) return
         const line = rewardCard(item)
-        if (item.action && !s.blocked) line.append(rewardControls(item, confirmed => {
+        if (item.action && item.action !== 'open' && !s.blocked) line.append(rewardControls(item, confirmed => {
           if (!state.tasksBusy) send({ type: 'tasks.reward', section, account: a.id, revision: s.revision, index, action: item.action, confirmed })
         }))
         card.append(line)
       })
-      taskFold(card, section + ':' + a.id, items.filter(i => i.done), rewardCard)
-      kids.push(card)
+      if (isTravel) {
+        const index = items.findIndex(i => i.action === 'depart')
+        if (index >= 0 && !s.blocked) card.append(rewardControls(items[index], confirmed => send({ type: 'tasks.reward', section, account: a.id, revision: s.revision, index, action: 'depart', confirmed })))
+        travel.append(card)
+      } else {
+        taskFold(card, section + ':' + a.id, items.filter(i => i.done && i.type !== 'collection'), rewardCard)
+        kids.push(card)
+      }
     }
   }
   panel.replaceChildren(...kids)
@@ -2531,6 +2507,7 @@ function renderProvider(panel) {
 
 const PREF_DEFAULTS = {
   autoCheckin: true,
+  autoTravel: true,
   checkinTime: '09:05',
   notify: true,
   registerProviders: true,
@@ -2541,6 +2518,7 @@ const PREF_DEFAULTS = {
 function prefsFromSnapshot(snap) {
   const s = (snap && snap.settings) || {}
   return {
+    autoTravel: s.autoTravel !== false,
     autoCheckin: s.autoCheckin !== false,
     checkinTime: String(s.checkinTime || PREF_DEFAULTS.checkinTime),
     notify: s.notify !== false,
@@ -2550,13 +2528,12 @@ function prefsFromSnapshot(snap) {
   }
 }
 
-function renderSettings(panel, section = 'general') {
+function renderSettings(panel, section = 'general', rows, checkAll) {
   const snap = state.snap
   if (!state.prefsDraft) state.prefsDraft = prefsFromSnapshot(snap)
   const draft = state.prefsDraft
   const kids = []
   if (section === 'general') kids.push(el('h2', { class: 'section-title', text: t('settingsTitle') }))
-  if (section === 'checkin') kids.push(el('p', { class: 'hint', text: t('settingsHint') }))
 
   const toggle = (key, titleKey) =>
     el('button', {
@@ -2589,8 +2566,6 @@ function renderSettings(panel, section = 'general') {
 
   if (section === 'checkin') {
     const s = snap.settings || {}
-    // Automatic check-in: compact rows — title + switch + time input + next run in one line.
-    kids.push(el('h2', { class: 'section-title', text: t('secAuto') }))
     const autoCard = el('div', { class: 'card pref-card auto-card' })
     const timeInput = (key, labelKey, value, ph, maxLen) => {
       const input = el('input', { class: 'input auto-time', type: 'text', value: value, placeholder: ph, 'aria-label': t(labelKey), maxlength: String(maxLen) })
@@ -2617,6 +2592,7 @@ function renderSettings(panel, section = 'general') {
       : (s.autoCheckin ? el('span', { text: t('scheduleCheckin') + ' · ' + (s.checkinTimes && s.checkinTimes.length ? s.checkinTimes.join('、') : '—') }) : null)
     autoCard.append(
       autoRow('autoCheckin', 'setAutoCheckin', 'setAutoCheckinDesc', timeInput('checkinTime', 'setCheckinTime', draft.checkinTime, t('setCheckinTimePh'), 120), nextCheckin),
+      switchRow('autoTravel', 'autoTravel', 'travelDesc'), checkAll, rows,
     )
     kids.push(autoCard)
 
@@ -2641,9 +2617,9 @@ function renderSettings(panel, section = 'general') {
   }
   if (section !== 'checkin') kids.push(genCard)
 
-  const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
+  const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime', 'autoTravel'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
   const save = () => {
-    const res1 = /^[0-9]{1,2}:[0-9]{2}(\s*[,，;；]\s*[0-9]{1,2}:[0-9]{2})*\s*$/.test(String(draft.checkinTime || '').trim())
+    const res1 = /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(String(draft.checkinTime || '').trim())
     if (section === 'checkin' && !res1) {
       showToast(t('timeInvalid'), 'error')
       return
@@ -3906,7 +3882,7 @@ function switchTab(tab) {
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
   if (tab === 'accounts') requestAccountsAutoRefresh()
-  if (tab === 'tasks' && !state.tasksBusy) post({ type: 'tasks.refresh', force: false })
+  if (tab === 'tasks' && !state.tasksBusy) post({ type: 'tasks.refresh', force: false, includeTravel: true })
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
