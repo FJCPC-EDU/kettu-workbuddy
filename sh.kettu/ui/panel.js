@@ -2263,9 +2263,33 @@ const TASK_SECTIONS = {
   streak: ['能量 · 抽奖 · 连登', 'Energy · lottery · streak'], benefits: ['日常福利 · 活动', 'Benefits · campaigns'],
 }
 
+function rewardControls(i, submit) {
+  const labels = {
+    arrival: ['领取到站奖励', 'Claim arrival reward'], depart: ['派往 ' + i.name, 'Send to ' + i.name],
+    open: ['开一次 · 消耗 ' + i.cost + ' 能量（当前 ' + i.balance + '）', 'Open one · costs ' + i.cost + ' energy (' + i.balance + ' available)'],
+    makeup: ['补签 ' + i.name + ' · 消耗 1 张卡', 'Make up ' + i.name + ' · use 1 card'],
+    redeem: ['兑换 ' + i.days + ' 天档奖励', 'Redeem ' + i.days + '-day reward'],
+    draw: ['抽一次 · 消耗 1 次机会', 'Draw once · use 1 chance'], gift: ['领取新手礼包', 'Claim starter gift'],
+    compensation: ['领取活动补偿', 'Claim compensation'], campaign: ['领取本项奖励', 'Claim task reward'],
+  }
+  const text = taskLabel(...labels[i.action])
+  const bar = el('div', { class: 'task-actions' })
+  const confirm = ['depart', 'open', 'makeup', 'redeem', 'draw'].includes(i.action)
+  function start() {
+    bar.replaceChildren(taskButton(text, () => {
+      if (!confirm) return submit(false)
+      bar.replaceChildren(el('strong', { text: text + '？' }),
+        taskButton(taskLabel('确认执行', 'Confirm'), () => submit(true), false, true),
+        taskButton(taskLabel('取消', 'Cancel'), start, false))
+    }, state.tasksBusy))
+  }
+  start()
+  return bar
+}
+
 function rewardCard(item) {
   const labels = {
-    travel: '旅程', buddy: '当前 Buddy', destination: '目的地', collection: '收藏', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
+    gift: '新手礼包', cost: '单次能量', travel: '旅程', buddy: '当前 Buddy', destination: '目的地', collection: '收藏', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
     campaign_starbucks_2026: '星巴克协作', campaign_reporter_2026: '记者节',
     credit: '积分', days: '天数', month: '本月天数', next: '下档', remaining: '剩余', cards: '补签卡', chances: '机会', affordable: '可开', limit: '单次上限', score: '活跃值', unused: '未使用',
     idle: '空闲', traveling: '旅行中', arrived: '到站待领', closed: '未开放', active: '进行中', claimable: '可领取', manual: '需真人操作', claimed: '已领取', locked: '未解锁', available: '可兑换', redeemed: '已兑换',
@@ -2279,7 +2303,7 @@ function rewardCard(item) {
   if (item.current) facts.push(label('buddy'))
   if (item.rarity) facts.push(item.rarity)
   if (item.target > 0) facts.push((item.progress ?? '—') + '/' + item.target)
-  for (const key of ['days', 'month', 'next', 'remaining', 'credit', 'energy', 'cards', 'chances', 'affordable', 'limit', 'score', 'unused']) {
+  for (const key of ['days', 'month', 'next', 'remaining', 'credit', 'energy', 'cards', 'chances', 'affordable', 'limit', 'cost', 'score', 'unused']) {
     if (item[key] != null) facts.push(label(key) + ' ' + item[key])
   }
   if (item.start || item.end) facts.push(fmtTime(item.start) + ' → ' + fmtTime(item.end))
@@ -2325,13 +2349,31 @@ function renderTasks(panel, accounts) {
     toggle.setAttribute('aria-expanded', String(!!open))
     kids.push(el('div', { class: 'task-actions task-section' }, toggle, open ? taskButton(taskLabel('刷新', 'Refresh'), () => refresh(true), disabled) : null))
     if (!open) continue
-    kids.push(el('p', { class: 'hint', text: taskLabel('只读 · 领取和消耗操作请在官方客户端完成。', 'Read only · Use the official client to claim or spend.') }))
+    kids.push(el('p', { class: 'hint', text: taskLabel('仅手动单项操作，不随清扫执行。消耗资源前需再次确认。', 'Manual only. Spending requires confirmation. Sweeps exclude these rewards.') }))
     for (const a of rows) {
       const s = (a.sections || {})[section] || {}, items = s.items || []
       const card = el('div', { class: 'card task-account' }, head(a, s.at))
       if (s.error || !items.length) card.append(el('span', { class: 'hint', text: s.error || (state.tasksBusy ? t('tasksBusy') : taskLabel('暂无数据', 'No data')) }))
+      if (s.blocked && !s.error) card.append(el('span', { class: 'hint', text: taskLabel('状态已变化，请刷新', 'Status changed. Refresh to continue.') }))
       if (section === 'box' && !items.some(i => i.type === 'travel' && i.state === 'idle')) card.append(el('span', { class: 'account-error', text: taskLabel('未确认旅行空闲，请勿开盒', 'Travel not confirmed idle. Do not open a box.') }))
-      for (const item of items) if (!item.done) card.append(rewardCard(item))
+      if (section === 'box' && !items.some(i => i.type === 'quota' && i.cost > 0)) {
+        card.append(el('span', { class: 'hint', text: taskLabel('未确认单次能量费用，暂不可开盒', 'Energy cost unknown. Opening disabled.') }))
+      }
+      if (section === 'travel' && items.some(i => i.type === 'buddy' && !i.name)) {
+        card.append(el('span', { class: 'hint', text: taskLabel('请在官方客户端核对 Buddy 和首次协议', 'Check your Buddy and agreement in the official client.') }))
+      }
+      if (section === 'benefits' && !items.some(i => i.type === 'gift')) {
+        card.append(el('span', { class: 'hint', text: taskLabel('未确认新手礼包资格，请在官方客户端查看', 'Check starter gift eligibility in the official client.') }))
+      }
+      if (s.pending?.length) card.append(el('span', { class: 'account-error', text: taskLabel('有操作待核对，请刷新，勿重复提交', 'Result pending. Refresh before retrying.') }))
+      items.forEach((item, index) => {
+        if (item.done) return
+        const line = rewardCard(item)
+        if (item.action && !s.blocked) line.append(rewardControls(item, confirmed => {
+          if (!state.tasksBusy) send({ type: 'tasks.reward', section, account: a.id, revision: s.revision, index, action: item.action, confirmed })
+        }))
+        card.append(line)
+      })
       taskFold(card, section + ':' + a.id, items.filter(i => i.done), rewardCard)
       kids.push(card)
     }

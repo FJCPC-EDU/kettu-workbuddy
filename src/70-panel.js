@@ -536,11 +536,11 @@ async function wbHandleUiMessage(message, frame) {
     await reply({ type: 'toast', tone: status.ready ? 'ok' : 'warn', message: status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
     return await snapReply({ saved: 'deviceToken.refresh' })
   }
-  if (['tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
+  if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {
       const r = await wbTasksBatch(msg, reply)
       if (type !== 'tasks.refresh' || r.errors.length) {
-        const summary = ['接取 ' + r.accepted, '领取 ' + r.claimed, '已接取 ' + r.alreadyAccepted, '已领 ' + r.alreadyClaimed]
+        const summary = type === 'tasks.reward' ? [r.notice].filter(Boolean) : ['接取 ' + r.accepted, '领取 ' + r.claimed, '已接取 ' + r.alreadyAccepted, '已领 ' + r.alreadyClaimed]
         if (r.credit) summary.push('+' + r.credit + ' 积分')
         if (r.energy) summary.push('+' + r.energy + ' 能量')
         if (r.balanceStale) summary.push('余额待刷新')

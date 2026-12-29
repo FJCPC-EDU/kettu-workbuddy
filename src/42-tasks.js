@@ -227,7 +227,7 @@ async function wbTaskRun(a, msg, result) {
 }
 
 async function wbTasksBatch(msg, progress) {
-  const single = msg.type === 'tasks.accept' || msg.type === 'tasks.claim'
+  const single = msg.type === 'tasks.reward' || msg.type === 'tasks.accept' || msg.type === 'tasks.claim'
   const ids = single ? [msg.account] : msg.accountIds
   if (msg.type === 'tasks.sweep' && msg.mode !== undefined && !['claimOnly', 'acceptAndClaim'].includes(msg.mode)) throw wbErr('清扫模式无效')
   const list = (await wbListAccounts()).filter(a => wbTaskEligible(a) && (ids === undefined || (Array.isArray(ids) && ids.includes(a.id))))
@@ -241,7 +241,7 @@ async function wbTasksBatch(msg, progress) {
       const key = a.id + ':' + (msg.section || 'growth')
       if (msg.type === 'tasks.refresh' && wbTaskReads.has(key)) await wbTaskReads.get(key)
       else {
-        const run = wbWithTaskLock(a.id, () => wbTaskRun(a, msg, result))
+        const run = wbWithTaskLock(a.id, () => msg.type === 'tasks.reward' ? wbRewardSubmit(a, msg, result) : wbTaskRun(a, msg, result))
         if (msg.type === 'tasks.refresh') wbTaskReads.set(key, run)
         try { await run } finally { if (wbTaskReads.get(key) === run) wbTaskReads.delete(key) }
       }

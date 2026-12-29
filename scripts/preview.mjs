@@ -52,7 +52,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.9',
+  version: '0.5.10',
   now,
   busy: false,
   liveLimit: 200,
@@ -159,6 +159,17 @@ const stub = `
   const snapshot = ${JSON.stringify(snapshot)};
   const THEMES = ${JSON.stringify(themes)};
   const params = new URLSearchParams(location.search);
+  if (params.get('tab') === 'tasks') {
+    const a = snapshot.accounts[0];
+    Object.assign(a, { name: '演示个人账号', enterprise: false, enterpriseName: '' });
+    const section = (...items) => ({ at: Date.now(), revision: 'demo', items });
+    snapshot.tasks = { accounts: [{ id: a.id, name: a.name, siteName: a.siteName, open: [], done: [], sections: {
+      travel: section({ type: 'travel', state: 'idle' }, { type: 'destination', name: '杭州', action: 'depart' }),
+      box: section({ type: 'travel', state: 'idle' }, { type: 'energy', energy: 28 }, { type: 'quota', cost: 8, balance: 28, affordable: 3, limit: 5, action: 'open' }),
+      streak: section({ type: 'tier', days: 7, done: true }, { type: 'tier', days: 14, action: 'redeem' }, { type: 'lottery', enabled: true, chances: 1, action: 'draw' }),
+      benefits: section({ type: 'compensation', state: 'claimable', action: 'compensation' })
+    } }] };
+  }
   const mode = params.get('theme') === 'dark' ? 'dark' : 'light';
   const locale = params.get('lang') === 'en' ? 'en' : 'zh-CN';
   document.documentElement.dataset.theme = mode;
@@ -237,6 +248,9 @@ const stub = `
         emit({ type: 'snapshot', data: snapshot });
         const tab = params.get('tab');
         if (tab) setTimeout(() => { const btn = document.querySelector('[data-tab="' + tab + '"]'); if (btn) btn.click() }, 160);
+      }
+      else if (message.type.startsWith('tasks.')) {
+        emit({ type: 'snapshot', data: snapshot, saved: message.type });
       }
       else if (message.type === 'live.clear') {
         snapshot.live = [];
