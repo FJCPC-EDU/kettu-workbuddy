@@ -366,7 +366,7 @@ test('W22 blank live-limit and edited routing drafts survive refresh, and only m
   assert.equal(request.routing.mode, 'rotate')
 })
 
-test('task center places check-in first and expands rewards separately from claimed growth', () => {
+test('task center places check-in first and shows claimed growth alongside rewards', () => {
   const { doc, clock, host } = bootPanel()
   const msg = snapshot()
   msg.data.tasks = { accounts: [{ id: 'wb_a', name: '主号', open: [{ name: '达标奖励', action: 'claim' }],
@@ -378,10 +378,8 @@ test('task center places check-in first and expands rewards separately from clai
   const text = domTextOf(panel)
   assert.ok(!text.includes('每日签到') && text.includes('今天未签到') && text.indexOf('每日自动签到') < text.indexOf('成长任务'))
   for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
-  assert.ok(!text.includes('已领测试'))
-  buttonWith(panel, '已完成').click()
   assert.ok(domTextOf(panel).includes('已领测试'))
-  assert.match(panelCss, /task-fold[^}]+text-align: left/)
+  assert.equal(byClass(panel, 'task-fold').length, 0)
   assert.ok(text.includes('自动旅行'))
   assert.equal(host.requests('tasks.refresh')[0].includeTravel, true)
   buttonWith(panel, '刷新旅行').click()
@@ -416,13 +414,13 @@ test('task card shows Beijing check-in time, separate random travel and compact 
   clock.advance(80)
   doc.getElementById('tab-tasks').click()
   const panel = doc.getElementById('panel-tasks')
-  const card = byClass(panel, 'auto-card')[0]
+  const card = byClass(panel, 'tc-checkin')[0]
   assert.match(domTextOf(card), /已签到 09:23/)
   assert.ok(buttonWith(card, '一键签到').disabled)
   const travel = byClass(panel, 'travel-section')[0]
   assert.match(domTextOf(travel), /猫猫旅行/)
   assert.equal(domTextOf(travel).match(/去旅行/g).length, 1)
   assert.doesNotMatch(domTextOf(travel), /甲地|乙地|成长任务/)
-  buttonWith(panel, 'Buddy 盲盒').click()
+  assert.match(domTextOf(panel), /Buddy 盲盒/)
   assert.doesNotMatch(domTextOf(panel), /收藏|开一次/)
 })
