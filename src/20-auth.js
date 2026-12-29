@@ -151,9 +151,11 @@ async function wbMergeToken(account, got) {
   if (got.refreshToken) next.refresh = got.refreshToken
   if (got.domain) next.domain = got.domain
   if (got.tokenType) next.tokenType = got.tokenType
-  if (Number(got.expiresAt) > 0) next.expires = Number(got.expiresAt)
+  const expiresAt = wbImportTime(got.expiresAt)
+  const refreshExpiresAt = wbImportTime(got.refreshExpiresAt)
+  if (expiresAt) next.expires = expiresAt
   else if (Number(got.expiresIn) > 0) next.expires = now + Number(got.expiresIn) * 1000
-  if (Number(got.refreshExpiresAt) > 0) next.refreshExpiresAt = Number(got.refreshExpiresAt)
+  if (refreshExpiresAt) next.refreshExpiresAt = refreshExpiresAt
   else if (Number(got.refreshExpiresIn) > 0) next.refreshExpiresAt = now + Number(got.refreshExpiresIn) * 1000
   else if (got.refreshToken) {
     // A new refresh token whose end the answer does not name ends when its own claims say; never keep the old one's end.
@@ -162,19 +164,19 @@ async function wbMergeToken(account, got) {
     if (exp > 0) next.refreshExpiresAt = exp * 1000
     else delete next.refreshExpiresAt
   }
-  if (!(Number(got.expiresAt) > 0) && !(Number(got.expiresIn) > 0)) {
-    const claims = await wbJwtClaims(next.access)
-    const exp = Number(claims && claims.exp)
-    if (exp > 0) next.expires = exp * 1000
-  }
   // Remember how long the access token was minted to live, for the ahead-renewal rule (long-lived
   // browser sign-ins: renew with 10 days left, or once a day old; magpie README "Signing in").
   const claims = await wbJwtClaims(next.access)
   const iat = Number(claims && claims.iat)
   const exp = Number(claims && claims.exp)
+  if (!expiresAt && !(Number(got.expiresIn) > 0)) {
+    if (exp > 0) next.expires = exp * 1000
+    else if (next.access !== account.access) delete next.expires
+  }
   if (iat > 0 && exp > iat) next.accessLifeMs = (exp - iat) * 1000
   else if (Number(got.expiresIn) > 0) next.accessLifeMs = Number(got.expiresIn) * 1000
-  else if (Number(got.expiresAt) > now) next.accessLifeMs = Number(got.expiresAt) - now
+  else if (expiresAt > now) next.accessLifeMs = expiresAt - now
+  else if (next.access !== account.access) delete next.accessLifeMs
   if (!(next.accessLifeMs > 0)) delete next.accessLifeMs
   next.accessIssuedAt = now
   delete next.aheadFails
@@ -309,13 +311,13 @@ async function wbEnsureFresh(account, opts) {
   if (force && !wbSameCredentials(current, account)) return current
   const near = wbTokenNear(current, now)
   if (!force && !near) return current
+  // The early renewal window is not the access token's expiry time.
+  if (!force && current.access && current.expires > now && !wbRefreshable(current)) return current
   if (!current.refresh) {
-    if (current.access && !near && !force) return current
     await wbMarkExpired(current, '没有续期令牌，请重新登录')
     return failExpired(current)
   }
   if (!wbRefreshable(current)) {
-    if (current.access && !near && !force) return current
     if (force && current.access && current.expiredReason) {
       // Already marked expired: surface the stored refusal instead of a generic message.
       throw wbErr('登录已过期：' + String(current.expiredReason || '') + '，' + String(current.lastError || ''), { signInGone: true, status: 401, said: current.lastError || current.expiredReason })
@@ -380,7 +382,7 @@ async function wbEnsureFresh(account, opts) {
         await wbPauseAccountAuth(current, signal.kind, '续期失败（' + (signal.code || signal.status) + '）：' + String(e.said || e.message || ''))
       }
       // A failed renewal leaves the current access token in place while it lasts.
-      if (!e.accountWriteFailed && current.access && !near && !signal && latestNow) return current
+      if (!opts?.background && !e.accountWriteFailed && current.access && !near && !signal && latestNow) return current
       throw e
     }
   })().finally(() => wbRefreshing.delete(key))
@@ -938,13 +940,15 @@ async function wbRequest(account, method, path, opts) {
     const res = await wbHttp(base + path, init, a)
     const env = wbParseEnvelope(res)
     const code = env.code !== undefined ? Number(env.code) : 0
-    // Chat only needs catalogue hints. Let the actual chat challenge the access token.
-    if (options.optionalCatalog && (res.status >= 400 || code)) {
+    // A provider refresh may try every account. A catalogue challenge must not rotate them all.
+    if ((path === '/v3/config' && (res.status === 401 || code === 12153)) ||
+        (options.optionalCatalog && (res.status >= 400 || code))) {
       const why = env.msg || env.message || (env.error && env.error.message) || ''
       const signal = wbAuthSignal(res.status, env.code, why, res.headers)
       if (env.externalRevocation === true || (env.data && env.data.externalRevocation === true)) await wbMarkExpired(a, 'externalRevocation')
+      else if (!wbGatewayHtml(res.headers, res.body) && (env.error === 'invalid_grant' || env.error?.code === 'invalid_grant')) await wbMarkExpired(a, 'invalid_grant')
       else if ((signal && signal.gone) || /invalid_grant/i.test(why)) await wbMarkExpired(a, why)
-      throw wbErr('可选模型目录不可用', { status: res.status, code: env.code })
+      throw wbErr('模型目录不可用（HTTP ' + res.status + (code ? '，code ' + code : '') + '）', { status: res.status, code: env.code })
     }
     if (res.status === 429) {
       if (options.noRetry || rateLimited >= 2) {

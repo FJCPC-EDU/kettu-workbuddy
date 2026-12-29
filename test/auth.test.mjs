@@ -271,6 +271,49 @@ test('accounts tool lists accounts without tokens', async () => {
   assert.ok(!text.includes(account.refresh))
 })
 
+test('long-lived sign-ins actually renew after a day, backing off on temporary failure', async () => {
+  const now = Math.floor(Date.now() / 1000) * 1000
+  const day = 86400000
+  const account = makeAccount({ accessIssuedAt: now - day, accessLifeMs: 28 * day, expires: now + 27 * day })
+  let calls = 0
+  const p = loadPlugin({ now, storage: storageWithAccounts([account]), prefs: { registerProviders: false, autoCheckin: false },
+    fetch: async url => {
+      if (!url.endsWith('/auth/token/refresh')) return apiResponse({})
+      if (++calls === 1) return apiError(503, { msg: 'unavailable' })
+      return apiResponse({ accessToken: 'new-access', refreshToken: 'rotated',
+        expiresAt: (now + 28 * day) / 1000, refreshExpiresAt: (now + 30 * day) / 1000 })
+    } })
+  await p.settle()
+  const stored = () => p.store.get('account:' + account.id)
+  await p.emit('background.wake')
+  assert.equal(calls, 1)
+  assert.equal(stored().aheadRetryAt, now + 60000)
+  assert.equal(stored().expired, false)
+  assert.equal(stored().refresh, account.refresh)
+  await p.emit('background.wake')
+  assert.equal(calls, 1)
+  p.clock.now += 60000
+  await p.emit('background.wake')
+  assert.equal(stored().refresh, 'rotated')
+  assert.equal(stored().expires, now + 28 * day)
+  assert.equal(stored().refreshExpiresAt, now + 30 * day)
+  assert.equal(stored().aheadRetryAt, undefined)
+  await p.emit('background.wake')
+  assert.equal(calls, 2)
+})
+
+test('access-only accounts remain usable until actual expiry', async () => {
+  const now = Date.now()
+  const a = makeAccount({ expires: now + 30000, refresh: '' })
+  const p = loadPlugin({ now, storage: storageWithAccounts([a]), prefs: { registerProviders: false }, fetch: async () => apiResponse({}) })
+  await p.settle()
+  await p.sendFromPanel({ type: 'account.refresh', id: a.id })
+  assert.equal(p.store.get('account:' + a.id).expired, false)
+  p.clock.now += 31000
+  await p.sendFromPanel({ type: 'account.refresh', id: a.id })
+  assert.equal(p.store.get('account:' + a.id).expired, true)
+})
+
 test('wbTick silently renews near-expiry tokens even for routing-disabled accounts with autoCheckin off', async () => {
   const now = Date.now()
   const nearDisabled = makeAccount({

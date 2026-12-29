@@ -621,7 +621,7 @@ async function wbAutoRenewNear(now) {
     const accounts = (await wbListAccounts()).filter((a) => !a.expired)
     let renewed = 0
     for (const account of accounts) {
-      if (wbIsKeyAccount(account) || !wbRefreshable(account)) continue
+      if (wbIsKeyAccount(account) || !wbRefreshable(account) || wbAuthPaused(account, now)) continue
       // Short-lived desktop tokens must not enter the renewal window at issuance.
       const windowMs = account.accessLifeMs > 0 ? Math.min(WB_AUTO_RENEW_WINDOW_MS, account.accessLifeMs / 2) : WB_AUTO_RENEW_WINDOW_MS
       const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - windowMs)
@@ -629,13 +629,14 @@ async function wbAutoRenewNear(now) {
       if (!near && !ahead) continue
       if (ahead && account.aheadRetryAt && now < account.aheadRetryAt) continue
       try {
-        await wbEnsureFresh(account, { force: near && !wbTokenNear(account, now) })
+        await wbEnsureFresh(account, { force: true, background: true })
         renewed++
         if (ahead) await wbLog('已提前续期 ' + (account.name || account.id) + ' 的登录', 'info', account)
       } catch (e) {
         if (ahead && !wbSignInGone(e)) {
           const fails = (Number(account.aheadFails) || 0) + 1
           await wbUpdateAccount(account.id, (latest) => {
+            if (!wbSameCredentials(account, latest) || latest.expired) return false
             latest.aheadFails = fails
             latest.aheadRetryAt = now + Math.min(30 * 60 * 1000, 60 * 1000 * Math.pow(2, Math.min(5, fails - 1)))
           })

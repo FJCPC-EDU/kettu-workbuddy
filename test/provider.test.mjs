@@ -17,6 +17,23 @@ const catalogFetch = async (url) => {
   return apiResponse({})
 }
 
+test('provider catalogue challenge cannot spend rotating tokens across accounts', async () => {
+  const accounts = [makeAccount(), makeAccount({ id: 'second', uid: 'second' })]
+  let reads = 0, renewals = 0
+  const plugin = loadPlugin({ storage: storageWithAccounts(accounts), fetch: async url => {
+    if (pathOf(url) === '/v3/config') {
+      reads++
+      return { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' }
+    }
+    if (url.endsWith('/auth/token/refresh')) renewals++
+    return apiResponse({})
+  } })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  assert.equal(renewals, 0)
+  assert.equal(reads, 2)
+  for (const a of accounts) assert.equal(plugin.store.get('account:' + a.id).authPauseUntil, undefined)
+})
+
 test('install time: with no account the providers are injected with a placeholder model', async () => {
   const plugin = loadPlugin({})
   await plugin.waitFor(() => plugin.providers.has('cn') && plugin.providers.has('ai'))
