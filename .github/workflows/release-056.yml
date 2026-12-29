@@ -1,0 +1,52 @@
+name: WorkBuddy 0.5.6 native release
+on:
+  push:
+    branches: ['release/0.5.6']
+    paths: ['.github/workflows/release-056.yml']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    if: github.repository == 'FJCPC-EDU/kettu-workbuddy'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: 389d4ec70edc18d832c83d6ac08b312c1781471c
+      PROGRAM: sh.kettu/bin/kettu-workbuddy-win32-x64.exe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - name: Build and check the source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test ! -d .github/workflows
+          npm run build:native
+          npm run build
+          npm test
+          npm run validate
+          go -C native test -count=1 ./...
+          go -C native vet ./...
+          test -z "$(gofmt -l native)"
+          sha256sum "$PROGRAM" sh.kettu/main.js
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ env.PROGRAM }}
+      - name: Publish the attested Windows companion
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.5.6 "$PROGRAM" --target "$SOURCE_SHA" \
+            --title 'WorkBuddy 0.5.6' \
+            --notes 'WorkBuddy 0.5.6: task center (list, accept, claim, completed folded, manual-only hidden), a limit card for every blocked model, and the fixed no-random LAN model address. Built and attested from source at 389d4ec70edc18d832c83d6ac08b312c1781471c. This executable is a plugin component, not a standalone installer.'
