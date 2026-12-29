@@ -953,7 +953,7 @@ function requestRow(row) {
   const total = num(usage.total_tokens) !== null ? usage.total_tokens : prompt !== null || completion !== null ? (prompt || 0) + (completion || 0) : null
   const hasCredits = num(row.credits) !== null
   const errorText = String(row.error || '').trim()
-  const errorShort = errorText.length > 140 ? errorText.slice(0, 139) + '…' : errorText
+
   const tokensText = prompt !== null || completion !== null ? t('tokensMeta', { prompt: prompt === null ? '—' : shortTokens(prompt), completion: completion === null ? '—' : shortTokens(completion) }) : total !== null ? t('tokensTotalMeta', { n: shortTokens(total) }) : ''
   const metaBits = []
   if (row.accountName) metaBits.push(el('span', { class: 'lu-req-account', text: row.accountName, title: row.accountName }))
@@ -970,7 +970,7 @@ function requestRow(row) {
         el('span', { class: 'lu-req-pill ' + status.cls, text: statusText }),
       ),
       metaBits.length ? el('div', { class: 'lu-req-meta' }, metaBits) : null,
-      errorShort ? el('div', { class: 'lu-req-err', text: errorShort, title: errorText }) : null,
+      errorText ? el('div', { class: 'lu-req-err', text: errorText }) : null,
     ),
     el('div', { class: 'lu-req-side' },
       el('span', { class: 'lu-req-credit' + (hasCredits ? '' : ' none'), text: hasCredits ? t('creditShort', { n: creditText(row.credits) }) : t('noCredits'), title: creditTitle }),
@@ -1023,12 +1023,9 @@ function renderStream(data) {
     card.append(el('div', { class: 'lu-empty small' }, el('span', { text: t('filterEmpty') })))
     return card
   }
-  const SHOW = 24
-  const shown = rows.slice(0, SHOW)
-  const list = el('div', { class: 'lu-stream' })
-  for (const row of shown) list.append(requestRow(row))
+  const list = el('div', { class: 'lu-stream', tabindex: '0', 'aria-label': t('secStream') })
+  for (const row of rows) list.append(requestRow(row))
   card.append(list)
-  if (rows.length > shown.length) card.append(el('div', { class: 'lu-more', text: t('streamMoreShort', { shown: shown.length, total: rows.length }) }))
   return card
 }
 
@@ -1060,7 +1057,13 @@ function syncSection(key, sig, build) {
     return
   }
   if (cur) {
+    const previous = cur.node.querySelector('.lu-stream, .lu-ranks')
+    const next = node.querySelector('.lu-stream, .lu-ranks')
+    const scroll = previous?.scrollTop || 0
+    const focus = Array.from(cur.node.querySelectorAll('button')).indexOf(document.activeElement)
     cur.node.replaceWith(node)
+    if (next) next.scrollTop = scroll
+    if (focus >= 0) node.querySelectorAll('button')[focus]?.focus({ preventScroll: true })
     cur.node = node
     cur.sig = sig
     return

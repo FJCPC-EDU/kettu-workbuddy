@@ -183,8 +183,6 @@ const STR = {
     modelFilterFree: '仅免费',
     modelAll: '全选',
     modelNone: '全不选',
-    modelCollapse: '收起列表',
-    modelExpand: '展开列表',
     modelEmpty: '没有匹配的模型',
     modelClearFilters: '清除查找',
     modelCount: '已选 {n} / {total}',
@@ -485,8 +483,6 @@ const STR = {
     modelFilterFree: 'Free only',
     modelAll: 'Select all',
     modelNone: 'Select none',
-    modelCollapse: 'Collapse list',
-    modelExpand: 'Expand list',
     modelEmpty: 'No matching models',
     modelClearFilters: 'Clear filters',
     modelCount: '{n} / {total} selected',
@@ -717,7 +713,6 @@ function createPanelGate(env) {
 const state = {
   snap: null,
   liveFilter: 'all',
-  liveExpanded: new Set(),
   liveSelected: '',
   liveFollowing: true,
   tab: 'accounts',
@@ -769,9 +764,9 @@ const state = {
   savingPrefs: false,
   savingModels: false,
   rendering: false,
+  catalogSite: 'workbuddy',
   modelQuery: {},
   modelFilter: {},
-  modelCollapsed: {},
   themeDirty: false,
   dirty: { full: false, live: false, accounts: false, durations: false, usage: false },
 }
@@ -1643,7 +1638,7 @@ function renderAccounts(panel) {
     for (const login of snap.logins) kids.push(renderLoginCard(login))
   }
 
-  kids.push(el('h2', { class: 'section-title', text: t('accountSection') }))
+  kids.push(el('h2', { class: 'section-title', text: t('accountSection') + ' · ' + accounts.length }))
   if (!accounts.length) {
     kids.push(
       el(
@@ -1660,7 +1655,9 @@ function renderAccounts(panel) {
     kids.push(cards)
   }
   kids.push(el('p', { class: 'hint', text: t('privacyNote') }))
+  const scroll = panel.querySelector('.cards')?.scrollTop || 0
   panel.replaceChildren.apply(panel, kids)
+  if (scroll && accounts.length) panel.querySelector('.cards').scrollTop = scroll
 }
 
 function renderJobCard(job) {
@@ -1927,7 +1924,7 @@ function renderModelGroups(siteId, p, filter, query, sel) {
     if (!list || !list.length) continue
     const pills = el('div', { class: 'mp-pills' })
     for (const m of list) pills.append(modelPill(siteId, p, m, sel))
-    wrap.append(el('div', { class: 'mp-group' }, el('div', { class: 'mp-dev', text: devLabel(dev) }), pills))
+    wrap.append(el('div', { class: 'mp-group' }, el('div', { class: 'mp-dev', text: devLabel(dev) + ' · ' + list.length }), pills))
   }
   return wrap
 }
@@ -1938,8 +1935,6 @@ function renderModelPicker(siteId, p) {
   const picked = sel.size
   const total = models.length
   const filter = state.modelFilter[siteId] || 'all'
-  const query = String(state.modelQuery[siteId] || '').trim().toLowerCase()
-  const collapsed = !!state.modelCollapsed[siteId]
   const wrap = el('div', { class: 'mp' })
   wrap.append(
     el(
@@ -1948,120 +1943,95 @@ function renderModelPicker(siteId, p) {
       el('strong', { text: t('modelPickTitle') }),
       el('span', { class: 'mp-count', text: picked ? t('modelCount', { n: picked, total: total }) : t('modelCountNone') }),
     ),
-    el('p', { class: 'hint mp-hint', text: t('modelPickHint') }),
+    el('p', { class: 'hint mp-hint', text: picked ? t('modelPickHint') : t('modelNonePicked') }),
   )
-  if (collapsed) {
-    const chosen = models.filter((m) => sel.has(m.id))
-    wrap.append(el('div', { class: 'mp-collapsed', text: picked ? chosen.map((m) => m.title || m.name || m.id).join('、') : t('modelNonePicked') }))
-  } else {
-    const input = el('input', {
-      class: 'mp-search-input',
-      type: 'text',
-      placeholder: t('modelSearchPh'),
-      'aria-label': t('modelSearchPh'),
-      autocomplete: 'off',
-      spellcheck: 'false',
-      value: state.modelQuery[siteId] || '',
-    })
-    const listHost = el('div', { class: 'mp-list-host' })
-    const clearBtn = el('button', {
-      class: 'mp-search-clear',
-      type: 'button',
-      'aria-label': t('modelSearchClear'),
-      title: t('modelSearchClear'),
-      hidden: !input.value,
-    }, icon('x', 13))
-    const paintList = () => {
-      listHost.replaceChildren(renderModelGroups(siteId, p, filter, String(state.modelQuery[siteId] || '').trim().toLowerCase(), sel))
-    }
-    clearBtn.addEventListener('click', () => {
-      state.modelQuery[siteId] = ''
-      input.value = ''
-      clearBtn.hidden = true
-      paintList()
-      input.focus()
-    })
-    input.addEventListener('input', () => {
-      state.modelQuery[siteId] = input.value
-      clearBtn.hidden = !input.value
-      paintList()
-    })
-    wrap.append(el('div', { class: 'mp-search' }, icon('search', 15), input, clearBtn))
-
-    const filters = el('div', { class: 'mp-filters', role: 'tablist' })
-    for (const [id, key] of [['all', 'modelFilterAll'], ['selected', 'modelFilterSelected'], ['newest', 'modelFilterNewest'], ['free', 'modelFilterFree']]) {
-      filters.append(
-        el(
-          'button',
-          {
-            class: 'mp-tab' + (filter === id ? ' active' : ''),
-            type: 'button',
-            role: 'tab',
-            'aria-selected': filter === id ? 'true' : 'false',
-            on: {
-              click: () => {
-                state.modelFilter[siteId] = id
-                repaintPicker(siteId)
-              },
-            },
-          },
-          el('span', { text: t(key) }),
-        ),
-      )
-    }
-    wrap.append(filters)
-
-    wrap.append(
-      el(
-        'div',
-        { class: 'mp-actions' },
-        el('button', {
-          class: 'btn small',
-          type: 'button',
-          disabled: state.savingModels || picked === total,
-          on: {
-            click: () => {
-              state.savingModels = true
-              post({ type: 'models.save', site: siteId, ids: null })
-              render()
-            },
-          },
-        }, el('span', { text: t('modelAll') })),
-        el('button', {
-          class: 'btn small',
-          type: 'button',
-          disabled: state.savingModels || picked === 0,
-          on: {
-            click: () => {
-              state.savingModels = true
-              post({ type: 'models.save', site: siteId, ids: [] })
-              render()
-            },
-          },
-        }, el('span', { text: t('modelNone') })),
-      ),
-    )
-    wrap.append(listHost)
-    paintList()
+  const input = el('input', {
+    class: 'mp-search-input',
+    type: 'text',
+    placeholder: t('modelSearchPh'),
+    'aria-label': t('modelSearchPh'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+    value: state.modelQuery[siteId] || '',
+  })
+  const listHost = el('div', { class: 'mp-list-host' })
+  const clearBtn = el('button', {
+    class: 'mp-search-clear',
+    type: 'button',
+    'aria-label': t('modelSearchClear'),
+    title: t('modelSearchClear'),
+    hidden: !input.value,
+  }, icon('x', 13))
+  const paintList = () => {
+    listHost.replaceChildren(renderModelGroups(siteId, p, filter, String(state.modelQuery[siteId] || '').trim().toLowerCase(), sel))
   }
-  wrap.append(
-    el(
-      'button',
-      {
-        class: 'mp-collapse',
-        type: 'button',
-        'aria-expanded': collapsed ? 'false' : 'true',
-        on: {
-          click: () => {
-            state.modelCollapsed[siteId] = !collapsed
-            repaintPicker(siteId)
+  clearBtn.addEventListener('click', () => {
+    state.modelQuery[siteId] = ''
+    input.value = ''
+    clearBtn.hidden = true
+    paintList()
+    input.focus()
+  })
+  input.addEventListener('input', () => {
+    state.modelQuery[siteId] = input.value
+    clearBtn.hidden = !input.value
+    paintList()
+  })
+  wrap.append(el('div', { class: 'mp-search' }, icon('search', 15), input, clearBtn))
+  const filters = el('div', { class: 'mp-filters', role: 'tablist' })
+  for (const [id, key] of [['all', 'modelFilterAll'], ['selected', 'modelFilterSelected'], ['newest', 'modelFilterNewest'], ['free', 'modelFilterFree']]) {
+    filters.append(
+      el(
+        'button',
+        {
+          class: 'mp-tab' + (filter === id ? ' active' : ''),
+          type: 'button',
+          role: 'tab',
+          'aria-selected': filter === id ? 'true' : 'false',
+          on: {
+            click: () => {
+              state.modelFilter[siteId] = id
+              repaintPicker(siteId)
+            },
           },
         },
-      },
-      el('span', { text: collapsed ? t('modelExpand') : t('modelCollapse') }),
-      icon(collapsed ? 'chevronDown' : 'chevronUp', 14),
+        el('span', { text: t(key) }),
+      ),
+    )
+  }
+  wrap.append(filters)
+  wrap.append(
+    el(
+      'div',
+      { class: 'mp-actions' },
+      el('button', {
+        class: 'btn small',
+        type: 'button',
+        disabled: state.savingModels || picked === total,
+        on: {
+          click: () => {
+            state.savingModels = true
+            post({ type: 'models.save', site: siteId, ids: null })
+            render()
+          },
+        },
+      }, el('span', { text: t('modelAll') })),
+      el('button', {
+        class: 'btn small',
+        type: 'button',
+        disabled: state.savingModels || picked === 0,
+        on: {
+          click: () => {
+            state.savingModels = true
+            post({ type: 'models.save', site: siteId, ids: [] })
+            render()
+          },
+        },
+      }, el('span', { text: t('modelNone') })),
     ),
   )
+  wrap.append(listHost)
+  paintList()
   return wrap
 }
 
@@ -2073,7 +2043,12 @@ function repaintPicker(siteId) {
     render()
     return
   }
+  const scroll = host.querySelector('.mp-list')?.scrollTop || 0
+  const buttons = Array.from(host.querySelectorAll('button'))
+  const index = buttons.indexOf(document.activeElement)
   host.replaceChildren(renderModelPicker(siteId, p))
+  if (scroll) host.querySelector('.mp-list').scrollTop = scroll
+  if (index >= 0) host.querySelectorAll('button')[index]?.focus({ preventScroll: true })
 }
 
 const ROUTE_LABELS = {
@@ -2109,15 +2084,19 @@ function renderRouting() {
   for (const [id, labels] of Object.entries(ROUTE_LABELS)) modes.append(el('button', { class: 'btn small ' + (draft.mode === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': String(draft.mode === id), title: labels[zh ? 2 : 3], text: labels[zh ? 0 : 1], on: { click: () => { draft.mode = id; change(); render() } } }))
   card.append(modes, el('p', { class: 'hint', text: (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
   card.append(el('p', { class: 'hint', text: t('routeModelNote') }))
+  const sites = el('div', { class: 'route-groups' })
+  card.append(sites)
   for (const site of ['workbuddy', 'workbuddy-ai']) {
     const accounts = snap.accounts.filter((a) => a.site === site)
-    card.append(el('h3', { class: 'route-site', text: site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International') }))
+    const group = el('section', { class: 'route-group' },
+      el('h3', { class: 'route-site', text: (site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International')) + ' · ' + accounts.length }))
+    sites.append(group)
     if (manual) {
       const select = el('select', { class: 'input route-manual-select', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
       select.append(el('option', { value: '', text: t('routeManualPick') }))
       for (const a of accounts) select.append(el('option', { value: a.id, text: a.name, selected: draft.manual[site] === a.id }))
       select.addEventListener('change', () => { draft.manual[site] = select.value; change() })
-      card.append(el('label', { class: 'route-manual' }, el('span', { text: t('routeManualTitle') }), select))
+      group.append(el('label', { class: 'route-manual' }, el('span', { text: t('routeManualTitle') }), select))
     }
     for (const [index, a] of accounts.entries()) {
       if (!draft.accounts[a.id]) draft.accounts[a.id] = { enabled: true, order: index, weight: 1 }
@@ -2144,7 +2123,7 @@ function renderRouting() {
         }
         row.append(el('div', { class: 'route-account-fields' }, number(t('routeOrder'), 'order', opt, 0, 10000), number(t('routeWeight'), 'weight', opt, 1, 1000)))
       }
-      card.append(row)
+      group.append(row)
     }
   }
   card.append(el('p', { class: 'hint', text: manual ? t('routeManualNote') : t('routeNonManualNote') }))
@@ -2390,15 +2369,32 @@ function renderProvider(panel) {
     ),
   )
   kids.push(el('p', { class: 'hint', text: t('providerHint') }))
-  const settings = el('div')
+  const settings = el('div', { class: 'provider-settings' })
   renderSettings(settings, 'models')
+  const catalogs = el('div', { class: 'catalogs' })
+  const media = el('div', { class: 'catalogs' })
   kids.push(settings, renderRouting())
-
-  for (const siteId of ['workbuddy', 'workbuddy-ai']) {
+  const sites = ['workbuddy', 'workbuddy-ai'].filter((id) => snap.providers[id])
+  if (sites.length > 1) {
+    const picker = el('div', { class: 'catalog-switch', role: 'group', 'aria-label': t('providerTitle') })
+    const select = (id) => {
+      state.catalogSite = id
+      catalogs.setAttribute('data-selected', id)
+      media.setAttribute('data-selected', id)
+      for (const button of picker.children) button.setAttribute('aria-pressed', String(button.getAttribute('data-site') === id))
+    }
+    for (const id of sites) picker.append(el('button', {
+      type: 'button', class: 'btn small', 'data-site': id, text: t(id === 'workbuddy' ? 'liveChina' : 'liveIntl'),
+      on: { click: () => select(id) },
+    }))
+    select(state.catalogSite || sites[0])
+    kids.push(picker)
+  }
+  kids.push(catalogs)
+  for (const siteId of sites) {
     const p = snap.providers[siteId]
-    if (!p) continue
     const status = providerStatus(p)
-    const card = el('article', { class: 'card provider-card' })
+    const card = el('article', { class: 'card provider-card', 'data-site': siteId })
     const spinning = state.refreshingSite === siteId
     // Manual catalogue refresh button right beside the injected status label.
     const refreshProvider = el('button', {
@@ -2481,13 +2477,14 @@ function renderProvider(panel) {
         ),
       )
     }
-    kids.push(card)
+    catalogs.append(card)
+    if (p.media || p.services) {
+      const nonChat = renderNonChatModels(p)
+      nonChat.setAttribute('data-site', siteId)
+      media.append(nonChat)
+    }
   }
-  // Non-chat models (image / video / speech / embedding): shown per build, never in Kettu's chat providers.
-  for (const siteId of ['workbuddy', 'workbuddy-ai']) {
-    const p = snap.providers[siteId]
-    if (p && (p.media || p.services)) kids.push(renderNonChatModels(p))
-  }
+  if (media.childElementCount) kids.push(media)
   kids.unshift(
     el(
       'div',
@@ -2533,7 +2530,6 @@ function renderSettings(panel, section = 'general', rows, checkAll) {
   if (!state.prefsDraft) state.prefsDraft = prefsFromSnapshot(snap)
   const draft = state.prefsDraft
   const kids = []
-  if (section === 'general') kids.push(el('h2', { class: 'section-title', text: t('settingsTitle') }))
 
   const toggle = (key, titleKey) =>
     el('button', {
@@ -2598,8 +2594,8 @@ function renderSettings(panel, section = 'general', rows, checkAll) {
 
   }
   // Notifications and models
-  if (section !== 'checkin') kids.push(el('h2', { class: 'section-title', text: section === 'models' ? t('setRegisterProviders') : t('setNotify') }))
   const genCard = el('div', { class: 'card pref-card' })
+  if (section !== 'checkin') genCard.append(el('h2', { class: 'section-title', text: section === 'models' ? t('providerTitle') : t('settingsTitle') }))
   if (section === 'general') genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
   if (section === 'models') {
     genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
@@ -2615,7 +2611,7 @@ function renderSettings(panel, section = 'general', rows, checkAll) {
       warmInput))
     kids.push(renderDeviceTokenCard(snap))
   }
-  if (section !== 'checkin') kids.push(genCard)
+  if (section === 'models') kids.push(genCard)
 
   const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime', 'autoTravel'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
   const save = () => {
@@ -2640,8 +2636,12 @@ function renderSettings(panel, section = 'general', rows, checkAll) {
     el('button', { class: 'btn primary', type: 'button', disabled: state.savingPrefs, on: { click: save } }, icon('check', 14), el('span', { text: t('saveSettings') })),
     el('button', { class: 'btn ghost', type: 'button', disabled: state.savingPrefs, on: { click: reset } }, el('span', { text: t('resetDefaults') })),
   )
-  kids.push(actions)
-  if (section === 'general') kids.push(...renderAccessSection(snap))
+  if (section === 'checkin') kids.push(actions)
+  else genCard.append(actions)
+  if (section === 'general') {
+    const [access, keyCard, ...connection] = renderAccessSection(snap)
+    kids.push(el('div', { class: 'settings-stack' }, genCard, keyCard), access, ...connection)
+  }
   panel.replaceChildren.apply(panel, kids)
 }
 
@@ -2659,8 +2659,8 @@ function renderAccessSection(snap) {
   const fixedOn = !!(fixed && fixed.active)
   const host = state.accessHost === 'lan' && hasLan ? 'lan' : 'loopback'
   const zh = lang() === 'zh'
-  const kids = [el('h2', { class: 'section-title', text: t('secAccess') })]
-  const card = el('div', { class: 'card pref-card access-card' })
+  const card = el('section', { class: 'card pref-card access-card' }, el('h2', { class: 'section-title', text: t('secAccess') }))
+  const kids = [card]
   const sw = el('button', {
     class: 'switch',
     type: 'button',
@@ -2704,17 +2704,16 @@ function renderAccessSection(snap) {
     state.accessBusy = true
     postDraft({ type: 'access.save', key: value }, { field: 'key', value: state.accessKeyDraft })
   }
-  card.append(
-    el('div', { class: 'access-block' },
-      el('div', { class: 'pref-title', text: t('accessKeyLabel') }),
-      el('div', { class: 'pref-desc', text: t('accessKeyDesc') }),
-      el('div', { class: 'access-key-row' },
-        keyInput,
-        el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessKeyDirty) state.accessKeyDraft = keyInput.value; state.accessShowKey = !state.accessShowKey; render() } } }, el('span', { text: state.accessShowKey ? t('accessKeyHide') : t('accessKeyShow') })),
-        el('button', { class: 'btn small primary', type: 'button', on: { click: saveKey } }, el('span', { text: t('accessKeySave') })),
-        el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
-      )),
-  )
+  const keyCard = el('section', { class: 'card pref-card key-settings' },
+    el('h2', { class: 'section-title', text: t('accessKeyLabel') }),
+    el('div', { class: 'pref-desc', text: t('accessKeyDesc') }),
+    el('div', { class: 'access-key-row' },
+      keyInput,
+      el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessKeyDirty) state.accessKeyDraft = keyInput.value; state.accessShowKey = !state.accessShowKey; render() } } }, el('span', { text: state.accessShowKey ? t('accessKeyHide') : t('accessKeyShow') })),
+      el('button', { class: 'btn small primary', type: 'button', on: { click: saveKey } }, el('span', { text: t('accessKeySave') })),
+      el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
+    ))
+  kids.push(keyCard)
   // This computer's LAN IPv4: auto-detected by the native companion (Tier 3), switchable per adapter,
   // with a manual override kept for compatibility and for hosts without the companion.
   const shownIp = state.accessLanIpDirty ? state.accessLanIpDraft : lanIp
@@ -2764,7 +2763,6 @@ function renderAccessSection(snap) {
   )
   if (!info) {
     card.append(el('p', { class: 'hint access-hint', text: summary.running === false ? t('accessNotRunning') : t('bootLoading') }))
-    kids.push(card)
     return kids
   }
   if (!info.running) card.append(el('p', { class: 'hint access-hint', text: t('accessNotRunning') }))
@@ -2790,7 +2788,9 @@ function renderAccessSection(snap) {
     copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
-  card.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
+  const addresses = el('section', { class: 'card pref-card access-addresses' },
+    el('h2', { class: 'section-title', text: zh ? '连接地址与鉴权' : 'Addresses and authentication' }))
+  addresses.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
   // Fixed-address proxy (0.5.0): the LAN origin on the fixed port with no random segment.
   if (fixed) {
     const fixedRows = []
@@ -2803,12 +2803,12 @@ function renderAccessSection(snap) {
       fixedRows.push(el('dt', { text: t('accessLoopbackBase') + ' · ' + t('accessFixedLabel') }), el('dd', {},
         el('span', { class: 'mono access-url access-fixed-loopback', text: fixed.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessFixedLabel'), false, true)))
     }
-    card.append(el('dl', { class: 'kv access-kv access-fixed-kv' }, ...fixedRows))
+    addresses.append(el('dl', { class: 'kv access-kv access-fixed-kv' }, ...fixedRows))
   }
-  card.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
-  card.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
-  card.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
-  if (!hasLan) card.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
+  addresses.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
+  addresses.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
+  addresses.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
+  if (!hasLan) addresses.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
   // Host switch + every endpoint URL on one shared port.
   const useFixed = state.accessFixedHost && fixedOn && hasLan
   const hostRow = el('div', { class: 'access-host-row' },
@@ -2832,8 +2832,7 @@ function renderAccessSection(snap) {
         el('span', { class: 'mono access-ep-url', text: row.url || row.path })),
       copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + (zh ? row.zh : row.en), !row.url, row.fixed === true)))
   }
-  card.append(hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') }))
-  kids.push(card)
+  kids.push(addresses, el('section', { class: 'card pref-card endpoint-card' }, hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') })))
   return kids
 }
 
@@ -2868,7 +2867,7 @@ function renderLog(panel) {
     el(
       'div',
       { class: 'section-head' },
-      el('h2', { class: 'section-title', text: t('logTitle') }),
+      el('h2', { class: 'section-title', text: t('logTitle') + ' · ' + snap.log.length }),
       el('button', {
         class: 'btn small ghost',
         type: 'button',
@@ -2885,28 +2884,23 @@ function renderLog(panel) {
   if (!snap.log.length) {
     kids.push(el('div', { class: 'note' }, el('p', { text: t('logEmpty') })))
   } else {
-    const list = el('div', { class: 'log-list' })
+    const list = el('div', { class: 'log-list', role: 'list', tabindex: '0', 'aria-label': t('logTitle') })
+    const levels = lang() === 'zh' ? { ok: '成功', error: '错误', warn: '警告', info: '信息' }
+      : { ok: 'Success', error: 'Error', warn: 'Warning', info: 'Info' }
     for (const entry of snap.log) {
       const d = new Date(entry.at || Date.now())
       const time = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
-      list.append(
-        el(
-          'div',
-          { class: 'log-row ' + (entry.level || 'info') },
-          el('span', { class: 'log-time', text: time }),
-          el('span', { class: 'log-dot', 'aria-hidden': 'true' }),
-          el(
-            'span',
-            { class: 'log-text' },
-            entry.accountName ? el('span', { class: 'log-account', text: entry.accountName }) : null,
-            document.createTextNode(String(entry.text || '')),
-          ),
-        ),
-      )
+      list.append(el('div', { class: 'log-row ' + (entry.level || 'info'), role: 'listitem' },
+        el('div', { class: 'record-copy' },
+          el('strong', { text: [entry.accountName, time].filter(Boolean).join(' · ') }),
+          el('span', { class: 'log-text', text: String(entry.text || '') })),
+        el('span', { class: 'record-state', text: levels[entry.level] || entry.level || levels.info })))
     }
     kids.push(list)
   }
-  panel.replaceChildren.apply(panel, kids)
+  const top = panel.querySelector('.log-list')?.scrollTop || 0
+  panel.replaceChildren(el('section', { class: 'card log-card' }, ...kids))
+  if (top) panel.querySelector('.log-list').scrollTop = top
 }
 
 // ---- render all ------------------------------------------------------------
@@ -2916,23 +2910,20 @@ const livePct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) 
 const liveTokenText = (n) => (n >= 1000 ? (Math.round(n / 100) / 10) + 'K' : String(Math.round(n)))
 const liveNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
-// Only a manual history selection pauses following. Pick by time even for older unsorted data.
-function liveSelectedRow(rows) {
-  const list = Array.isArray(rows) ? rows : []
+// Pick by time even for older unsorted data.
+function latestRequest(rows) {
+  return rows.reduce((latest, row) => !latest || row.startedAt > latest.startedAt ? row : latest, null)
+}
+
+function liveSelectedRow(rows, newest = latestRequest(rows)) {
   if (!state.liveFollowing && state.liveSelected) {
-    const hit = list.find((r) => r.id === state.liveSelected)
+    const hit = rows.find((r) => r.id === state.liveSelected)
     if (hit) return hit
     state.liveSelected = ''
     state.liveFollowing = true
   }
-  const pick = list.reduce((latest, row) => !latest || row.startedAt > latest.startedAt ? row : latest, null)
-  if (pick && !state.liveExpanded.has(pick.id) && state.livePickedId !== pick.id) {
-    // A new selected request opens its detail once; the user can still collapse it afterwards.
-    state.livePickedId = pick.id
-    state.liveExpanded.add(pick.id)
-  }
-  if (pick) state.liveSelected = pick.id
-  return pick
+  state.liveSelected = newest ? newest.id : ''
+  return newest
 }
 
 function liveStageLabel(row) {
@@ -3369,7 +3360,7 @@ function liveLimitSetting() {
   const snap = state.snap || {}
   const current = Number(snap.liveLimit || (snap.settings && snap.settings.liveLimit) || 200)
   if (!state.liveLimitDirty) state.liveLimitDraft = String(current)
-  const input = el('input', { class: 'input live-limit-input', type: 'number', min: '50', max: '2000', step: '50', value: state.liveLimitDraft, 'aria-label': t('liveLimitLabel'), inputmode: 'numeric' })
+  const input = el('input', { class: 'input live-limit-input', id: 'live-limit-input', type: 'number', min: '50', max: '2000', step: '50', value: state.liveLimitDraft, 'aria-label': t('liveLimitLabel'), inputmode: 'numeric' })
   const validDraft = () => {
     const raw = String(state.liveLimitDraft).trim()
     const n = Number(raw)
@@ -3505,11 +3496,11 @@ function renderUsage(panel) {
   // Two bar charts side by side (stack on narrow widths).
   const grid = el('div', { class: 'usage-grid' })
   grid.append(el('section', { class: 'card usage-card' },
-    el('h3', { class: 'section-title', text: t('usageAccountsTitle') }),
+    el('h3', { class: 'section-title', text: t('usageAccountsTitle') + ' · ' + accounts.length }),
     accounts.length ? usageBarList(accounts, { name: (r) => r.name || '—' }) : el('p', { class: 'hint', text: t('usageNoData') }),
   ))
   grid.append(el('section', { class: 'card usage-card' },
-    el('h3', { class: 'section-title', text: t('usageModelsTitle') }),
+    el('h3', { class: 'section-title', text: t('usageModelsTitle') + ' · ' + models.length }),
     models.length ? usageBarList(models, {
       name: (r) => r.model || '—',
       tokens: true,
@@ -3528,7 +3519,7 @@ function renderUsage(panel) {
         el('td', { class: 'mono', text: String(Number(k.tokens) || 0) }),
       ))),
     )
-    kids.push(el('section', { class: 'card usage-card' }, table))
+    grid.append(el('section', { class: 'card usage-card' }, table))
   }
   // 14-day history strip.
   const hist = Array.isArray(u.history) ? u.history : []
@@ -3541,14 +3532,19 @@ function renderUsage(panel) {
       bar.style.height = v > 0 && max > 0 ? Math.max(8, Math.round((v / max) * 100)) + '%' : '2px'
       strip.append(el('span', { class: 'usage-history-col', title: d.day + ' · ' + usageCreditsText(v) + ' · ' + t('usageCallsUnit', { n: Number(d.count) || 0 }) }, bar))
     }
-    kids.push(el('section', { class: 'card usage-card' }, el('h3', { class: 'section-title', text: t('usageHistoryTitle', { n: hist.length }) }), strip))
+    grid.append(el('section', { class: 'card usage-card' }, el('h3', { class: 'section-title', text: t('usageHistoryTitle', { n: hist.length }) }), strip))
   }
   panel.replaceChildren.apply(panel, kids)
 }
 
 function renderLive(panel) {
   const rows = state.snap.live || []
-  const selected = liveSelectedRow(rows)
+  const shown = rows.filter((r) => state.liveFilter === 'all' || r.state === state.liveFilter)
+  const newest = latestRequest(shown)
+  const selected = liveSelectedRow(shown, newest)
+  const previous = panel.querySelector('.live-list')
+  const scroll = previous?.getAttribute('data-filter') === state.liveFilter ? previous.scrollTop : 0
+  const focusKey = document.activeElement?.getAttribute('data-live-focus')
   const elapsed = (r) => el('span', { class: 'live-duration', 'data-live-id': r.id, text: liveDuration(r) })
   const route = (r) => [r.model || r.requestedModel || '—', r.site ? t(r.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') : t('livePending'), r.accountName || '—'].join(' → ')
   const kids = []
@@ -3556,24 +3552,20 @@ function renderLive(panel) {
   // Dashboard KPIs and charts first; the selected request's route / timing / context follow.
   kids.push(liveKpiSection(rows))
   kids.push(liveOverviewSection(rows))
-  kids.push(liveRouteSection(selected))
-  kids.push(liveTimingSection(selected))
-  kids.push(liveContextSection(selected))
   const controls = el('div', { class: 'btn-row live-controls' })
   const filters = el('div', { class: 'seg', role: 'group', 'aria-label': t('liveStatus') })
   for (const [id, key] of [['all', 'liveAll'], ['done', 'liveDone'], ['failed', 'liveFailed'], ['running', 'liveRunning']]) {
-    filters.append(el('button', { class: 'btn small ' + (state.liveFilter === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': state.liveFilter === id ? 'true' : 'false', text: t(key), on: { click: () => { state.liveFilter = id; renderLive(panel) } } }))
+    filters.append(el('button', { class: 'btn small ' + (state.liveFilter === id ? 'primary' : 'ghost'), type: 'button', 'data-live-focus': id, 'aria-pressed': state.liveFilter === id ? 'true' : 'false', text: t(key), on: { click: () => { state.liveFilter = id; renderLive(panel) } } }))
   }
   controls.append(filters)
-  controls.append(el('button', { class: 'btn small' + (state.liveFollowing ? ' primary' : ''), type: 'button', text: lang() === 'zh' ? (state.liveFollowing ? '实时 · 跟随最新' : '恢复实时跟随') : (state.liveFollowing ? 'Live · Following' : 'Follow latest'), 'aria-pressed': String(state.liveFollowing), on: { click: () => { state.liveFollowing = true; state.liveSelected = ''; renderLive(panel) } } }))
-  controls.append(el('button', { class: 'btn small ghost', type: 'button', text: t('liveClear'), disabled: !rows.length, on: { click: () => { state.liveExpanded.clear(); state.liveSelected = ''; state.liveFollowing = true; post({ type: 'live.clear' }) } } }))
-  kids.push(controls)
-  const shown = rows.filter((r) => state.liveFilter === 'all' || r.state === state.liveFilter)
-  if (!shown.length) kids.push(el('div', { class: 'note', text: t('liveEmpty') }))
-  const list = el('div', { class: 'live-list' })
-  const heading = el('div', { class: 'live-row live-heading', 'aria-hidden': 'true' }, el('span'))
-  for (const [cls, key] of [['live-model', 'liveModel'], ['live-status', 'liveStatus'], ['live-time', 'liveTime'], ['live-duration', 'liveElapsed'], ['live-route', 'liveRoute'], ['live-result', 'liveResult'], ['live-usage', 'liveUsage'], ['live-credit', 'liveCredits']]) heading.append(el('span', { class: cls, text: t(key) }))
-  if (shown.length) { list.append(heading); kids.push(list) }
+  controls.append(el('button', { class: 'btn small' + (state.liveFollowing ? ' primary' : ''), type: 'button', text: lang() === 'zh' ? (state.liveFollowing ? '实时 · 跟随最新' : '恢复实时跟随') : (state.liveFollowing ? 'Live · Following' : 'Follow latest'), 'data-live-focus': 'follow', 'aria-pressed': String(state.liveFollowing), on: { click: () => { state.liveFollowing = true; state.liveSelected = ''; renderLive(panel) } } }))
+  controls.append(el('button', { class: 'btn small ghost', type: 'button', text: t('liveClear'), disabled: !rows.length, on: { click: () => { state.liveSelected = ''; state.liveFollowing = true; post({ type: 'live.clear' }) } } }))
+  const list = el('div', { class: 'live-list', 'data-filter': state.liveFilter })
+  const history = el('section', { class: 'live-card history-card' },
+    el('div', { class: 'live-card-head' }, el('h3', { class: 'live-card-title', text: t('liveTotal') }),
+      el('span', { class: 'live-card-sub', text: String(shown.length) })), controls, list)
+  kids.push(history)
+  if (!shown.length) list.append(el('div', { class: 'note', text: t('liveEmpty') }))
   for (const row of shown) {
     const statusKey = row.state === 'running' ? 'liveRunning' : row.status === 429 ? 'liveLimited' : row.status === 401 ? 'liveExpired' : row.state === 'done' ? 'liveDone' : 'liveFailed'
     const stage = liveStageLabel(row)
@@ -3582,28 +3574,25 @@ function renderLive(panel) {
     const tokens = t('liveTokens') + '：' + [usage.prompt_tokens, usage.completion_tokens, usage.total_tokens].map((n) => n === undefined ? '—' : n).join(' / ')
     const credits = row.credits === undefined ? t('liveNoCredits') : t('liveCredits') + '：' + row.credits + ' · ' + t(row.creditSource === 'balance-delta' ? 'liveDelta' : 'liveUpstream')
     const cell = (cls, text, title = text) => el('span', { class: cls, text, title })
-    const active = selected && selected.id === row.id
-    const details = el('details', { class: 'live-entry ' + row.state + (row.status === 429 ? ' limited' : '') + (row.status === 401 ? ' expired' : '') + (active ? ' selected' : ''), open: state.liveExpanded.has(row.id) })
-    const summary = el('summary', { class: 'live-row', title: t('liveDetails'), 'aria-current': active ? 'true' : undefined },
-      el('span', { class: 'live-dot', 'aria-hidden': 'true' }),
-      cell('live-model', (row.kind && row.kind !== 'chat' ? '[' + row.kind + '] ' : '') + (row.model || row.requestedModel || '—')),
-      cell('live-status', t(statusKey)),
-      el('time', { class: 'live-time', text: new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false }), dateTime: new Date(row.startedAt).toISOString() }),
-      elapsed(row), cell('live-route', route(row)), cell('live-result', result),
-      cell('live-usage', Object.keys(usage).length ? '↑' + (usage.prompt_tokens ?? '—') + ' ↓' + (usage.completion_tokens ?? '—') : '—', tokens),
-      cell('live-credit', row.credits === undefined ? '—' : row.credits + ' ' + t('liveCredits'), credits),
-    )
-    summary.addEventListener('click', () => {
-      // Clicking a row selects it for the overview blocks above and expands its details.
-      const same = state.liveSelected === row.id
-      state.liveFollowing = row.id === (rows.reduce((latest, r) => !latest || r.startedAt > latest.startedAt ? r : latest, null) || {}).id
-      state.liveSelected = row.id
-      if (!same) {
-        state.liveExpanded.add(row.id)
+    const active = selected === row
+    const entry = el('button', {
+      type: 'button', class: 'live-entry ' + row.state + (row.status === 429 ? ' limited' : '') + (row.status === 401 ? ' expired' : ''),
+      'aria-pressed': String(active), 'aria-controls': 'request-detail', 'data-live-focus': 'row-' + row.id,
+      on: { click: () => {
+        state.liveFollowing = row === newest
+        state.liveSelected = row.id
         renderLive(panel)
-      }
-    })
-    details.append(summary)
+      } },
+    },
+    el('span', { class: 'record-copy' },
+      cell('live-model', (row.kind && row.kind !== 'chat' ? '[' + row.kind + '] ' : '') + (row.model || row.requestedModel || '—')),
+      cell('live-route', [row.accountName, row.site ? t(row.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') : t('livePending'), new Date(row.startedAt).toLocaleTimeString(lang(), { hour12: false })].filter(Boolean).join(' · ')),
+      cell('live-result', result),
+      cell('live-usage', '↑' + (usage.prompt_tokens ?? '—') + ' ↓' + (usage.completion_tokens ?? '—'), tokens)),
+    el('span', { class: 'record-side' }, cell('record-state', t(statusKey)), elapsed(row),
+      cell('live-credit', row.credits === undefined ? '—' : row.credits + ' ' + t('liveCredits'), credits)))
+    list.append(entry)
+    if (!active) continue
     const body = el('div', { class: 'live-detail' })
     for (const text of [row.id + ' · ' + (row.path || ''), route(row),
       t('liveModel') + '：' + (row.requestedModel || '—') + (row.model && row.model !== row.requestedModel ? ' → ' + row.model : ''),
@@ -3611,11 +3600,16 @@ function renderLive(panel) {
       'UID: …' + (row.uidTail || '—') + ' · ' + stage,
       new Date(row.startedAt).toLocaleString(lang()) + ' → ' + t('liveEnded') + '：' + (row.endedAt ? new Date(row.endedAt).toLocaleString(lang()) : '—'),
       result, tokens, credits]) body.append(el('p', { text }))
-    details.append(body)
-    details.addEventListener('toggle', () => { if (details.open) state.liveExpanded.add(row.id); else state.liveExpanded.delete(row.id) })
-    list.append(details)
+    kids.push(el('section', { class: 'live-card request-detail', id: 'request-detail', 'aria-label': t('liveDetails') },
+      el('h3', { class: 'live-card-title', text: t('liveDetails') }), body))
   }
+  kids.push(liveRouteSection(selected), liveTimingSection(selected), liveContextSection(selected))
   panel.replaceChildren(...kids)
+  list.scrollTop = scroll
+  if (focusKey) {
+    const target = Array.from(panel.querySelectorAll('[data-live-focus]')).find((node) => node.getAttribute('data-live-focus') === focusKey)
+    target?.focus({ preventScroll: true })
+  }
 }
 
 function renderBoot() {
