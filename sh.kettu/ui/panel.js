@@ -97,8 +97,7 @@ const STR = {
     checkinIneligible: '今日不可签到',
     checkinFailed: '今日签到失败',
     expired: '已过期',
-    normal: '已启用',
-    routingOffBadge: '未启用 · 仅签到与刷新',
+    routingOffBadge: '仅签到与刷新',
     routingOnBtn: '已启用',
     routingOffBtn: '未启用',
     routingToggleAria: '切换账号 {name} 的会话路由启用状态',
@@ -391,8 +390,7 @@ const STR = {
     checkinIneligible: 'Not eligible today',
     checkinFailed: 'Check-in failed today',
     expired: 'Expired',
-    normal: 'Enabled',
-    routingOffBadge: 'Routing off',
+    routingOffBadge: 'Check-in and refresh only',
     routingOnBtn: 'Enabled',
     routingOffBtn: 'Disabled',
     routingToggleAria: 'Toggle chat routing for account {name}',
@@ -1173,12 +1171,9 @@ function renderAccountCard(a) {
   }
   const badges = [
     el('span', { class: 'badge ' + (a.intl ? 'info' : 'accent'), text: a.siteShort }),
-    expired
-      ? el('span', { class: 'badge danger', text: t('expired') })
-      : routingOn
-        ? el('span', { class: 'badge success', text: t('normal') })
-        : el('span', { class: 'badge warning', text: t('routingOffBadge') }),
   ]
+  if (expired) badges.push(el('span', { class: 'badge danger', text: t('expired') }))
+  else if (!routingOn) badges.push(el('span', { class: 'badge warning', text: t('routingOffBadge') }))
   if (a.routingAutoDisabled) badges.push(el('span', { class: 'badge danger', text: t('sessionRevokedBadge'), title: t('sessionRevokedHint') }))
   // Balance reserve (0.4.26): an available account under 20 credits is shown as paused for routing.
   if (accountBalanceReserved(a)) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
@@ -1207,7 +1202,8 @@ function renderAccountCard(a) {
     const updated = a.credits.at ? t('creditsUpdated', { time: fmtTime(a.credits.at) }) : undefined
     meta.push(el('span', updated ? { title: updated } : null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
   } else if (a.isKey) meta.push(el('span', { text: t('keyNoCredits') }))
-  if (a.streak) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
+  const streakInCheckin = !a.isKey && accountCheckedToday(a) && a.checkin.outcome === 'claimed' && a.checkin.streak
+  if (a.streak && !streakInCheckin) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
   if (!a.isKey) meta.push(el('span', { class: accountCheckedToday(a) ? 'ok' : '', text: checkinText(a) }))
   if (a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
   else if (a.isKey && a.keyTail) meta.push(el('span', { text: t('keyTail', { tail: a.keyTail }) }))
@@ -1267,7 +1263,8 @@ function renderAccountCard(a) {
   return el(
     'article',
     { class: 'card account-card' + (!expired && !routingOn ? ' routing-disabled' : '') },
-    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), badges, routingToggle),
+    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), routingToggle,
+      el('div', { class: 'account-badges' }, badges)),
     el('div', { class: 'account-meta' }, meta),
     el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
     a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
@@ -1627,9 +1624,7 @@ function renderAccounts(panel) {
     kids.push(cards)
   }
   kids.push(el('p', { class: 'hint', text: t('privacyNote') }))
-  const scroll = panel.querySelector('.cards')?.scrollTop || 0
   panel.replaceChildren.apply(panel, kids)
-  if (scroll && accounts.length) panel.querySelector('.cards').scrollTop = scroll
 }
 
 function renderJobCard(job) {

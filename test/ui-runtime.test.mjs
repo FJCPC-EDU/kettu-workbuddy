@@ -391,6 +391,25 @@ test('panel accounts card: limited-model list appears under the account and hide
   assert.equal(doc.querySelector('.account-model-limits'), null)
 })
 
+test('account cards show routing and streak once and retain the streak before check-in', () => {
+  const { doc, clock, host } = bootPanel()
+  const snap = panelSnapshot()
+  const account = snap.data.accounts[0]
+  account.credits.total = 100
+  account.streak = { days: 12 }
+  account.checkin = { day: snap.data.creditUsage.day, outcome: 'claimed', streak: 12, credit: 5 }
+  host.emit(snap)
+  clock.advance(80)
+  const card = doc.querySelector('.account-card')
+  assert.equal(domTextOf(card.querySelector('.routing-toggle')), '已启用')
+  assert.equal(domTextOf(card).match(/已启用/g).length, 1)
+  assert.equal(domTextOf(card).match(/连登 12 天/g).length, 1)
+  assert.ok(domTextOf(card).includes('今日已签到 +5'))
+  host.emit({ ...snap, data: { ...snap.data, accounts: [{ ...account, checkin: null }] } })
+  clock.advance(80)
+  assert.match(domTextOf(doc.querySelector('.account-card')), /连登 12 天/)
+})
+
 test('panel accounts toolbar: pin toggle sits after Add API key, toggles statusbar.pin, syncs snapshots and keeps other buttons working', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(panelSnapshot())

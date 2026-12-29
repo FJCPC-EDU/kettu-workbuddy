@@ -842,11 +842,31 @@ main {
 }
 
 .account-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--s-4);
-  flex-wrap: wrap;
 }
+
+.account-badges {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+}
+
+.account-badges .badge,
+#panel-accounts .btn {
+  max-width: 100%;
+  height: auto;
+  padding-block: var(--s-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+#panel-accounts .btn { min-height: var(--h-2); }
+#panel-accounts .btn.small { min-height: var(--h-1); }
 
 .account-name {
   min-width: 0;
@@ -875,7 +895,7 @@ main {
 
 .account-meta b {
   color: var(--wb-fg);
-  font-size: var(--fs-base);
+  font-size: var(--fs-lg);
   font-weight: 680;
 }
 
@@ -897,6 +917,7 @@ main {
 
 .identity-pills {
   display: inline-flex;
+  flex-wrap: wrap;
   max-width: 100%;
   gap: 2px;
   padding: 2px;
@@ -2085,9 +2106,7 @@ main {
   overflow: auto;
 }
 
-#panel-accounts .cards { max-height: max(70vh, 36rem); overflow: auto; }
 #panel-accounts .account-actions { padding-top: var(--s-4); border-top: 1px solid var(--wb-border); }
-#panel-accounts .account-name { margin-right: auto; }
 .catalog-switch { display: none; }
 @media (max-width: 879px) {
   .catalog-switch { display: flex; gap: var(--s-4); }
@@ -3019,6 +3038,29 @@ main {
 }
 
 @media (max-width: 680px) {
+  #panel-accounts > .btn-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #panel-accounts > .btn-row .btn {
+    padding-inline: var(--s-3);
+    gap: var(--s-2);
+  }
+
+  .stats-5 .stat-used {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: var(--s-5);
+  }
+
+  .stat-used .stat-spark {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+  }
+
+  .stat-used .stat-sub { grid-column: 1 / -1; }
+
   .topbar {
     padding: 0 var(--s-5);
   }
@@ -3037,6 +3079,7 @@ main {
 
   .stats.stats-5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-4);
   }
 
   .stats.stats-5 > :last-child {
