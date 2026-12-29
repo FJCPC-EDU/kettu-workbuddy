@@ -8,7 +8,7 @@ const STR = {
     liveModel: '模型', liveStatus: '状态', liveTime: '时间', liveElapsed: '耗时', liveResult: '结果', liveUsage: '↑输入 ↓输出',
     refresh: '刷新',
     tabAccounts: '账号', tabUsage: '用量',
-    identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到与积分不受影响。', identityRisk: '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险。默认建议使用桌面端。',
+    identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到与积分不受影响。',
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
     nonChatChina: 'WorkBuddy 国内版', nonChatIntl: 'WorkBuddy AI 国际版',
     liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}', liveRouteUa: 'UA',
@@ -23,15 +23,12 @@ const STR = {
     tabTasks: '任务',
     tasksTitle: '任务中心',
     tasksRefresh: '刷新任务',
-    tasksSweep: '补领清扫',
     tasksEmpty: '今天没有可做的任务',
     tasksEnterpriseSkip: '企业账号不参与成长任务',
     tasksDone: '已完成 {n}',
     tasksHideNote: '需真人操作的任务（例如关注公众号）已隐藏，不会伪造完成。',
     tasksReward: '奖励 {credit} 积分',
     tasksProgress: '进度 {current}/{target}',
-    tasksAccept: '接取',
-    tasksClaim: '领取',
     tasksBusy: '处理中…',
     tasksUpdated: '更新于 {time}',
     deviceTokenTitle: '设备令牌（国内版防踢）',
@@ -76,7 +73,7 @@ const STR = {
     importAuto: '一键导入', importAutoBusy: '正在扫描…', importAutoHint: '自动扫描本机 WorkBuddy 桌面客户端与 CLI 的常用凭据和下载目录里的导出文件，只在本机读取并导入，不上传、不写入日志；找不到时会打开手动导入。', exportAll: '一键导出', exportBusy: '正在导出…', exportHint: '把当前全部账号（含完整凭据）导出到下载目录的 workbuddy-accounts-YYYYMMDD-HHmmss.json，文件只保存在本机。', importFallback: '未自动找到可导入的 WorkBuddy 凭证，请在下方选择文件或粘贴凭证。',
     modelHintNote: '路由只使用官方 /v3/config 模型目录中的真实数据（倍率、上下文、促销）；不再提供用户自定义价格 / 容量 / 免费到期。', routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重', routeManualNote: '手动模式下按「顺序」依次尝试所选账号，权重仅用于权重模式。', routeNonManualNote: '当前为非手动模式：顺序与权重使用默认值（顺序按账号列表，权重 1），仅在「手动」或「权重」模式下需要调整。', routeModelNote: '价格按目录倍率（rate）比较，免费取目录免费标记或当前免费促销，容量取目录上下文窗口。', routingHint: '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。', routeDefault: '默认', routeModelCtx: '目录上下文',
     refreshSite: '刷新模型目录', refreshSiteBusy: '刷新中…', injectedLabel: '{name} 已注入', notInjectedLabel: '{name} 未注入',
-    checkinAll: '一键签到',
+    checkinJob: '签到任务',
     refreshAll: '刷新余额',
     accountSection: '账号',
     pendingSection: '等待登录',
@@ -88,7 +85,6 @@ const STR = {
     noAccountsTitle: '还没有 WorkBuddy 账号',
     noAccountsDesc: '点击上方按钮添加一个 WorkBuddy 国内版或 WorkBuddy AI 国际版账号。登录在浏览器中完成，令牌只保存在本机。',
     refreshAccount: '刷新',
-    checkinOne: '签到',
     relogin: '重新登录',
     remove: '移除',
     confirmRemove: '移除账号 {name}？',
@@ -124,7 +120,6 @@ const STR = {
     jobInterrupted: '已中断',
     jobEmpty: '还没有执行记录。',
     scheduleTitle: '定时',
-    scheduleCheckin: '自动签到',
     scheduleNext: '下次 {day} {clock}（北京时间）',
     scheduleToday: '今天',
     scheduleTomorrow: '明天',
@@ -220,9 +215,8 @@ const STR = {
     tabSettings: '设置',
     settingsTitle: '设置',
     secGeneral: '通知与模型',
-    autoTravel: '自动旅行', travelDesc: '随总开关执行，空闲时随机派出。',
     setAutoCheckin: '每日自动签到',
-    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。开启后会自动领取奖励、开盒、抽奖及兑换，可能消耗能量和机会。',
+    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。国内个人账号自动领取达标奖励，旅行到站领奖后再派，并自动开盒、抽奖和兑换连签奖励。仅使用任务能量、机会和兑换券，资格或费用不明时跳过。',
     setCheckinTime: '签到时间',
     setCheckinTimePh: 'HH:MM，例如 09:05',
     setNotify: '系统通知',
@@ -305,7 +299,7 @@ const STR = {
     liveModel: 'Model', liveStatus: 'Status', liveTime: 'Time', liveElapsed: 'Duration', liveResult: 'Result', liveUsage: '↑In ↓Out',
     refresh: 'Refresh',
     tabAccounts: 'Accounts', tabUsage: 'Usage',
-    identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in and credits keep their client profile.', identityRisk: 'Using the standalone CLI identity with a China account risks upstream restrictions or forced sign-in. Desktop is the recommended default.',
+    identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in and credits keep their client profile.',
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
     nonChatChina: 'WorkBuddy China', nonChatIntl: 'WorkBuddy AI International',
     liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}', liveRouteUa: 'UA',
@@ -323,15 +317,12 @@ const STR = {
     tabTasks: 'Tasks',
     tasksTitle: 'Task center',
     tasksRefresh: 'Refresh tasks',
-    tasksSweep: 'Accept and claim',
     tasksEmpty: 'No tasks today',
     tasksEnterpriseSkip: 'Enterprise accounts do not take part in growth tasks',
     tasksDone: 'Completed {n}',
     tasksHideNote: 'Tasks that need a real person (such as following the official account) are hidden and never faked.',
     tasksReward: 'Reward {credit} credits',
     tasksProgress: 'Progress {current}/{target}',
-    tasksAccept: 'Accept',
-    tasksClaim: 'Claim',
     tasksBusy: 'Working…',
     tasksUpdated: 'Updated {time}',
     deviceTokenTitle: 'Device token (CN risk control)',
@@ -376,7 +367,7 @@ const STR = {
     importAuto: 'One-click import', importAutoBusy: 'Scanning…', importAutoHint: 'Scan this computer for WorkBuddy desktop/CLI credentials and export files in Downloads, read them locally and import them. Nothing is uploaded or logged; manual import opens as a fallback if nothing is found.', exportAll: 'One-click export', exportBusy: 'Exporting…', exportHint: 'Export all accounts (with full credentials) to workbuddy-accounts-YYYYMMDD-HHmmss.json in your Downloads folder. The file stays on this computer.', importFallback: 'No WorkBuddy credentials were found automatically. Choose an account file or paste credentials below.',
     modelHintNote: 'Routing uses only real /v3/config catalogue data (rate, context, promotions); custom user prices / capacity / free expiry are removed.', routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight', routeManualNote: 'Manual mode tries the selected account first; order and weight apply to order / weight modes.', routeNonManualNote: 'Not in manual mode: order and weight stay at their defaults (list order, weight 1) and are only needed for Manual or Weight mode.', routeModelNote: 'Price compares the catalogue rate, free uses the catalogue free flag or a live free promotion, capacity uses the catalogue context window.', routingHint: 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.', routeDefault: 'Default', routeModelCtx: 'Catalogue context',
     refreshSite: 'Refresh catalogue', refreshSiteBusy: 'Refreshing…', injectedLabel: '{name} injected', notInjectedLabel: '{name} not injected',
-    checkinAll: 'Check in all',
+    checkinJob: 'Check-in',
     refreshAll: 'Refresh balances',
     accountSection: 'Accounts',
     pendingSection: 'Waiting for sign-in',
@@ -388,7 +379,6 @@ const STR = {
     noAccountsTitle: 'No WorkBuddy account yet',
     noAccountsDesc: 'Use the buttons above to add a WorkBuddy (China) or WorkBuddy AI (International) account. Sign-in happens in your browser and tokens stay on this computer.',
     refreshAccount: 'Refresh',
-    checkinOne: 'Check in',
     relogin: 'Sign in again',
     remove: 'Remove',
     confirmRemove: 'Remove account {name}?',
@@ -424,7 +414,6 @@ const STR = {
     jobInterrupted: 'Interrupted',
     jobEmpty: 'No run yet.',
     scheduleTitle: 'Schedule',
-    scheduleCheckin: 'Auto check-in',
     scheduleNext: 'Next {day} {clock} (Beijing time)',
     scheduleToday: 'today',
     scheduleTomorrow: 'tomorrow',
@@ -520,9 +509,8 @@ const STR = {
     tabSettings: 'Settings',
     settingsTitle: 'Settings',
     secGeneral: 'Notifications and models',
-    autoTravel: 'Auto travel', travelDesc: 'Send to a random destination when idle on the shared schedule.',
     setAutoCheckin: 'Daily check-in',
-    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. Claims, boxes, draws and redemptions may spend energy and chances.',
+    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. China personal accounts automatically claim rewards, collect arrivals before travel, open boxes, draw and redeem streak rewards. Only task energy, chances and vouchers are used. Unknown eligibility or costs are skipped.',
     setCheckinTime: 'Check-in time',
     setCheckinTimePh: 'HH:MM, such as 09:05',
     setNotify: 'System notifications',
@@ -996,7 +984,7 @@ function jobStateLabel(job) {
 
 function jobHeadline(job) {
   if (!job) return ''
-  return t(job.kind === 'checkin' ? 'checkinAll' : 'refreshAll')
+  return t(job.kind === 'checkin' ? 'checkinJob' : 'refreshAll')
 }
 
 // ---- render: header & tabs -------------------------------------------------
@@ -1171,11 +1159,10 @@ function renderAccountCard(a) {
   const identityGroup = el('div', { class: 'identity-pills', role: 'group', 'aria-label': t('identityLabel') + ' · ' + a.name })
   let switchingIdentity = false
   for (const [value, key] of [['desktop', 'identityDesktop'], ['vscode', 'identityVscode'], ['cli', 'identityCli']]) {
-    const risk = value === 'cli' && !a.intl
     identityGroup.append(el('button', {
-      class: 'identity-pill' + (risk ? ' risk' : ''), type: 'button',
+      class: 'identity-pill', type: 'button',
       text: t(key), 'aria-pressed': String(value === (a.identity || 'desktop')),
-      title: risk ? t('identityRisk') : t(key),
+      title: t(key),
       on: { click: () => {
         if (switchingIdentity || value === (a.identity || 'desktop')) return
         switchingIdentity = true
@@ -1241,20 +1228,6 @@ function renderAccountCard(a) {
       },
     }, icon('refresh', 14), el('span', { text: busy ? '…' : t('refreshAccount') })),
   )
-  if (!expired && !a.isKey) {
-    actions.push(
-      el('button', {
-        class: 'btn small',
-        type: 'button',
-        disabled: state.snap && state.snap.busy,
-        on: {
-          click: () => {
-            post({ type: 'checkin.run', id: a.id })
-          },
-        },
-      }, icon('check', 14), el('span', { text: t('checkinOne') })),
-    )
-  }
   if (!a.isKey) {
     actions.push(
       el('button', {
@@ -1298,9 +1271,8 @@ function renderAccountCard(a) {
     el('div', { class: 'account-meta' }, meta),
     el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
     a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
-    a.identityRisk || (!a.intl && a.identity === 'cli') ? el('p', { class: 'identity-warning', role: 'note', text: t('identityRisk') }) : null,
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
-    accountBalanceReserved(a) ? el('p', { class: 'identity-warning balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
+    accountBalanceReserved(a) ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
     renderModelLimits(a),
     el('div', { class: 'account-actions' }, actions),
   )
@@ -1667,7 +1639,7 @@ function renderJobCard(job) {
       'div',
       { class: 'job-state' },
       el('span', { class: 'badge ' + (job.state === 'done' ? 'success' : job.state === 'failed' ? 'danger' : job.state === 'running' ? 'info' : 'warning'), text: jobStateLabel(job) }),
-      el('span', { class: 'hint', text: (job.kind === 'checkin' ? t('checkinAll') : t('refreshAll')) + ' · ' + (job.finishedAt ? fmtTime(job.finishedAt) : fmtTime(job.startedAt)) }),
+      el('span', { class: 'hint', text: (job.kind === 'checkin' ? t('checkinJob') : t('refreshAll')) + ' · ' + (job.finishedAt ? fmtTime(job.finishedAt) : fmtTime(job.startedAt)) }),
     ),
   )
   if (job.message) card.append(el('p', { class: 'job-msg', text: job.message }))
@@ -1709,7 +1681,7 @@ function taskHint(text) { return el('div', { class: 'tc-note', text }) }
 function taskDay(at) { return Math.floor((at + 8 * 3600000) / 86400000) }
 
 function taskNext(snap) {
-  const next = snap.settings?.autoCheckin && snap.schedule?.nextCheckin
+  const next = snap.schedule?.nextCheckin
   if (!next) return ''
   return t('scheduleNext', { day: taskDay(next.at) === taskDay(snap.now || Date.now()) ? t('scheduleToday') : t('scheduleTomorrow'), clock: next.clock })
 }
@@ -1729,7 +1701,7 @@ function taskSchedule(accounts) {
     }
     body.append(site)
   }
-  return taskPanel(taskLabel('今日定时', 'Today’s schedule'), taskHint(next || (settings.autoCheckin ? taskLabel('北京时间', 'Beijing time') : taskLabel('自动签到已关闭', 'Auto check-in off'))), body)
+  return taskPanel(taskLabel('今日定时', 'Today’s schedule'), taskHint(next || taskLabel('北京时间', 'Beijing time')), body)
 }
 
 function taskQueue(accounts) {
@@ -1788,15 +1760,7 @@ function renderTaskCenter(panel) {
 }
 
 function renderCheckin(accounts) {
-  const snap = state.snap
-  const pending = accounts.filter(a => !accountCheckedToday(a) && !a.authPaused)
   const rows = el('div', { class: 'tc-list' })
-  let submitted = false
-  const run = target => {
-    if (submitted || snap.busy) return
-    submitted = true
-    post({ type: 'checkin.run', ...target })
-  }
   if (!accounts.length) rows.append(taskHint(taskLabel('没有匹配的个人账号', 'No matching personal accounts')))
   for (const a of accounts) {
     const checked = accountCheckedToday(a)
@@ -1804,10 +1768,9 @@ function renderCheckin(accounts) {
     const time = at && Number.isFinite(at) && Math.abs(at) < 8e15 ? new Date(at + 8 * 3600000).toISOString().slice(11, 16) : ''
     const status = checked ? taskLabel('已签到', 'Checked in') + (a.checkin.outcome === 'done' ? taskLabel(' · 确认于 ', ' · confirmed at ') : ' ') + time : taskLabel('今天未签到', 'Not checked in today')
     rows.append(el('div', { class: 'tc-row' }, el('div', {}, el('strong', { text: a.name }),
-      taskHint([a.siteShort, status, a.authPaused && taskLabel('鉴权暂停', 'Auth paused')].filter(Boolean).join(' · '))),
-      taskButton(t('checkinOne'), () => run({ id: a.id }), checked || snap.busy || a.authPaused)))
+      taskHint([a.siteShort, status, a.authPaused && taskLabel('鉴权暂停', 'Auth paused')].filter(Boolean).join(' · ')))))
   }
-  return taskPanel(taskLabel('签到', 'Check-in'), taskButton(t('checkinAll'), () => run({ ids: pending.map(a => a.id) }), snap.busy || !pending.length, true), rows, 'tc-checkin')
+  return taskPanel(taskLabel('签到', 'Check-in'), null, rows, 'tc-checkin')
 }
 // ---- render: provider ------------------------------------------------------
 
@@ -2243,7 +2206,7 @@ function renderNonChatModels(p) {
   return card
 }
 
-function taskCard(account, task, done) {
+function taskCard(task, done) {
   const kids = []
   const reward = [task.rewardCredit != null ? t('tasksReward', { credit: String(task.rewardCredit) }) : '',
     task.rewardEnergy != null ? taskLabel('能量 ', 'Energy ') + task.rewardEnergy : '', task.rewardBuddy ? 'Buddy' : ''].filter(Boolean).join(' · ')
@@ -2257,17 +2220,7 @@ function taskCard(account, task, done) {
   if (task.endsAt) kids.push(el('span', { class: 'hint', text: taskLabel('截至 ', 'Until ') + fmtTime(task.endsAt) }))
   if (!done && task.action === 'progress') kids.push(el('span', { class: 'hint', text: task.pending ? taskLabel('结果待确认', 'Pending confirmation') : task.locked ? taskLabel('未解锁或已过期', 'Locked or expired') : taskLabel('需真人操作 · 在官方客户端完成后刷新', 'Complete in the official client, then refresh') }))
   if (!done && (task.action === 'accept' || task.action === 'claim')) {
-    kids.push(el('button', {
-      class: 'btn small' + (task.action === 'claim' ? ' primary' : ' ghost') + ' task-action',
-      type: 'button',
-      disabled: !!state.tasksBusy || state.snap.busy || account.stale || task.pending,
-      on: { click: () => {
-        if (state.tasksBusy || state.snap.busy) return
-        state.tasksBusy = true
-        post({ type: task.action === 'claim' ? 'tasks.claim' : 'tasks.accept', account: account.id, code: task.code })
-        render()
-      } },
-    }, el('span', { text: state.tasksBusy ? t('tasksBusy') : t(task.action === 'claim' ? 'tasksClaim' : 'tasksAccept') })))
+    kids.push(taskHint(task.pending ? taskLabel('结果待核对', 'Pending verification') : task.action === 'claim' ? taskLabel('待领取', 'Ready to claim') : taskLabel('待接取', 'Available')))
   }
   return el('div', { class: 'task-card' + (done ? ' is-done' : '') }, ...kids)
 }
@@ -2276,30 +2229,6 @@ const TASK_SECTIONS = {
   travel: ['猫猫旅行', 'Buddy travel'], box: ['Buddy 盲盒 · 开盒额度', 'Buddy boxes · quota'],
   streak: ['能量 · 抽奖 · 连登', 'Energy · lottery · streak'], benefits: ['日常福利', 'Benefits'],
   compensation: ['官方补偿', 'Official compensation'], campaign: ['运营活动', 'Campaigns'],
-}
-
-function rewardControls(i, submit) {
-  const labels = {
-    open: ['开一次 · 消耗 ' + i.cost + ' 能量', 'Open once · use ' + i.cost + ' energy'],
-    arrival: ['领取到站奖励', 'Claim arrival reward'], depart: ['去旅行', 'Go traveling'],
-    makeup: ['补签 ' + i.name + ' · 消耗 1 张卡', 'Make up ' + i.name + ' · use 1 card'],
-    redeem: ['兑换 ' + i.days + ' 天档奖励', 'Redeem ' + i.days + '-day reward'],
-    draw: ['抽一次 · 消耗 1 次机会', 'Draw once · use 1 chance'], gift: ['领取新手礼包', 'Claim starter gift'],
-    compensation: ['领取活动补偿', 'Claim compensation'], campaign: ['领取本项奖励', 'Claim task reward'],
-  }
-  const text = taskLabel(...labels[i.action])
-  const bar = el('div', { class: 'task-actions' })
-  const confirm = ['open', 'makeup', 'redeem', 'draw'].includes(i.action)
-  function start() {
-    bar.replaceChildren(taskButton(text, () => {
-      if (!confirm) return submit(i.action === 'depart')
-      bar.replaceChildren(el('strong', { text: text + '？' }),
-        taskButton(taskLabel('确认执行', 'Confirm'), () => submit(true), false, true),
-        taskButton(taskLabel('取消', 'Cancel'), start, false))
-    }, state.tasksBusy || state.snap?.busy))
-  }
-  start()
-  return bar
 }
 
 function rewardCard(item) {
@@ -2338,16 +2267,13 @@ function renderTasks(panel, accounts) {
     taskHint([a.siteName, at && fmtTime(at)].filter(Boolean).join(' · ')))
   const list = () => el('div', { class: 'tc-list' }, !ids.length && taskHint(taskLabel('没有匹配的国内个人账号', 'No matching personal China accounts')))
   const growth = list()
-  const actions = el('div', { class: 'tc-actions' },
-    taskButton(t('tasksRefresh'), () => send({ type: 'tasks.refresh', force: true }), disabled),
-    taskButton(taskLabel('仅领达标', 'Claim only'), () => send({ type: 'tasks.sweep', mode: 'claimOnly' }), disabled),
-    taskButton(state.tasksBusy ? t('tasksBusy') + (state.taskProgress || '') : t('tasksSweep'), () => send({ type: 'tasks.sweep', mode: 'acceptAndClaim' }), disabled, true))
+  const actions = taskButton(state.tasksBusy ? t('tasksBusy') + (state.taskProgress || '') : t('tasksRefresh'), () => send({ type: 'tasks.refresh', force: true }), disabled)
   for (const a of rows) {
     const card = el('div', { class: 'tc-account' }, head(a, a.at))
     if (a.error || a.stale) card.append(el('span', { class: 'account-error', text: a.error || taskLabel('请刷新任务', 'Refresh tasks') }))
     else if (!a.open.length && !a.done.length) card.append(taskHint(t('tasksEmpty')))
-    for (const task of a.open) card.append(taskCard(a, task, false))
-    for (const task of a.done) card.append(taskCard(a, task, true))
+    for (const task of a.open) card.append(taskCard(task, false))
+    for (const task of a.done) card.append(taskCard(task, true))
     growth.append(card)
   }
   const panels = [renderCheckin(accounts)]
@@ -2363,30 +2289,27 @@ function renderTasks(panel, accounts) {
       const card = el('div', { class: 'tc-account' }, head(a, s.at))
       if (s.error) card.append(taskHint(s.error))
       if (s.blocked && !s.error) card.append(taskHint(taskLabel('状态已变化，请刷新', 'Status changed. Refresh to continue.')))
-      if (s.pending?.length) card.append(el('span', { class: 'account-error', text: taskLabel('有操作待核对，请刷新，勿重复提交', 'Result pending. Refresh before retrying.') }))
+      if (s.pending?.length) card.append(el('span', { class: 'account-error', text: taskLabel('结果待核对，可刷新状态', 'Result pending. Refresh to check status.') }))
       const idle = items.some(i => i.type === 'travel' && i.state === 'idle')
       if (key === 'box' && items.length) {
-        if (!idle) card.append(taskHint(taskLabel('未确认旅行空闲，请勿开盒', 'Travel not confirmed idle. Do not open a box.')))
+        if (!idle) card.append(taskHint(taskLabel('未确认旅行空闲，暂不开盒', 'Travel not confirmed idle. Opening paused.')))
         if (!items.some(i => i.type === 'quota' && i.cost > 0)) card.append(taskHint(taskLabel('未确认单次能量费用，暂不可开盒', 'Energy cost unknown. Opening disabled.')))
       }
       if (isTravel && items.some(i => i.type === 'buddy' && !i.name)) card.append(taskHint(taskLabel('请在官方客户端核对 Buddy 和首次协议', 'Check your Buddy and agreement in the official client.')))
       let shown = 0
-      items.forEach((item, index) => {
+      items.forEach(item => {
         if (section === 'benefits') {
           const group = item.type === 'compensation' ? 'compensation' : item.type.startsWith('campaign') ? 'campaign' : 'benefits'
           if (group !== key) return
         }
-        if (['collection', 'buddy'].includes(item.type) || (item.type === 'travel' && !isTravel)) return
-        const depart = item.type === 'destination'
-        if (depart && (item.action !== 'depart' || index !== items.findIndex(i => i.action === 'depart'))) return
-        const canAct = item.action && !item.done && !item.pending && !s.blocked && !s.pending?.length &&
-          (item.action !== 'open' || (idle && item.cost > 0 && item.balance >= item.cost && item.affordable >= 1 && item.limit >= 1))
-        if (depart && !canAct) return
-        const line = depart ? el('div', { class: 'tc-row' }, taskHint(taskLabel('随机目的地', 'Random destination'))) : rewardCard(item)
-        if (canAct) line.append(rewardControls(item, confirmed => send({ type: 'tasks.reward', section, account: a.id, revision: s.revision, index, action: item.action, confirmed })))
-        card.append(line)
+        if (['collection', 'buddy', 'destination'].includes(item.type) || (item.type === 'travel' && !isTravel)) return
+        card.append(rewardCard(item))
         shown++
       })
+      if (isTravel && items.some(i => i.type === 'destination' && i.action === 'depart')) {
+        card.append(taskHint(taskLabel('空闲时随机派出', 'Random destination when idle')))
+        shown++
+      }
       if (!shown && !s.error) card.append(taskHint(state.tasksBusy ? t('tasksBusy') : key === 'benefits' && s.at
         ? taskLabel('未确认新手礼包资格，请在官方客户端查看', 'Check starter gift eligibility in the official client.') : taskLabel('暂无数据', 'No data')))
       body.append(card)
@@ -2564,8 +2487,6 @@ function renderProvider(panel) {
 // ---- render: settings ------------------------------------------------------
 
 const PREF_DEFAULTS = {
-  autoCheckin: true,
-  autoTravel: true,
   checkinTime: '09:05',
   notify: true,
   registerProviders: true,
@@ -2576,8 +2497,6 @@ const PREF_DEFAULTS = {
 function prefsFromSnapshot(snap) {
   const s = (snap && snap.settings) || {}
   return {
-    autoTravel: s.autoTravel !== false,
-    autoCheckin: s.autoCheckin !== false,
     checkinTime: String(s.checkinTime || PREF_DEFAULTS.checkinTime),
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
@@ -2632,21 +2551,20 @@ function renderSettings(panel, section = 'general') {
       })
       return input
     }
-    const autoRow = (key, titleKey, descKey, timeNode, nextNode) =>
-      el('div', { class: 'auto-row' + (draft[key] ? ' is-on' : ' is-off') },
+    const autoRow = (titleKey, descKey, timeNode, nextNode) =>
+      el('div', { class: 'auto-row' },
         el('div', { class: 'auto-row-main' },
           el('div', { class: 'auto-row-text' },
             el('div', { class: 'pref-title', text: t(titleKey) }),
             el('div', { class: 'pref-desc', text: t(descKey) }),
           ),
-          el('div', { class: 'auto-row-ctrl' }, timeNode, toggle(key, titleKey)),
+          el('div', { class: 'auto-row-ctrl' }, timeNode),
         ),
         nextNode ? el('div', { class: 'auto-row-next' }, nextNode) : null,
       )
     const nextCheckin = taskNext(snap)
     autoCard.append(
-      autoRow('autoCheckin', 'setAutoCheckin', 'setAutoCheckinDesc', timeInput('checkinTime', 'setCheckinTime', draft.checkinTime, t('setCheckinTimePh'), 120), nextCheckin),
-      switchRow('autoTravel', 'autoTravel', 'travelDesc'),
+      autoRow('setAutoCheckin', 'setAutoCheckinDesc', timeInput('checkinTime', 'setCheckinTime', draft.checkinTime, t('setCheckinTimePh'), 120), nextCheckin),
     )
     kids.push(autoCard)
 
@@ -2671,7 +2589,7 @@ function renderSettings(panel, section = 'general') {
   }
   if (section === 'models') kids.push(genCard)
 
-  const fields = section === 'checkin' ? ['autoCheckin', 'checkinTime', 'autoTravel'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
+  const fields = section === 'checkin' ? ['checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
   const save = () => {
     const res1 = /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(String(draft.checkinTime || '').trim())
     if (section === 'checkin' && !res1) {

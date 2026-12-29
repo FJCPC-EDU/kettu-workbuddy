@@ -389,7 +389,6 @@ function wbToolAccountsText(accounts) {
       const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? '已过期，需要重新登录' : '登录正常']
       parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
       parts.push('identity: ' + a.identity + '（' + ({ desktop: '桌面端', vscode: 'VSCode 扩展', cli: '独立 CLI' }[a.identity]) + '）')
-      if (a.identityRisk) parts.push(a.identityWarning)
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
       if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))

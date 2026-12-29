@@ -184,12 +184,12 @@ test('identity persists through renewal; a 429 neither retries nor changes it', 
   assert.equal(p.requests.find((r) => r.open).init.headers['X-Agent-Core'], 'agent-cli')
 })
 
-test('panel identity is validated, public, risk marked and token free; missing field defaults desktop', async () => {
+test('panel identity is validated, public, warning free and token free; missing field defaults desktop', async () => {
   const a = makeAccount()
   const p = await boot(a)
   let snapshot = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snapshot.data.accounts[0].identity, 'desktop')
-  assert.equal(snapshot.data.accounts[0].identityRisk, false)
+  assert.equal(snapshot.data.accounts[0].identityRisk, undefined)
   const bad = await p.sendFromPanel({ type: 'account.identity', id: a.id, identity: 'random' }, (m) => m.type === 'error')
   assert.ok(bad.message)
   assert.equal(p.store.get('account:' + a.id).identity, undefined)
@@ -197,13 +197,13 @@ test('panel identity is validated, public, risk marked and token free; missing f
     snapshot = await p.sendFromPanel({ type: 'account.identity', id: a.id, identity }, (m) => m.type === 'snapshot')
     const account = snapshot.data.accounts[0]
     assert.equal(account.identity, identity)
-    assert.equal(account.identityRisk, identity === 'cli')
+    assert.equal(account.identityRisk, undefined)
     assert.equal(p.store.get('account:' + a.id).identity, identity)
     const tool = await p.exports.accounts({})
     assert.ok(tool.includes('identity: ' + identity))
     if (identity === 'cli') {
-      assert.match(account.identityWarning, /风控.*重新登录/)
-      assert.match(tool, /风控.*重新登录/)
+      assert.equal(account.identityWarning, undefined)
+      assert.doesNotMatch(tool, /风控.*重新登录/)
     }
   }
   const publicText = JSON.stringify(p.posted)
@@ -251,8 +251,8 @@ test('International CLI has no China risk flag', async () => {
   const p = await boot(a)
   const snapshot = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snapshot.data.accounts[0].identity, 'cli')
-  assert.equal(snapshot.data.accounts[0].identityRisk, false)
-  assert.equal(snapshot.data.accounts[0].identityWarning, '')
+  assert.equal(snapshot.data.accounts[0].identityRisk, undefined)
+  assert.equal(snapshot.data.accounts[0].identityWarning, undefined)
 })
 
 test('CLI accepts messages without a user anchor and still supplies conversation IDs', async () => {

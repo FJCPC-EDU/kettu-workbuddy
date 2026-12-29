@@ -70,7 +70,7 @@ const snapshot = {
   accounts: [
     {
       id: 'wb_demo1', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
-      identity: 'desktop', identityRisk: false, routingEnabled: true,
+      identity: 'desktop', routingEnabled: true,
       name: '示例账号 · 演示团队', uidTail: 'a1b2c3', enterprise: true, enterpriseName: '演示团队', userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0',
       expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
       credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
@@ -85,7 +85,7 @@ const snapshot = {
     },
     {
       id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
-      identity: 'vscode', identityRisk: false, routingEnabled: false,
+      identity: 'vscode', routingEnabled: false,
       name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '', userAgent: 'VSCode/1.151.1 CodeBuddy/4.12.44272834',
       expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
       credits: { total: 42, soonest: 0, at: now }, checkin: null,
@@ -101,7 +101,7 @@ const snapshot = {
     },
     {
       id: 'wb_demo3', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
-      identity: 'cli', identityRisk: true, routingEnabled: true,
+      identity: 'cli', routingEnabled: true,
       name: '旧账号', uidTail: '998877', enterprise: false, enterpriseName: '',
       expired: true, expiredReason: '续期令牌被 WorkBuddy 拒绝', expiresAt: now - 2 * 86400000, hasRefresh: true,
       credits: null, checkin: null, streak: null, lastError: 'WorkBuddy 拒绝了续期令牌，请重新登录：旧账号', lastErrorAt: now - 3600000,
@@ -282,7 +282,7 @@ const stub = `
         emit({ type: 'snapshot', data: snapshot });
       }
       else if (message.type === 'key.add') {
-        snapshot.accounts.push({ id: 'wb_keydemo', site: message.site || 'workbuddy', siteName: message.site === 'workbuddy-ai' ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版', siteShort: message.site === 'workbuddy-ai' ? '国际版' : '国内版', intl: message.site === 'workbuddy-ai', identity: 'desktop', identityRisk: false, routingEnabled: true, isKey: true, keyTail: String(message.key || '').slice(-4), name: '演示 API Key 账号', uidTail: 'key', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: 0, hasRefresh: false, credits: null, checkin: null, streak: null, lastError: '', lastErrorAt: 0 });
+        snapshot.accounts.push({ id: 'wb_keydemo', site: message.site || 'workbuddy', siteName: message.site === 'workbuddy-ai' ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版', siteShort: message.site === 'workbuddy-ai' ? '国际版' : '国内版', intl: message.site === 'workbuddy-ai', identity: 'desktop', routingEnabled: true, isKey: true, keyTail: String(message.key || '').slice(-4), name: '演示 API Key 账号', uidTail: 'key', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: 0, hasRefresh: false, credits: null, checkin: null, streak: null, lastError: '', lastErrorAt: 0 });
         emit({ type: 'toast', tone: 'ok', message: '已添加 API Key 账号（预览）' });
         emit({ type: 'snapshot', data: snapshot });
       }
@@ -292,7 +292,7 @@ const stub = `
       }
       else if (message.type === 'account.identity') {
         const account = snapshot.accounts.find((a) => a.id === message.id);
-        if (account) { account.identity = message.identity; account.identityRisk = !account.intl && message.identity === 'cli'; }
+        if (account) { account.identity = message.identity; }
         emit({ type: 'snapshot', data: snapshot });
       }
       else if (message.type === 'account.toggle') {

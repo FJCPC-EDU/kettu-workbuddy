@@ -191,17 +191,18 @@ test('tasks tab keeps one schedule row and only posts check-in preferences', () 
   assert.equal(autoRows.length, 1)
   assert.ok(domTextOf(autoRows[0]).includes('每日自动签到') && domTextOf(autoRows[0]).includes('下次'))
   assert.equal(byClass(autoRows[0], 'auto-time').length, 1)
-  assert.equal(byClass(autoRows[0], 'switch').length, 1)
+  assert.equal(byClass(panel, 'switch').length, 0)
   assert.equal(byClass(panel, 'sched').length, 0)
   assert.equal(byClass(panel, 'opt-chip').length, 0)
   host.clearPosted()
-  byClass(autoRows[0], 'switch')[0].click()
+  const time = byClass(panel, 'auto-time')[0]
+  time.value = '10:00,18:00'
+  time.dispatch('input', { type: 'input' })
   buttonWith(panel, '保存设置').click()
   const saved = host.requests('prefs.save').at(-1)
   assert.equal(saved.scope, 'checkin')
-  assert.equal(saved.prefs.autoCheckin, false)
-  assert.equal(saved.prefs.autoTravel, true)
-  assert.deepEqual(Object.keys(saved.prefs).sort(), ['autoCheckin', 'autoTravel', 'checkinTime'])
+  assert.deepEqual(Object.keys(saved.prefs), ['checkinTime'])
+  assert.equal(saved.prefs.checkinTime, '10:00,18:00')
 })
 
 test('live tab: keep-rows setting posts live.limit, validates the range, and the route card shows the account UA', () => {
@@ -380,7 +381,7 @@ test('task center places check-in first and shows claimed growth alongside rewar
   for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
   assert.ok(domTextOf(panel).includes('已领测试'))
   assert.equal(byClass(panel, 'task-fold').length, 0)
-  assert.ok(text.includes('自动旅行'))
+  assert.ok(!text.includes('自动旅行'))
   assert.equal(host.requests('tasks.refresh')[0].includeTravel, true)
   buttonWith(panel, '刷新旅行').click()
   assert.ok(domTextOf(panel).includes('到站待领'))
@@ -391,12 +392,17 @@ test('account cards keep model limits without routing cooldowns', () => {
   const { doc, clock, host } = bootPanel()
   const msg = snapshot()
   const a = msg.data.accounts[0]
+  a.identity = 'cli'
+  a.identityRisk = true
+  a.lastError = '真实错误 401'
   a.routingBlocks = ['', 'hy4.1-flash', 'deepseek'].map(model => ({ model, reason: 'model-quota', until: Date.now() + 60000 }))
   a.modelLimits = [{ model: 'hy4.1-flash', quota: 10, used: 3, hours: 24 }]
   host.emit(msg)
   clock.advance(80)
   const text = domTextOf(doc.getElementById('panel-accounts'))
-  assert.doesNotMatch(text, /冷却至|路由冷却/)
+  assert.doesNotMatch(text, /冷却至|路由冷却|独立 CLI|默认建议使用桌面端/)
+  assert.match(text, /真实错误 401/)
+  assert.match(text, /CLI/)
   assert.match(text, /有限额模型/)
   assert.match(text, /hy4.1-flash/)
 })
@@ -416,10 +422,11 @@ test('task card shows Beijing check-in time, separate random travel and compact 
   const panel = doc.getElementById('panel-tasks')
   const card = byClass(panel, 'tc-checkin')[0]
   assert.match(domTextOf(card), /已签到 09:23/)
-  assert.ok(buttonWith(card, '一键签到').disabled)
+  assert.equal(card.querySelectorAll('button').length, 0)
   const travel = byClass(panel, 'travel-section')[0]
   assert.match(domTextOf(travel), /猫猫旅行/)
-  assert.equal(domTextOf(travel).match(/去旅行/g).length, 1)
+  assert.match(domTextOf(travel), /空闲时随机派出/)
+  assert.doesNotMatch(domTextOf(travel), /去旅行/)
   assert.doesNotMatch(domTextOf(travel), /甲地|乙地|成长任务/)
   assert.match(domTextOf(panel), /Buddy 盲盒/)
   assert.doesNotMatch(domTextOf(panel), /收藏|开一次/)

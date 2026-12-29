@@ -230,8 +230,6 @@ function wbPublicAccount(a) {
     isKey: wbIsKeyAccount(a),
     keyKind: wbIsKeyAccount(a) ? (/^(ck_|pt_)/.test(String(a.key || a.access || '')) ? String(a.key || a.access).slice(0, 2) + '…' : 'key') : '',
     identity: wbIdentityOf(a),
-    identityRisk: wbIdentityRisk(a),
-    identityWarning: wbIdentityRisk(a) ? WB_CN_CLI_RISK : '',
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,

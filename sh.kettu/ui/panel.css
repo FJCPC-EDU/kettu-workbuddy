@@ -933,16 +933,6 @@ main {
   font-weight: 650;
 }
 
-.identity-pill.risk {
-  color: var(--wb-warn);
-}
-
-.identity-pill.risk[aria-pressed='true'] {
-  background: var(--wb-warn-soft);
-  color: var(--wb-warn);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wb-warn) 42%, transparent);
-}
-
 .identity-pill:disabled {
   opacity: 0.6;
   cursor: wait;
@@ -956,7 +946,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-.identity-warning {
+.balance-reserve-hint {
   display: flex;
   gap: var(--s-4);
   margin: var(--s-4) 0 0;
@@ -3316,7 +3306,7 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
-.auto-row.is-on .auto-row-next {
+.auto-row .auto-row-next {
   color: var(--wb-fg-2);
 }
 
@@ -3998,7 +3988,6 @@ main {
   }
 }
 
-.task-actions { display: flex; gap: var(--s-4); flex-wrap: wrap; }
 .task-account { display: flex; flex-direction: column; gap: var(--s-5); }
 .task-account-head { display: flex; align-items: baseline; gap: var(--s-4); flex-wrap: wrap; }
 .task-account-name { font-weight: 600; }
@@ -4010,13 +3999,11 @@ main {
 .task-reward { color: var(--accent, #b36b00); font-size: 12px; white-space: nowrap; }
 .task-desc { color: var(--muted, #6d6d6d); font-size: 12px; }
 .task-progress { font-size: 12px; color: var(--muted, #6d6d6d); }
-.task-action { align-self: flex-start; }
 .task-done-toggle { align-self: flex-start; }
 .task-hide-note { margin-top: var(--s-4); }
 
 #panel-tasks .task-account { padding: var(--s-3) var(--s-4); margin: var(--s-2) 0; overflow-wrap: anywhere; }
 #panel-tasks .task-card { padding: var(--s-3) var(--s-4); gap: var(--s-2); }
-#panel-tasks .task-actions { gap: var(--s-2); margin: var(--s-2) 0; }
 #panel-tasks .task-section, #panel-tasks .section-title { margin-top: var(--s-5); }
 .task-stack { display: grid; gap: var(--s-2); margin: var(--s-2) 0; }
 .task-line { display: flex; gap: var(--s-3); align-items: center; flex-wrap: wrap; padding: var(--s-2) var(--s-3); min-height: var(--h-2); border-bottom: 1px solid var(--line); }
@@ -4075,7 +4062,6 @@ main {
 #panel-tasks .task-card { padding: 6px 0 0; border: none; border-radius: 0; background: transparent; }
 #panel-tasks .task-card-head { justify-content: flex-start; gap: 6px; }
 #panel-tasks .task-reward { color: var(--wb-accent-text); }
-#panel-tasks .task-actions, #panel-tasks .task-action { margin-left: auto; }
 @container (max-width: 720px) {
   #panel-tasks .tc-grid, #panel-tasks .tc-sites { grid-template-columns: minmax(0, 1fr); }
   #panel-tasks .task-search { max-width: none; }

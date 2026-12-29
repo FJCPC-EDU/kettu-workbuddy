@@ -19,7 +19,7 @@ function mount(locale = 'zh-CN', blocked = false) {
     benefits: { revision: 'benefits1', items: [{ type: 'compensation', done: true },
       { type: 'gift', done: true }, { type: 'campaign', name: 'Autumn', action: 'campaign' }] },
   }
-  const snap = { now, settings: { autoCheckin: true, checkinTimes: ['09:05', '18:00'] },
+  const snap = { now, settings: { autoCheckin: false, autoTravel: false, checkinTimes: ['09:05', '18:00'] },
     schedule: { nextCheckin: { clock: '09:05', at: now + 36300000 } },
     accounts: [account, { id: 'b', name: 'Beta', intl: true }, { id: 'c', name: 'Paused', authPaused: true }],
     tasks: { accounts: [{ ...account, sections, open: [], done: [{ name: 'Finished' }] }] },
@@ -42,34 +42,22 @@ test('schedule, queue and latest run use snapshot data and respect Beijing midni
   button('执行记录').click()
   assert.match(text(panel), /Failed A/)
   button('队列').click()
-  button('一键签到').click()
-  button('一键签到').click()
-  assert.equal(host.requests('checkin.run').length, 1)
-  assert.deepEqual([...host.requests('checkin.run')[0].ids], ['a', 'b'])
+  assert.equal(button('一键签到'), undefined)
+  assert.equal(host.requests('checkin.run').length, 0)
 })
 
-test('completed tasks remain visible and campaign keeps original benefits index', () => {
+test('reward cards retain completed tasks and campaign details with read-only refresh', () => {
   const { panel, host, button } = mount('en')
   for (const label of ['Finished', 'Completed', 'Official compensation', 'Campaigns', 'Autumn']) assert.ok(text(panel).includes(label), label)
-  button('Claim task reward').click()
-  const request = host.requests('tasks.reward')[0]
-  assert.equal(request.index, 2)
-  assert.equal(request.section, 'benefits')
-  assert.equal(request.revision, 'benefits1')
+  assert.equal(button('Claim task reward'), undefined)
+  button('Refresh travel').click()
+  assert.equal(host.requests('tasks.refresh')[0].section, 'travel')
 })
 
-test('opening costs require explicit confirmation and reject repeated or blocked submissions', () => {
-  assert.ok(!mount('zh-CN', true).button('开一次'))
-  const { host, button } = mount()
-  button('开一次').click()
-  button('取消').click()
-  assert.equal(host.requests('tasks.reward').length, 0)
-  button('开一次').click()
-  const confirm = button('确认执行')
-  confirm.click()
-  confirm.click()
-  const requests = host.requests('tasks.reward')
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].confirmed, true)
-  assert.equal(requests[0].action, 'open')
+test('task views never submit manual actions or require confirmation', () => {
+  for (const blocked of [true, false]) {
+    const { panel } = mount('zh-CN', blocked)
+    assert.doesNotMatch(text(panel), /开一次|确认执行|一键签到|仅领达标|补领清扫|自动签到已关闭/)
+  }
+  assert.doesNotMatch(source, /checkin\.run|tasks\.(reward|accept|claim|sweep)/)
 })

@@ -8,15 +8,11 @@
 let wbAccessKeyCache = ''
 const WB_VERSION = '0.5.12'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
-const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
 
 function wbIdentityOf(account) {
   return account && WB_IDENTITIES.indexOf(account.identity) >= 0 ? account.identity : 'desktop'
 }
 
-function wbIdentityRisk(account) {
-  return !!account && account.site === 'workbuddy' && wbIdentityOf(account) === 'cli'
-}
 const WB_FORWARD_LISTENER = 'WorkBuddy models'
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
