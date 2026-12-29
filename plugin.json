@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "description": "将 WorkBuddy 国内版与 WorkBuddy AI 接入 Kettu。支持浏览器登录及续期、API Key 账号、账号路由、官方每日签到、积分与额度用量、本机模型供应商与媒体 MCP。可选 LAN 访问默认为关闭，启用后需使用自己的访问密钥。国内个人账号按签到时间自动接取和领奖、旅行、开盒、抽奖及兑换，可能消耗能量和机会，不模拟行为。原生伴随程序需从源码构建；请参阅仓库 README。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",

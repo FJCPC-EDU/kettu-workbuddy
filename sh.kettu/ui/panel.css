@@ -4091,7 +4091,7 @@ main {
 .task-hide-note { margin-top: var(--s-4); }
 
 #panel-tasks .task-account { padding: var(--s-3) var(--s-4); margin: var(--s-2) 0; overflow-wrap: anywhere; }
-#panel-tasks .task-card { padding: var(--s-3) var(--s-4); gap: 3px; }
+#panel-tasks .task-card { padding: var(--s-3) var(--s-4); gap: var(--s-2); }
 #panel-tasks .task-actions { gap: var(--s-2); margin: var(--s-2) 0; }
 #panel-tasks .task-section, #panel-tasks .section-title { margin-top: var(--s-5); }
 .task-stack { display: grid; gap: var(--s-2); margin: var(--s-2) 0; }

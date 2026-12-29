@@ -1,7 +1,11 @@
-# kettu-workbuddy 0.5.11
+# kettu-workbuddy 0.5.12
 
-把腾讯 WorkBuddy 国内版和 WorkBuddy AI 国际版接入 Kettu。插件是社区实现，不代表腾讯或 WorkBuddy 官方。此仓库的公开版本从 0.4.8 直接更新到 0.5.11；发布包包含 Windows x64 原生伴随程序，仓库源码可按下方步骤自行构建。0.5.8 在设置里显示设备令牌是否生效及修复指引，并适配 Kettu 安装的 CodeBuddy 2.192.0（vendor/turing SDK）自动生成 X-Device-Token。
+把腾讯 WorkBuddy 国内版和 WorkBuddy AI 国际版接入 Kettu。插件是社区实现，不代表腾讯或 WorkBuddy 官方。发布包包含 Windows x64 原生伴随程序，仓库源码可按下方步骤自行构建。0.5.8 在设置里显示设备令牌是否生效及修复指引，并适配 Kettu 安装的 CodeBuddy 2.192.0（vendor/turing SDK）自动生成 X-Device-Token。
 
+
+## 0.5.12 全站统一间距
+
+保留 0.5.11 的全部自动任务功能。主面板和实时用量侧栏共用间距与控件高度，设置页的局域网 IP 按钮可换行。
 
 ## 0.5.11 任务中心
 
