@@ -328,6 +328,68 @@ async function wbAutoRefreshAccounts(opts) {
   return task
 }
 
+function wbTaskStop(e) {
+  return e.stopped || e.restricted || e.signInGone || [401, 403, 429].includes(e.status) || Number(e.code) === 12153
+}
+
+// Called inside the account lock. Persist the attempt before network I/O, including on restart.
+async function wbAutomaticTasks(account, day, slot) {
+  const key = 'tasks:v2:' + account.id
+  const row = await wbStoreGet(key, {}, true)
+  const now = Date.now()
+  if (day !== wbDay() || row.pauseUntil > now || row.restrictedDay === day) return []
+  const travelOnly = !slot && row.sweepAt && wbDay(row.sweepAt) === day && now - row.sweepAt < 900000
+  if (travelOnly) {
+    const travel = row.sections?.travel
+    const trip = travel?.items.find(i => i.type === 'travel')
+    const arrival = trip?.state === 'traveling' && trip.end > travel.at ? trip.end : Infinity
+    if (now < Math.min(arrival, (row.tripAt || row.sweepAt) + 300000) || now - row.tripAt < 60000) return []
+    if (trip?.limited && ['idle', 'finished'].includes(trip.state)) return []
+  } else row.sweepAt = now
+  row.tripAt = now
+  await wbTaskSave(account.id, row)
+  const notes = []
+  try {
+    if (!travelOnly) {
+      const result = wbTaskResult()
+      try {
+        await wbTaskRun(account, { type: 'tasks.sweep', scheduled: true }, result)
+        notes.push('接取 ' + result.accepted + '，领取 ' + result.claimed + '，待核对 ' + result.pending, ...result.errors)
+      } catch (e) {
+        if (wbTaskStop(e)) throw e
+        notes.push('成长跳过：' + wbTaskText(e.message, account))
+      }
+    }
+    notes.push(...await wbScheduledRewards(account, day, travelOnly))
+  } catch (e) {
+    if (wbTaskStop(e)) {
+      const latest = await wbStoreGet(key, {}, true)
+      latest.pauseUntil = Date.now() + 900000
+      if (e.restricted) latest.restrictedDay = day
+      await wbTaskSave(account.id, latest)
+      throw e
+    }
+    notes.push('奖励暂停：' + wbTaskText(e.message, account))
+  }
+  return notes
+}
+
+async function wbRewardTick(accounts, now) {
+  if (!wbTryJobLock()) return
+  try {
+    const day = wbDay(now), state = await wbLoadState()
+    for (const a of accounts) {
+      if (!wbTaskEligible(a) || state.restricted?.[a.id] === day || (a.checkin?.day === day && a.checkin.outcome === 'blocked')) continue
+      try {
+        const notes = await wbWithTaskLock(a.id, () => wbAutomaticTasks(a, day, false))
+        if (notes.length) await wbRewardGap()
+      } catch (e) {
+        if (e.signInGone) await wbNoteAccountError(a, e)
+      }
+    }
+  } finally { wbReleaseJobLock() }
+}
+
 async function wbRunJobAccount(job, account, state) {
   // A restricted account stays paused for each scheduled check-in for the rest of
   // the Beijing day. Only a manual or single-account action from the panel/tools is allowed.
@@ -337,23 +399,12 @@ async function wbRunJobAccount(job, account, state) {
   if (job.kind === 'checkin') {
     if (job.trigger === 'schedule') return wbWithTaskLock(account.id, async () => {
       const settings = await wbReadSettings(), day = wbDay()
-      if (!settings.autoCheckin || job.slot?.day !== day || !settings.checkinTimes.includes(job.slot.at) || wbAuthPaused(account)) return { ok: true, text: '自动任务已暂停' }
+      if (job.slot?.day !== day || !settings.checkinTimes.includes(job.slot.at) || wbAuthPaused(account)) return { ok: true, text: '自动任务已暂停' }
       const previous = account.checkin
       const rec = previous?.day === day && previous.outcome !== 'failed' ? previous : await wbCheckinLocked(account)
       const notes = [wbCheckinLabel(rec)]
       if (rec.outcome === 'failed' || rec.outcome === 'blocked') return { ok: false, partial: rec.outcome === 'blocked', text: notes[0] }
-      if (wbTaskEligible(account)) {
-        const result = wbTaskResult()
-        try {
-          await wbTaskRun(account, { type: 'tasks.sweep', scheduled: true }, result)
-          notes.push('接取 ' + result.accepted + '，领取 ' + result.claimed + '，待核对 ' + result.pending, ...result.errors)
-        } catch (e) {
-          if (e.restricted || e.signInGone || [401, 429].includes(e.status) || Number(e.code) === 12153) throw e
-          notes.push('成长跳过：' + wbTaskText(e.message, account))
-        }
-        try { notes.push(...await wbScheduledRewards(account, day, settings.autoTravel)) }
-        catch (e) { notes.push('奖励暂停：' + wbTaskText(e.message, account)) }
-      }
+      if (wbTaskEligible(account)) notes.push(...await wbAutomaticTasks(account, day, true))
       await wbRefreshAfterAction(account)
       return { ok: true, text: notes.join(' · ') }
     })
@@ -639,7 +690,7 @@ async function wbTick() {
   if (wbJobLocked) return { busy: true }
   const settings = await wbReadSettings()
   const accounts = (await wbListAccounts()).filter((a) => !a.expired && !wbIsKeyAccount(a))
-  if (accounts.length && settings.autoCheckin) {
+  if (accounts.length) {
     const state = await wbLoadState()
     state.slots = state.slots || {}
     const day = wbDay(now)
@@ -648,28 +699,24 @@ async function wbTick() {
       return !!(entry && entry.day === day && entry.slots && entry.slots[at])
     }
     const slotTries = (kind, at) => (wbSlotEntry(state, { kind: kind, day: day }).attempts || {})[at] || 0
-    if (settings.autoCheckin) {
-      const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
-      if (due && !slotDone('checkin', due) && slotTries('checkin', due) < 3) {
-        // Check-in settles daily. Domestic rewards settle separately in each scheduled slot.
-        const settled = new Set((wbSlotEntry(state, { kind: 'checkin', day: day }).settled || {})[due] || [])
-        const pending = accounts.filter(a => {
-          if (a.enterpriseId || wbAuthPaused(a) || settled.has(a.id) || state.restricted?.[a.id] === day) return false
-          if (a.checkin?.day !== day || a.checkin.outcome === 'failed') return true
-          return wbTaskEligible(a) && a.checkin.outcome !== 'blocked'
-        })
-        if (pending.length) {
-          const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
-          return { started: started.job ? 'checkin' : started.error }
-        }
-        await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
+    const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
+    if (due && !slotDone('checkin', due) && slotTries('checkin', due) < 3) {
+      // Check-in settles daily. Domestic rewards settle separately in each scheduled slot.
+      const settled = new Set((wbSlotEntry(state, { kind: 'checkin', day: day }).settled || {})[due] || [])
+      const pending = accounts.filter(a => {
+        if (a.enterpriseId || wbAuthPaused(a) || settled.has(a.id) || state.restricted?.[a.id] === day) return false
+        if (a.checkin?.day !== day || a.checkin.outcome === 'failed') return true
+        return wbTaskEligible(a) && a.checkin.outcome !== 'blocked'
+      })
+      if (pending.length) {
+        const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
+        return { started: started.job ? 'checkin' : started.error }
       }
+      await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
     }
-
-  }
-  if (accounts.length) {
     try {
       const hourly = await wbHourlyRefresh(now, accounts)
+      await wbRewardTick(accounts, now)
       if (hourly && (hourly.refreshed || hourly.failed)) return { refreshed: hourly.refreshed, failed: hourly.failed }
     } catch (e) {
       console.error('account refresh: ' + (e && e.message))

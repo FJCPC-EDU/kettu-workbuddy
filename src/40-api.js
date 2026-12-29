@@ -19,6 +19,7 @@ async function wbSaveCheckin(account, record) {
   await wbUpdateAccount(account.id, (latest) => {
     const previous = latest.checkin
     if (record.outcome === 'done' && previous?.day === record.day && ['claimed', 'done'].includes(previous.outcome) && previous.at) record.at = previous.at
+    if (record.outcome !== 'failed' && latest.checkinPendingDay === record.day) delete latest.checkinPendingDay
     latest.checkin = record
     if (record.streak) latest.streak = Object.assign({}, latest.streak || {}, { days: record.streak, at: record.at })
     latest.updatedAt = Date.now()
@@ -70,13 +71,16 @@ async function wbCheckinLocked(account) {
     await wbLog('今日已签到' + (record.credit ? '（+' + record.credit + ' 积分）' : ''), 'ok', account)
     return record
   }
-  if (checked !== false || day !== wbDay()) return wbSaveCheckin(account, mk('failed', { message: '签到状态不完整，请刷新' }))
+  if (checked !== false || !wbTaskAllowed(status) || day !== wbDay()) return wbSaveCheckin(account, mk('failed', { message: '签到状态不完整，请刷新' }))
   try {
     const latest = await wbLoadAccount(account.id, true)
     if (!latest || latest.expired || latest.enterpriseId || wbIsKeyAccount(latest) || wbAuthPaused(latest) || latest.site !== account.site || latest.uid !== account.uid) {
       return mk('ineligible', { message: '账号状态已变化，请刷新' })
     }
     if (latest.checkin && latest.checkin.day === day && ['claimed', 'done'].includes(latest.checkin.outcome)) return latest.checkin
+    // An interrupted write can only be reconciled by a later status read.
+    if (latest.checkinPendingDay === day) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    if (!await wbUpdateAccount(account.id, a => { a.checkinPendingDay = day }) || day !== wbDay()) throw wbErr('未保存签到记录，已暂停')
     const got = await wbMeter(latest, '/v2/billing/meter/daily-checkin', {})
     if (!got || typeof got !== 'object' || !Object.keys(got).length) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
     const credit = Number(got && got.credit)

@@ -144,7 +144,7 @@ test('the background wake runs the scheduled check-in once per day and slot', as
   assert.equal(early.store.get('job'), undefined)
 })
 
-test('auto check-in can be switched off', async () => {
+test('legacy false cannot disable automatic check-in', async () => {
   let calls = 0
   // lastRefreshAt keeps the separate hourly account refresh from being due on this wake.
   const account = makeAccount({ lastRefreshAt: Date.parse('2026-12-24T22:30:00+08:00') })
@@ -160,8 +160,8 @@ test('auto check-in can be switched off', async () => {
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
   await new Promise((resolve) => setTimeout(resolve, 40))
-  assert.equal(calls, 0)
-  assert.equal(plugin.store.get('job'), undefined)
+  await plugin.waitFor(() => plugin.store.get('job')?.state === 'done')
+  assert.ok(calls > 0)
 })
 
 test('the pending browser sign-in finishes on a background wake when the panel is closed', async () => {
@@ -269,8 +269,13 @@ for (const mode of ['travel', 'spend', 'unknown']) test('scheduled rewards follo
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
   await plugin.waitFor(() => plugin.store.get('job')?.state === 'done', 5000)
-  const middle = mode === 'travel' ? ['claim', 'depart', 'draw', 'redeem'] : mode === 'spend' ? ['open', 'draw', 'redeem'] : []
-  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle, 'claim-compensation'])
+  const middle = [
+    ...(mode === 'travel' ? ['claim'] : []),
+    ...(mode === 'unknown' ? [] : ['redeem', 'draw']),
+    'claim-compensation',
+    ...(mode === 'unknown' ? [] : ['open', 'depart']),
+  ]
+  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle])
   if (mode === 'unknown') assert.match(plugin.store.get('job').message, /跳过/)
   await plugin.settle()
   plugin.clock.now += 9 * 3600000
@@ -278,5 +283,5 @@ for (const mode of ['travel', 'spend', 'unknown']) test('scheduled rewards follo
   claimed = false
   await plugin.emit('background.wake', { name: 'default' })
   await plugin.waitFor(() => plugin.store.get('job')?.id !== previous && plugin.store.get('job')?.state === 'done', 5000)
-  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle, 'claim-compensation', 'claim-compensation'])
+  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle, 'claim-compensation'])
 })

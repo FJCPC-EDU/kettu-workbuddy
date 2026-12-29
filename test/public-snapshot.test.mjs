@@ -9,7 +9,7 @@ test('W19: old activity tools, panel actions, schedule and cached jobs stay unav
   const retired = { id: 'fixture-old-job', kind: 'tasks', state: 'running', results: [] }
   const p = loadPlugin({
     now,
-    prefs: { registerProviders: false, autoCheckin: false, autoTasks: true, taskTimes: '09:05' },
+    prefs: { registerProviders: false, autoCheckin: false, checkinTime: '23:59', autoTasks: true, taskTimes: '09:05' },
     storage: {
       ...storageWithAccounts([a]), job: retired,
       'task-checkpoint': { at: now, state: { salt: 'f'.repeat(32) }, job: retired },

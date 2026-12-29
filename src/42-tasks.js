@@ -3,7 +3,7 @@
 
 const wbTaskLocks = new Set()
 const wbTaskReads = new Map()
-const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000 }
+const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000, noRetry: true }
 const WB_TASK_WRITE = { forwardIdentity: 'desktop', timeoutMs: 20000, noRetry: true, noReplay: true }
 
 async function wbWithTaskLock(id, work) {
@@ -35,6 +35,26 @@ function wbTaskTime(v) {
   return Number(v) ? Number(v) * (Number(v) < 1e11 ? 1000 : 1) : Date.parse(v)
 }
 
+// Reject paid or ambiguous overrides to fixed task-only costs.
+function wbTaskAllowed(data, unit) {
+  if (!data || data.enabled === false || data.eligible === false || data.daily_limit_reached === true || data.limit_reached ||
+      data.can_claim === false || data.is_free === false || data.paid || data.locked || data.requires_payment || data.requires_purchase || data.cooldown ||
+      (data.cooldown_seconds !== undefined && wbTaskNumber(data.cooldown_seconds) !== 0) || (data.cooldown_until && !(wbTaskTime(data.cooldown_until) <= Date.now()))) return false
+  for (const [key, value] of Object.entries(data)) {
+    if (unit === 'voucher' && key === 'voucher_cost') {
+      const cost = wbTaskNumber(value), available = wbTaskNumber(data.voucher_balance)
+      if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(available) || cost > available) return false
+    } else if (/^(cost_type|cost_unit|currency|payment_type)$/.test(key)) {
+      if (value === 'voucher' && data.voucher_cost === undefined) return false
+      if (value !== 'free' && (!unit || value !== unit)) return false
+    } else if (/(^|_)(cost|fee|price|payment|consume|charge)($|_)/i.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'))) {
+      if (unit === 'energy' && ['energy_cost', 'cost_per_open', 'open_cost'].includes(key)) continue
+      if (wbTaskNumber(value) !== 0) return false
+    }
+  }
+  return true
+}
+
 function wbTaskItem(t, a) {
   if (!t) return null
   const code = String(t.task_code || t.taskCode || '')
@@ -49,13 +69,13 @@ function wbTaskItem(t, a) {
   const has = (...values) => states.some(s => values.includes(s))
   const done = has('claimed', 'finished', 'done', 'already_claimed') || !!t.claimed_at
   const endsAt = wbTaskTime(t.valid_end)
-  const locked = !!t.locked || has('locked', 'expired', 'disabled') || (!!t.valid_end && !(endsAt > Date.now()))
+  const locked = !wbTaskAllowed(t) || !wbTaskAllowed(p) || has('locked', 'expired', 'disabled') || (!!t.valid_end && !(endsAt > Date.now()))
   const manual = /^(Buddy_App|RichMeow_Chat|skill_share|Sequential_Tasks_|school_season|app$|invite|desktop)/i.test(code) || /桌面|手机|小程序|授权|分享/.test(name + description)
   const known = /^(ai_chat|expert|first_buddy|create_canvas|template_5|expert_5|Expert_team_use_3|skill_1|automation_1|playbook_prompt|Expert_lighthouse|WorkBuddy_Valorant|workstation_expert|expert_use_[\w.-]+|Hp_Appearance|Library_read|chat_5|Model_chat_GLM5.2)$/i.test(code)
   const ready = has('completed', 'claimable', 'complete') || (target > 0 && current >= target)
   const auto = code === 'first_buddy' || has('auto') || t.task_type === 'auto' || t.auto === true
   const claimable = !done && !locked && (known || (manual && has('completed', 'claimable', 'complete'))) && ready
-  const accept = known && !manual && !auto && !locked && has('not_accepted') && !has('accepted')
+  const accept = t.can_accept !== false && known && !manual && !auto && !locked && has('not_accepted') && !has('accepted')
   return { code, name, description, current, target, endsAt, manual, locked, done, claimable,
     period: wbTaskText(t.period_key || (t.task_type === 'daily' ? wbDay() : ''), a),
     rewardCredit: wbTaskNumber(t.reward_credit), rewardEnergy: wbTaskNumber(t.reward_energy), rewardBuddy: !!t.reward_buddy,
@@ -95,10 +115,16 @@ function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, acti
 async function wbTaskList(a, row, receipts) {
   const data = await wbGet(await wbTaskAccount(a.id), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
   if (!data || !Array.isArray(data.tasks)) throw wbErr('任务列表不完整，请刷新')
+  const allowed = wbTaskAllowed(data)
   const seen = new Map()
   for (const raw of data.tasks) {
     const t = wbTaskItem(raw, a)
     if (!t) continue
+    if (!allowed) {
+      t.locked = true
+      t.claimable = false
+      t.action = 'progress'
+    }
     if (seen.has(t.code)) {
       // Ambiguous channels cannot be addressed safely by a code-only endpoint.
       const previous = seen.get(t.code)
@@ -141,9 +167,8 @@ async function wbTaskRun(a, msg, result) {
   let claimedHere = false
   async function submit(items, action) {
     if (msg.scheduled) {
-      if (!(await wbReadSettings()).autoCheckin) throw wbErr('总开关已关闭')
       const latest = await wbTaskList(a, row, receipts)
-      items = items.filter(t => latest.some(i => i.action === action && !i.manual && i.code === t.code && i.period === t.period))
+      items = items.filter(t => latest.some(i => i.action === action && (action === 'claim' || !i.manual) && i.code === t.code && i.period === t.period))
       if (!items.length) return
     }
     const account = await wbTaskAccount(id)
@@ -180,7 +205,7 @@ async function wbTaskRun(a, msg, result) {
       if (e.status === 429 || e.status === 400 || e.status === 401 || Number(e.code) === 12153) for (const t of items) delete receipts[wbReceiptKey(t, action)]
       else result.pending += items.length
       await persist()
-      if (e.status === 401 || e.status === 429 || e.restricted || e.signInGone || Number(e.code) === 12153) throw e
+      if (wbTaskStop(e)) throw e
       result.errors.push(wbTaskText(e.message, a))
     }
     await persist()
@@ -208,6 +233,20 @@ async function wbTaskRun(a, msg, result) {
       }
       await submit([item], item.action)
     } else {
+      if (msg.scheduled) {
+        // Each readback can unlock another task. Receipts suppress repeats across rounds.
+        let list = tasks
+        for (let round = 0; round < 20; round++) {
+          const claim = list.find(t => t.claimable)
+          const batch = claim ? [claim] : list.filter(t => t.action === 'accept').slice(0, 20)
+          if (!batch.length) break
+          await submit(batch, claim ? 'claim' : 'accept')
+          list = await wbTaskList(a, row, receipts)
+          if (result.errors.length || result.pending) break
+        }
+        await persist()
+        return
+      }
       const written = new Set()
       async function claim(list) {
         for (const t of list) if (t.claimable && !t.manual && !written.has(t.code)) {

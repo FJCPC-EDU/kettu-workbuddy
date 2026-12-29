@@ -108,7 +108,7 @@ test('prefs.save from the panel stores the settings and reconciles providers', a
   // Turn the provider injection off.
   await plugin.sendFromPanel({ type: 'prefs.save', prefs: { autoCheckin: false, checkinTime: '08:30', notify: false, registerProviders: false } }, (m) => m.type === 'snapshot')
   const prefs = plugin.store.get('prefs')
-  assert.equal(prefs.autoCheckin, false)
+  assert.equal(prefs.autoCheckin, true)
   assert.equal(prefs.checkinTime, '08:30')
   assert.equal(prefs.notify, false)
   assert.equal(prefs.registerProviders, false)

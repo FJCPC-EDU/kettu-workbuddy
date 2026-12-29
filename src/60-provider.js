@@ -51,8 +51,6 @@ function wbNormalizePrefs(saved) {
     media: Object.assign({}, WB_PREFS_DEFAULT.media),
     access: wbAccessPrefs(src.access),
   })
-  prefs.autoTravel = src.autoTravel !== false
-  prefs.autoCheckin = src.autoCheckin === undefined ? WB_PREFS_DEFAULT.autoCheckin : src.autoCheckin === true
   prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
