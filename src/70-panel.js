@@ -117,7 +117,7 @@ async function wbBuildSnapshot() {
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows, tasksState] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -128,6 +128,7 @@ async function wbBuildSnapshot() {
     wbMediaTasksListPublic(),
     wbStoreGet('routing-state', {}),
     wbQuotaUsageSnapshot(accountPromise),
+    wbTasksLoad(),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const quotaNames = {}
@@ -180,6 +181,7 @@ async function wbBuildSnapshot() {
     job: job,
     log: log,
     providers: providers,
+    tasks: wbTasksPublic(tasksState, rawAccounts),
     mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
@@ -525,6 +527,41 @@ async function wbHandleUiMessage(message, frame) {
   }
 
 
+  if (type === 'tasks.refresh') {
+    await wbTasksRefresh({ force: true }).catch(() => null)
+    return await snapReply({ saved: 'tasks.refresh' })
+  }
+  if (type === 'tasks.sweep') {
+    if (!wbTryJobLock()) return await reply({ type: 'error', message: '已有任务正在运行，请稍后再试' })
+    try {
+      const result = await wbTasksSweep(await wbListAccounts())
+      await reply({ type: 'toast', tone: result.errors.length ? 'warn' : 'ok', message: '任务处理完成：接取 ' + result.accepted + '，领取 ' + result.claimed + (result.credit ? '，+' + result.credit + ' 积分' : '') })
+    } finally { wbReleaseJobLock() }
+    return await snapReply({ saved: 'tasks.sweep' })
+  }
+  if (type === 'tasks.accept') {
+    const account = (await wbResolveAccounts({ id: String(msg.account || '') }))[0]
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    try {
+      await wbTasksAccept(account, [String(msg.code || '')])
+      await wbTasksRefresh({ force: true }).catch(() => null)
+      return await snapReply({ saved: 'tasks.accept' })
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), account) })
+    }
+  }
+  if (type === 'tasks.claim') {
+    const account = (await wbResolveAccounts({ id: String(msg.account || '') }))[0]
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    try {
+      const got = await wbTasksClaim(account, String(msg.code || ''))
+      await reply({ type: 'toast', tone: 'ok', message: '已领取' + (got.credit ? '，+' + got.credit + ' 积分' : '') })
+      await wbTasksRefresh({ force: true }).catch(() => null)
+      return await snapReply({ saved: 'tasks.claim' })
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), account) })
+    }
+  }
   if (type === 'provider.sync') {
     await wbEnsureProviders(true)
     const data = await wbBuildSnapshot()

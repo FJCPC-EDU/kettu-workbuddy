@@ -102,7 +102,7 @@ async function boot(opts = {}) {
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.5')
+  assert.equal(manifest.version, '0.5.6')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -121,7 +121,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.5')
+  assert.equal(pkg.version, '0.5.6')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -351,7 +351,7 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
   for (const [tag, id] of [['h1', 'title'], ['span', 'version'], ['span', 'headline'], ['button', 'refresh-btn'], ['div', 'job-banner'], ['div', 'toast']]) doc.documentElement.append(make(tag, id))
   const tabs = make('nav', 'tabs'); doc.documentElement.append(tabs)
   const main = make('main', 'main'); doc.documentElement.append(main)
-  for (const name of ['accounts', 'usage', 'checkin', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const sec = make('section', 'panel-' + name); sec.className = 'panel'; main.append(sec) }
+  for (const name of ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']) { const tab = make('button', 'tab-' + name); tab.className = 'tab'; tab.dataset.tab = name; tabs.append(tab); const sec = make('section', 'panel-' + name); sec.className = 'panel'; main.append(sec) }
   const sandbox = { document: doc, kettu: host.kettu, console, setTimeout: (fn, ms) => clock.setTimeout(fn, ms), clearTimeout: (id) => clock.clearTimeout(id), setInterval: (fn, ms) => clock.setInterval(fn, ms), clearInterval: (id) => clock.clearInterval(id), getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }) }
   vm.createContext(sandbox); vm.runInContext(panelCode, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }
@@ -372,7 +372,8 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
   const settings = doc.getElementById('panel-settings')
   const text = textOf(settings)
   for (const piece of ['原生伴随程序', '运行中（版本 0.5.3）', '主机 fixture-host', '本机局域网 IP · 自动读取', '重新探测', '192.168.50.8', '10.0.0.5', '固定地址（无随机段）', 'http://192.168.50.8:57675/workbuddy/v1']) assert.ok(text.includes(piece), 'settings shows ' + piece + ' :: ' + text.slice(0, 300))
-  assert.ok(!text.includes('secret-relay-token') || text.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1'), 'legacy base still listed for compatibility')
+  assert.ok(text.includes('http://192.168.50.8:57675/workbuddy/v1'), 'LAN base uses the fixed no-random address')
+  assert.ok(text.includes('http://127.0.0.1:57675/secret-relay-token/workbuddy/v1') || !text.includes('secret-relay-token'), 'legacy loopback base still available for compatibility')
   // Clicking an adapter chip saves it as the LAN IP.
   host.clearPosted()
   const chip = settings.querySelectorAll('.access-lanip-chip').find((b) => textOf(b).includes('10.0.0.5'))

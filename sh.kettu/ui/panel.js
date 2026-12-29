@@ -21,6 +21,20 @@ const STR = {
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     tabCheckin: '签到',
+    tabTasks: '任务',
+    tasksTitle: '任务中心',
+    tasksRefresh: '刷新任务',
+    tasksSweep: '补领清扫',
+    tasksEmpty: '今天没有可做的任务',
+    tasksEnterpriseSkip: '企业账号不参与成长任务',
+    tasksDone: '已完成 {n}',
+    tasksHideNote: '需真人操作的任务（例如关注公众号）已隐藏，不会伪造完成。',
+    tasksReward: '奖励 {credit} 积分',
+    tasksProgress: '进度 {current}/{target}',
+    tasksAccept: '接取',
+    tasksClaim: '领取',
+    tasksBusy: '处理中…',
+    tasksUpdated: '更新于 {time}',
     keyAdd: '添加 API Key',
     keyAddTitle: '添加 API Key 账号',
     keyAddHint: '在 WorkBuddy 的密钥页（国内版 workbuddy.cn/profile/keys，国际版 workbuddy.ai/profile/keys）创建 API Key，粘贴到这里即可作为备用账号参与模型与媒体转发。密钥只保存在本机账号存储中，不参与积分查询与自动续期。',
@@ -301,6 +315,20 @@ const STR = {
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     tabCheckin: 'Check-in',
+    tabTasks: 'Tasks',
+    tasksTitle: 'Task center',
+    tasksRefresh: 'Refresh tasks',
+    tasksSweep: 'Accept and claim',
+    tasksEmpty: 'No tasks today',
+    tasksEnterpriseSkip: 'Enterprise accounts do not take part in growth tasks',
+    tasksDone: 'Completed {n}',
+    tasksHideNote: 'Tasks that need a real person (such as following the official account) are hidden and never faked.',
+    tasksReward: 'Reward {credit} credits',
+    tasksProgress: 'Progress {current}/{target}',
+    tasksAccept: 'Accept',
+    tasksClaim: 'Claim',
+    tasksBusy: 'Working…',
+    tasksUpdated: 'Updated {time}',
     keyAdd: 'Add API key',
     keyAddTitle: 'Add an API key account',
     keyAddHint: 'Create an API key on the build\'s keys page (workbuddy.cn/profile/keys or workbuddy.ai/profile/keys) and paste it here to use it as a backup account for model and media relay. The key stays in this computer\'s account storage only; it is not renewed and has no credit balance.',
@@ -677,6 +705,8 @@ const state = {
   liveSelected: '',
   liveFollowing: true,
   tab: 'accounts',
+  taskDoneOpen: {},
+  tasksBusy: false,
   showImportForm: false,
   importText: '',
   importName: '',
@@ -713,7 +743,7 @@ const state = {
   accessLanIpDirty: false,
   accessLanIpShow: false,
   // 0.5.0: host switch also offers the fixed-address proxy (no random segment) when active.
-  accessFixedHost: false,
+  accessFixedHost: true,
   routingDraft: null,
   routingDirty: false,
   draftRequests: {},
@@ -978,7 +1008,7 @@ function renderHeader() {
   else refresh.classList.remove('spinning')
 }
 
-const PANEL_TABS = ['accounts', 'usage', 'checkin', 'provider', 'settings', 'log', 'live']
+const PANEL_TABS = ['accounts', 'usage', 'checkin', 'tasks', 'provider', 'settings', 'log', 'live']
 
 function renderTabs() {
   const snap = state.snap
@@ -986,6 +1016,7 @@ function renderTabs() {
     ['accounts', 'user', 'tabAccounts', snap ? snap.accounts.length : 0],
     ['usage', 'chart', 'tabUsage', 0],
     ['checkin', 'calendar', 'tabCheckin', snap && snap.job && snap.job.state === 'running' ? '•' : 0],
+    ['tasks', 'list', 'tabTasks', snap && snap.tasks ? snap.tasks.accounts.reduce((n, a) => n + (a.open ? a.open.length : 0), 0) : 0],
     ['provider', 'layers', 'tabProvider', snap ? Object.keys(snap.providers || {}).filter((k) => snap.providers[k].registered).length : 0],
     ['settings', 'gear', 'tabSettings', 0],
     ['log', 'clock', 'tabLog', 0],
@@ -1102,6 +1133,7 @@ function renderModelLimits(a) {
   const rows = []
   for (const l of list) {
     if (!l || typeof l !== 'object') continue
+    const hasQuota = Number(l.quota) > 0
     const quota = fmtCtx(Number(l.quota) || 0) || '0'
     const used = fmtCtx(Number(l.used) || 0) || '0'
     const hours = typeof l.spanMs === 'number' && l.spanMs > 0 && l.spanMs < 86400000 ? Math.round(l.spanMs / 3600000) : 24
@@ -1110,6 +1142,9 @@ function renderModelLimits(a) {
     const resetText = l.resetAt ? (l.resetSource === 'upstream' ? t('modelLimitUpstreamReset', { time: fmtTime(l.resetAt) }) : t('modelLimitResetAt', { time: fmtTime(l.resetAt) })) : ''
     // 0.4.26: a window upstream limited before local usage reached its quota is shown full and labelled.
     const upstreamShownFull = !!(l.upstreamLimited && Number(l.used) >= Number(l.quota) && l.usedSource !== 'upstream' && Number(l.quota) > 0)
+    const valuesText = hasQuota
+      ? quotaText + ' · ' + t('modelLimitUsed', { used: used }) + (l.calls ? ' · ' + t('modelLimitCalls', { n: l.calls }) : '') + (l.upstreamLimited ? ' · ' + t(l.upstreamLimited && l.used >= l.quota && l.used === l.quota ? 'modelLimitUpstreamFullNote' : 'modelLimitUpstreamNote') : '')
+      : (l.blocked ? (l.upstreamLimited ? t('modelLimitUpstreamFull') : t('modelLimitReservePaused')) : '')
     rows.push(el('div', { class: 'account-model-limit' + (l.blocked ? ' is-limited' : ''), 'data-used-by': l.upstreamLimited ? 'upstream' : 'local' },
       el('div', { class: 'account-model-limit-head' },
         el('span', { class: 'account-model-limit-name', text: String(l.name || l.model || '') }),
@@ -1117,7 +1152,7 @@ function renderModelLimits(a) {
         l.upstreamLimited ? el('span', { class: 'account-model-limit-tag modelLimitUpstreamTag', text: t('modelLimitUpstreamTag'), title: t('modelLimitUpstreamTagTitle') }) : null,
         stateText ? el('span', { class: 'account-model-limit-state', text: stateText }) : null,
       ),
-      el('div', { class: 'account-model-limit-values', text: quotaText + ' · ' + t('modelLimitUsed', { used: used }) + (l.calls ? ' · ' + t('modelLimitCalls', { n: l.calls }) : '') + (l.upstreamLimited ? ' · ' + t(l.upstreamLimited && l.used >= l.quota && l.used === l.quota ? 'modelLimitUpstreamFullNote' : 'modelLimitUpstreamNote') : '') }),
+      valuesText ? el('div', { class: 'account-model-limit-values', text: valuesText }) : null,
       resetText ? el('div', { class: 'account-model-limit-reset', text: resetText }) : null,
     ))
   }
@@ -2132,6 +2167,72 @@ function renderNonChatModels(p) {
   return card
 }
 
+function taskCard(account, task, done) {
+  const kids = []
+  const reward = Number(task.rewardCredit) > 0 ? t('tasksReward', { credit: String(task.rewardCredit) }) : ''
+  kids.push(el('div', { class: 'task-card-head' },
+    el('span', { class: 'task-name', text: task.name }),
+    reward ? el('span', { class: 'task-reward', text: reward }) : null,
+  ))
+  if (task.description) kids.push(el('div', { class: 'task-desc', text: task.description }))
+  if (!done && Number(task.target) > 0) kids.push(el('div', { class: 'task-progress', text: t('tasksProgress', { current: String(task.current), target: String(task.target) }) }))
+  if (!done && (task.action === 'accept' || task.action === 'claim')) {
+    kids.push(el('button', {
+      class: 'btn small' + (task.action === 'claim' ? ' primary' : ' ghost') + ' task-action',
+      type: 'button',
+      disabled: !!state.tasksBusy,
+      on: { click: () => {
+        state.tasksBusy = true
+        post({ type: task.action === 'claim' ? 'tasks.claim' : 'tasks.accept', account: account.id, code: task.code })
+        render()
+      } },
+    }, el('span', { text: state.tasksBusy ? t('tasksBusy') : t(task.action === 'claim' ? 'tasksClaim' : 'tasksAccept') })))
+  }
+  return el('div', { class: 'task-card' + (done ? ' is-done' : '') }, ...kids)
+}
+
+function renderTasks(panel) {
+  if (!panel) return
+  const snap = state.snap
+  const data = (snap && snap.tasks) || { accounts: [], at: 0 }
+  const kids = []
+  kids.push(el('div', { class: 'section-head' },
+    el('h2', { class: 'section-title', text: t('tasksTitle') }),
+    el('div', { class: 'task-actions' },
+      el('button', { class: 'btn small ghost', type: 'button', on: { click: () => post({ type: 'tasks.refresh' }) } }, icon('refresh', 13), el('span', { text: t('tasksRefresh') })),
+      el('button', { class: 'btn small', type: 'button', disabled: !!state.tasksBusy, on: { click: () => { state.tasksBusy = true; post({ type: 'tasks.sweep' }); render() } } }, el('span', { text: state.tasksBusy ? t('tasksBusy') : t('tasksSweep') })),
+    ),
+  ))
+  if (!data.accounts.length) kids.push(el('div', { class: 'note' }, el('p', { text: t('tasksEmpty') })))
+  for (const account of data.accounts) {
+    const card = el('div', { class: 'card task-account' })
+    card.append(el('div', { class: 'task-account-head' },
+      el('span', { class: 'task-account-name', text: account.name }),
+      el('span', { class: 'task-account-site', text: account.siteName }),
+      account.at ? el('span', { class: 'task-account-at', text: t('tasksUpdated', { time: fmtTime(account.at) }) }) : null,
+    ))
+    if (account.error) card.append(el('div', { class: 'account-error', text: account.error }))
+    else if (account.skipped === 'enterprise') card.append(el('p', { class: 'hint', text: t('tasksEnterpriseSkip') }))
+    else {
+      if (!account.open.length && !account.done.length) card.append(el('p', { class: 'hint', text: t('tasksEmpty') }))
+      for (const task of account.open) card.append(taskCard(account, task, false))
+      if (account.done.length) {
+        const opened = !!(state.taskDoneOpen && state.taskDoneOpen[account.id])
+        card.append(el('button', {
+          class: 'btn small ghost task-done-toggle',
+          type: 'button',
+          'aria-expanded': opened ? 'true' : 'false',
+          on: { click: () => { state.taskDoneOpen[account.id] = !opened; render() } },
+        }, el('span', { text: t('tasksDone', { n: String(account.done.length) }) + (opened ? ' ▾' : ' ▸') })))
+        if (opened) for (const task of account.done) card.append(taskCard(account, task, true))
+      }
+    }
+    kids.push(card)
+  }
+  kids.push(el('p', { class: 'hint task-hide-note', text: t('tasksHideNote') }))
+  panel.replaceChildren.apply(panel, kids)
+}
+
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
@@ -2560,7 +2661,7 @@ function renderAccessSection(snap) {
     el('span', { class: 'mono access-url', text: info.base.loopback || '—' }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'), !info.base.loopback)))
   kvRows.push(el('dt', { text: t('accessLanBase') }), el('dd', {},
     hasLan
-      ? el('span', { class: 'mono access-url', text: info.base.lan })
+      ? el('span', { class: 'mono access-url', text: fixedOn && fixed && fixed.lan ? fixed.lan : info.base.lan })
       : el('span', { class: 'access-row-note access-lan-missing', text: t('accessHostNoLan') }),
     copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
@@ -3394,6 +3495,7 @@ function render() {
   renderAccounts(document.getElementById('panel-accounts'))
   renderUsage(document.getElementById('panel-usage'))
   renderCheckin(document.getElementById('panel-checkin'))
+  renderTasks(document.getElementById('panel-tasks'))
   renderProvider(document.getElementById('panel-provider'))
   renderSettings(document.getElementById('panel-settings'))
   renderLog(document.getElementById('panel-log'))
@@ -3626,6 +3728,7 @@ function switchTab(tab) {
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
   if (tab === 'accounts') requestAccountsAutoRefresh()
+  if (tab === 'tasks') post({ type: 'tasks.refresh' })
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12

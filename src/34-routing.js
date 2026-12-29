@@ -569,6 +569,54 @@ function wbQuotaModelLimits(account, usage, routingState, now, names) {
       upstreamLimited: state.upstreamLimited,
     })
   }
+  // Also show active per-model routing blocks that are not in the fixed quota window list yet
+  // (e.g. hy4.1-flash). Each blocked model gets its own card instead of only deepseek.
+  const blocks = d && d.blocks && typeof d.blocks === 'object' ? d.blocks : {}
+  for (const key of Object.keys(blocks)) {
+    const cut = key.indexOf('|')
+    if (cut < 0 || key.slice(0, cut) !== account.id) continue
+    const model = key.slice(cut + 1)
+    if (!model || model === '*' || seen[model]) continue
+    const b = blocks[key]
+    if (!b || typeof b !== 'object') continue
+    if (b.until && now >= b.until) continue
+    if ((account.loginAt || 0) > (b.loginAt || 0)) continue
+    const reason = String(b.reason || '')
+    if (!['model-quota', 'model-quota-reserve', 'model-offline'].includes(reason)) continue
+    seen[model] = true
+    let name = ''
+    if (names && typeof names === 'object') {
+      name = names[model] || ''
+      if (!name) {
+        for (const win of WB_MODEL_QUOTA_WINDOWS) {
+          if (win.site !== account.site || !(win.aliases || []).includes(model)) continue
+          name = names[win.model] || ''
+          if (name) break
+        }
+      }
+    }
+    out.push({
+      model: model,
+      name: String(name || model).slice(0, 120),
+      aliases: [],
+      quota: 0,
+      used: 0,
+      calls: 0,
+      percent: 0,
+      estimated: false,
+      quotaSource: 'upstream',
+      usedSource: 'upstream',
+      spanMs: 0,
+      windowStart: 0,
+      resetAt: Number(b.until) || 0,
+      resetSource: b.resetSource || 'upstream',
+      reservePercent: 5,
+      reserveAt: 0,
+      blocked: true,
+      blockReason: reason,
+      upstreamLimited: reason === 'model-quota',
+    })
+  }
   return out
 }
 
