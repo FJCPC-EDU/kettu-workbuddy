@@ -52,7 +52,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.17',
+  version: '0.5.18',
   now,
   busy: false,
   liveLimit: 200,

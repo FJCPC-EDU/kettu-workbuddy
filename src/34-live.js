@@ -117,6 +117,7 @@ function wbLiveSafe(row, accounts) {
   }
   if (src.diagnostic === true) out.diagnostic = true
   if (src.localCLI === true) out.localCLI = true
+  if (src.cliOnly === true) out.cliOnly = true
   out.stream = src.stream === true
   out.usage = {}
   for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens']) {

@@ -37,10 +37,10 @@ async function fixture({ accounts = [owner, peer], routing = { mode: 'smart' }, 
     open: async () => ({ status: 200, handle: 'direct' }),
     read: async () => ({ done: true, data: 'data: {"choices":[{"delta":{"content":"direct"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' }),
     native: {
-      async start() { emit({ type: 'hello', version: '0.5.17', pid: 1 }) },
+      async start() { emit({ type: 'hello', version: '0.5.18', pid: 1 }) },
       async send(frame) {
         const { type, key, uid, id } = frame
-        if (type === 'info') return reply(id, { version: '0.5.17', os: 'windows', arch: 'amd64' })
+        if (type === 'info') return reply(id, { version: '0.5.18', os: 'windows', arch: 'amd64' })
         if (!type.startsWith('cli')) return reply(id, {})
         if (type === 'cliOpen' || type === 'cliCheck') {
           if (!native.uid || uid !== native.uid) return reply(id, { code: native.uid ? 'mismatch' : 'login', raw: 'private-upstream' })
@@ -456,8 +456,149 @@ test('a grant survives reload but login checks never do, and removal clears it',
   assert.equal(restarted.store.has(grantKey), false)
 })
 
-test('CLI-only requests never force a route or fall through to a different account or transport', async () => {
-  const event = { headers: { 'X-WorkBuddy-CLI-Only': '1' } }
+const cliOnly = { headers: { 'X-WorkBuddy-CLI-Only': '1' } }
+const firstCliTurn = { conversation_id: 'fixture-isolated-chat', messages: [user('fixture-text')] }
+const nextCliTurn = { ...firstCliTurn, messages: [...firstCliTurn.messages, assistant('reply'), user('follow-up')] }
+const assertConflict = answer => {
+  assert.equal(answer.status, 409)
+  assert.equal(JSON.parse(answer.body).error.code, 'windows_cli_required')
+}
+
+test('CLI-only smart first turn selects the verified account before a preferred peer', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  assert.equal((await req(p, 'ordinary')).status, 200)
+  assert.equal((await done(p))[0].accountId, peer.id)
+  const before = p.requests.length
+  const res = await req(p, 'fresh', { stream: false }, cliOnly)
+  const [row] = await done(p, 2)
+  assert.equal(res.status, 200, JSON.stringify({ status: res.status, code: res.body && JSON.parse(res.body).error?.code,
+    stage: row.stage, reason: row.routing.reason, attempts: row.routing.attempts.length, sends: p.sent.length }))
+  assert.equal(row.accountId, owner.id)
+  assert.equal(row.routing.candidates, 1)
+  assert.equal(row.routing.attempts.length, 1)
+  assert.deepEqual(p.sent.map(turn => turn.uid), [owner.uid])
+  assert.equal(p.requests.length, before)
+})
+
+test('CLI-only keeps private turn and session affinity without seeding ordinary smart routing or speed', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  const before = structuredClone(p.store.get('prefs'))
+  for (const [id, params] of [['first', firstCliTurn], ['retry', firstCliTurn], ['next', nextCliTurn]]) {
+    assert.equal((await req(p, id, params, cliOnly)).status, 200)
+    await done(p, p.sent.length)
+  }
+  const rows = await done(p, 3)
+  assert.deepEqual(rows.map(row => row.routing.reason), ['same-session', 'same-turn', 'cli-only'])
+  assert.ok(rows.every(row => row.cliOnly && row.accountId === owner.id && row.localCLI && row.state === 'done'))
+  assert.equal(p.store.get('routing-state')?.speed?.[owner.id + '|' + model], undefined)
+  assert.deepEqual(p.store.get('prefs'), before)
+  assert.equal((await snapshot(p)).creditUsage.total, 0.75)
+  assert.ok(!JSON.stringify(rows).includes(p.store.get(grantKey).revision))
+  assert.doesNotMatch(JSON.stringify(rows), /fixture-text|fixture-isolated-chat|fixture-uid/)
+  const restored = await fixture({ storage: Object.fromEntries(p.store) })
+  await req(restored, 'normal-new')
+  assert.equal((await done(restored, 4))[0].accountId, peer.id)
+  assert.deepEqual(types(restored), [])
+  await req(p, 'normal', firstCliTurn)
+  assert.equal((await done(p, 4))[0].accountId, peer.id)
+  assert.deepEqual(p.sent.map(s => s.uid), [owner.uid, owner.uid, owner.uid])
+  // An ordinary claim on another account wins over a prior CLI-only success.
+  assertConflict(await req(p, 'mixed-retry', firstCliTurn, cliOnly))
+  assertConflict(await req(p, 'mixed-next', nextCliTurn, cliOnly))
+  assert.equal(p.sent.length, 3)
+  assert.equal(p.requests.filter(r => r.open).length, 1)
+})
+
+test('a CLI-only header cannot take a peer retry or delivered continuation even after a policy change', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  await req(p, 'ordinary', firstCliTurn)
+  assert.equal((await done(p))[0].accountId, peer.id)
+  p.store.get('prefs').routing = { mode: 'order', accounts: { peer: { enabled: false } } }
+  const calls = p.requests.length
+  assertConflict(await req(p, 'retry', firstCliTurn, cliOnly))
+  assertConflict(await req(p, 'next', nextCliTurn, cliOnly))
+  const conflicts = (await done(p, 3)).slice(0, 2)
+  assert.ok(conflicts.every(r => !r.routing.attempts.length && r.stage === 'route'))
+  assert.deepEqual(types(p), ['cliCheck'])
+  assert.equal(p.requests.length, calls)
+  p.store.get('prefs').routing = { mode: 'smart' }
+  await req(p, 'ordinary-again', nextCliTurn)
+  assert.equal((await done(p, 4))[0].routing.reason, 'same-session')
+  assert.equal(p.requests.filter(r => r.open).at(-1).init.headers['X-User-Id'], peer.uid)
+})
+
+test('a failed ordinary same-turn attempt is protected independently of session success', async () => {
+  const p = await fixture({ accounts: [peer, owner], open: async () => { throw Error('fixture transport') } })
+  await configure(p, owner.id)
+  assert.equal((await req(p, 'attempt', firstCliTurn)).status, 502)
+  assertConflict(await req(p, 'retry', firstCliTurn, cliOnly))
+  assert.equal(p.requests.filter(r => r.open).length, 1)
+  assert.deepEqual(types(p), ['cliCheck'])
+  p.clock.now += 31 * 60000
+  assert.equal((await req(p, 'after-expiry', firstCliTurn, cliOnly)).status, 200)
+  assert.equal((await done(p, 3))[0].accountId, owner.id)
+})
+
+test('ordinary cursor positions and busy counts are independent of CLI-only requests', async () => {
+  const instrument = code => code + '\nmodule.exports.routeState = () => JSON.stringify([wbRouteData?.cursors || {}, [...wbRouteTurns], [...wbChatSessions], wbChatActive.size, [...wbChatHealth]])'
+  for (const mode of ['smart', 'rotate', 'weight', 'drain', 'pace-drain', 'fast']) {
+    const p = await fixture({ accounts: [peer, owner], routing: { mode }, instrument })
+    await configure(p, owner.id)
+    const initial = p.exports.routeState()
+    let release
+    p.native.prepare = () => new Promise(resolve => { release = resolve })
+    const pending = req(p, 'restricted', {}, cliOnly)
+    await p.waitFor(() => release)
+    assert.equal(p.exports.routeState(), initial, mode + ' pending')
+    release()
+    assert.equal((await pending).status, 200)
+    await done(p)
+    assert.equal(p.exports.routeState(), initial, mode + ' after delivery')
+    p.native.prepare = null
+    await req(p, 'ordinary')
+    assert.equal((await done(p, 2))[0].accountId, peer.id, mode)
+    const advanced = p.exports.routeState()
+    await req(p, 'restricted-2', {}, cliOnly)
+    await done(p, 3)
+    assert.equal(p.exports.routeState(), advanced, mode + ' existing cursor')
+  }
+})
+
+test('a pending ordinary conversation blocks a cross-account continuation until its outcome is known', async () => {
+  let release
+  const p = await fixture({ accounts: [peer, owner], timeoutCap: 1000, read: async () => new Promise(resolve => { release = resolve }) })
+  await configure(p, owner.id)
+  assert.equal((await req(p, 'pending-normal', firstCliTurn)).status, 200)
+  await p.waitFor(() => release)
+  assertConflict(await req(p, 'next', nextCliTurn, cliOnly))
+  assert.deepEqual(types(p), ['cliCheck'])
+  release({ data: '', done: true })
+  await done(p, 2)
+  assert.equal((await req(p, 'new', {}, cliOnly)).status, 200)
+  await done(p, 3)
+})
+
+test('an ordinary peer claiming the same turn during CLI initialization prevents the CLI send', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  let release
+  p.native.prepare = () => new Promise(resolve => { release = resolve })
+  const pending = req(p, 'pending', firstCliTurn, cliOnly)
+  await p.waitFor(() => release)
+  assert.equal((await req(p, 'ordinary', firstCliTurn)).status, 200)
+  release()
+  assertConflict(await pending)
+  await done(p, 2)
+  assert.deepEqual(types(p), ['cliCheck', 'cliOpen', 'cliCancel'])
+  assert.equal(p.sent.length, 0)
+  assert.equal(p.active.size, 0)
+})
+
+test('CLI-only requests never override manual choice or fall through to a different account or transport', async () => {
+  const event = cliOnly
   const p = await fixture({ routing: { mode: 'manual', manual: { workbuddy: peer.id } } })
   assert.equal((await req(p, 'no-grant', {}, event)).status, 409)
   await configure(p, owner.id)
@@ -473,6 +614,112 @@ test('CLI-only requests never force a route or fall through to a different accou
   await done(p, 5)
   assert.deepEqual(p.sent.map(x => x.uid), [owner.uid])
   assert.deepEqual(p.requests, [])
+})
+
+test('CLI-only refuses wrong endpoints, nonlocal sources, proxy headers and ambiguous selectors', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  const headers = { ...cliOnly.headers, authorization: 'Bearer ' + p.store.get('prefs').access.key }
+  for (const event of [
+    { path: '/v1/intl/chat/completions' }, { path: '/v1/responses' }, { path: '/v1/cn/messages' },
+    { path: '/workbuddy/v1/cn/chat/completions' }, { path: '/u/v1/cn/chat/completions' },
+    { from: '10.0.1.2' }, { from: 'localhost' }, { from: '' }, { headers: { ...headers, 'x-forwarded-for': '127.0.0.1' } },
+    { headers: { ...headers, 'x-real-ip': '127.0.0.1' } }, { headers: { ...headers, 'x-workbuddy-cli-only': '1' } },
+    ...['', '0', 'true', peer.id, '1, 1', ['1']].map(value => ({ headers: { 'x-workbuddy-cli-only': value } })),
+  ]) assertConflict(await req(p, 'blocked', {}, { headers, ...event }))
+  assert.equal((await req(p, 'no-key', {}, { ...cliOnly, from: '10.0.1.2' })).status, 401)
+  assert.equal((await req(p, 'injected', { accountId: peer.id }, cliOnly)).status, 400)
+  assert.deepEqual(types(p), ['cliCheck'])
+  assert.equal(p.requests.length, 0)
+  const valid = { headers: { 'x-workbuddy-cli-only': '1' }, from: '::1', path: '/v1/cn/chat/completions/' }
+  assert.equal((await req(p, 'blocked', { model: 'workbuddy:' + model }, valid)).status, 200)
+  assert.deepEqual(p.sent.map(x => x.uid), [owner.uid])
+  await p.waitFor(() => p.finishes.some(x => x.handle === 'blocked'))
+})
+
+test('CLI-only leaves no fallback when the grant account fails shared eligibility checks', async () => {
+  const now = Date.now()
+  for (const [reason, status] of [
+    ['disabled', 503], ['balance-empty', 429], ['balance-reserve', 429], ['rate-limit', 429],
+    ['model-quota', 429], ['model-quota-reserve', 429], ['authentication', 503],
+    ['model-unavailable', 503], ['context-too-small', 503],
+  ]) {
+    const storage = storageWithAccounts([peer, structuredClone(owner)])
+    const routing = { mode: 'smart' }
+    const state = storage['routing-state'] = { catalogs: {}, blocks: {} }
+    if (reason === 'disabled') routing.accounts = { owner: { enabled: false } }
+    else if (reason.startsWith('balance-')) storage['account:owner'].credits = { total: reason === 'balance-empty' ? 0 : 19.9 }
+    else if (reason === 'model-unavailable' || reason === 'context-too-small') {
+      state.catalogs.owner = { at: now, identity: owner.identity, models: [{ id: reason === 'model-unavailable' ? 'other' : model, contextWindow: 1 }] }
+    } else if (reason === 'model-quota-reserve') {
+      const start = Math.floor((now + 28800000) / 86400000) * 86400000 - 28800000
+      storage['quota-usage'] = { buckets: { ['owner|' + model + '|' + start + '|' + (start + 86400000)]: { tokens: 190000000, calls: 1, at: now } } }
+    } else {
+      state.blocks['owner|' + (reason === 'authentication' ? '*' : model)] = { reason, until: now + 120000, loginAt: owner.loginAt }
+    }
+    const p = await fixture({ storage, routing, now })
+    await configure(p, owner.id)
+    const res = await req(p, 'eligibility', {}, cliOnly)
+    const [row] = await done(p)
+    assert.equal(res.status, status, reason)
+    if (reason === 'rate-limit') assert.equal(res.headers['retry-after'], '120')
+    assert.equal(row.routing.candidates, 0)
+    assert.deepEqual(row.routing.skips.map(s => s.reason), [reason])
+    assert.equal(row.routing.attempts.length, 0)
+    assert.deepEqual(types(p), ['cliCheck'])
+    assert.equal(p.requests.length, 0)
+  }
+})
+
+test('CLI-only validates a restored grant against the current login and unique UID, including at commit', async () => {
+  const p = await fixture({ accounts: [peer, owner] })
+  await configure(p, owner.id)
+  const store = Object.fromEntries(p.store)
+  for (const change of [
+    s => { s[grantKey] = false }, s => { s[grantKey].uid = peer.uid }, s => { delete s[grantKey].revision },
+    s => { s['account:owner'].expired = true }, s => { s['account:owner'].enterpriseId = 'group' },
+    s => { s['account:owner'].loginAt++ }, s => { s['account:owner'].createdAt++ },
+    s => { s['account:peer'].uid = owner.uid }, s => { s['account-index'] = [peer.id] },
+  ]) {
+    const storage = structuredClone(store)
+    change(storage)
+    const restarted = await fixture({ storage })
+    assertConflict(await req(restarted, 'restored', {}, cliOnly))
+    assert.deepEqual(types(restarted), [])
+    assert.equal(restarted.requests.length, 0)
+  }
+  const current = await fixture({ storage: store })
+  current.native.uid = peer.uid
+  assert.equal((await req(current, 'changed', {}, cliOnly)).status, 401)
+  current.native.uid = owner.uid
+  current.native.prepare = () => { current.store.get(grantKey).revision = 'f'.repeat(32) }
+  assert.equal((await req(current, 'changed', {}, cliOnly)).status, 409)
+  assert.equal(current.active.size + current.sent.length + current.requests.length, 0)
+  current.native.prepare = null
+  assert.equal((await req(current, 'changed', {}, cliOnly)).status, 200)
+  assert.equal((await done(current, 3))[0].routing.reason, 'cli-only')
+  assert.deepEqual(current.sent.map(x => x.uid), [owner.uid])
+})
+
+test('CLI-only does not transfer a retry or a delivered conversation to a new binding', async () => {
+  for (const next of [peer, owner]) {
+    const p = await fixture({ accounts: [peer, owner] })
+    await configure(p, owner.id)
+    assert.equal((await req(p, 'initial', firstCliTurn, cliOnly)).status, 200)
+    await done(p)
+    await configure(p, owner.id, false)
+    p.native.uid = next.uid
+    await configure(p, next.id)
+    const before = types(p)
+    assertConflict(await req(p, 'retry', firstCliTurn, cliOnly))
+    assertConflict(await req(p, 'continued', nextCliTurn, cliOnly))
+    assertConflict(await req(p, 'id-only', { conversation_id: firstCliTurn.conversation_id }, cliOnly))
+    assert.deepEqual(types(p), before)
+    assert.equal((await req(p, 'new-session', {}, cliOnly)).status, 200)
+    await done(p, 5)
+    assert.deepEqual(p.sent.map(x => x.uid), [owner.uid, next.uid])
+    assert.equal(p.requests.length, 0)
+  }
 })
 
 test('a refused final write fails the CLI reply, while a close after delivered output keeps success', async () => {

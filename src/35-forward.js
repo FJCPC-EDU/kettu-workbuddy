@@ -1540,21 +1540,20 @@ async function wbForwardChat(event, body, control) {
     try { control.cliBinding = await wbCliGrant() }
     catch (e) { wbForwardCountFailure(control.live); return wbErrorResponse(503, wbCliError('store').message) }
   }
-  // A client can require the verified transport without assigning an account,
-  // changing the strategy or accidentally submitting to an unbound peer.
-  const cliOnly = wbRouteHeader(event.headers || {}, 'x-workbuddy-cli-only')
+  const cliOnly = control.cliOnly
   const noCLI = () => {
     wbForwardCountFailure(control.live)
-    return wbErrorResponse(409, '本次请求未选中绑定的本机 Windows CLI 账号，未发送聊天。', { code: 'windows_cli_required' })
+    return wbCliFailure(wbCliError('required'))
   }
-  if (cliOnly && (cliOnly !== '1' || !control.cliBinding)) return noCLI()
+  if (cliOnly && (!control.cliLocal || !control.cliBinding)) return noCLI()
+  if (cliOnly) wbLiveUpdate(control.live, { cliOnly: true, stage: 'route' })
   const parts = wbTurnParts(body)
-  const chat = String(control.live?.path).endsWith('/chat/completions')
+  const chat = cliOnly || String(control.live?.path).endsWith('/chat/completions')
   const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
   const salt = (await wbLoadState()).salt || ''
   const turnKey = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
   const conversation = chat && conversationParts.length ? await wbIdFor('route-session', conversationParts, salt) : ''
-  const continuation = body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool')
+  const continuation = body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool') || (cliOnly && typeof body.conversation_id === 'string' && !!body.conversation_id)
   const tried = new Set(), attempts = []
   let fixedBody = body, finalAnswer, initialTrace
   // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
@@ -1563,12 +1562,14 @@ async function wbForwardChat(event, body, control) {
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
     const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation }
+    if (cliOnly) selectOpts.cliOnly = control.cliBinding
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
     wbForwardCheck(control)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
+      if (target.cliConflict) return noCLI()
       const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
@@ -1577,7 +1578,7 @@ async function wbForwardChat(event, body, control) {
     const a = target.account, at = Date.now()
     // The CLI only receives the original selection, never another account's retry.
     const useCLI = control.cliBinding?.id === a.id
-    if (cliOnly && !useCLI) return noCLI()
+    if (cliOnly && (!useCLI || !target.cliRoute)) return noCLI()
     if (useCLI && finalAnswer) break
     tried.add(a.id)
     fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
@@ -1865,6 +1866,12 @@ async function wbForwardRequest(event) {
   if (!access.ok) return access.answer
   const path = access.path
   const reqEvent = path === rawPath ? event : Object.assign({}, event, { path: path })
+  // Interpret a transport requirement only after listener authentication. It
+  // cannot name an account, become a normal relay, or be passed to another API.
+  const cliHeaders = Object.keys(event.headers || {}).filter(k => k.toLowerCase() === 'x-workbuddy-cli-only')
+  const cliOnly = cliHeaders.length > 0
+  const chatPath = /^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)
+  if (cliOnly && method === 'POST' && !chatPath) return wbCliFailure(wbCliError('required'))
   // MCP Streamable HTTP endpoint on the same secret listener (non-chat models as agent tools).
   if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
   if (path === '/health' || path === '/health/' || path === '/v1/health') {
@@ -1882,7 +1889,7 @@ async function wbForwardRequest(event) {
     }
   }
   event = reqEvent
-  if (!/^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)) {
+  if (!chatPath) {
     // Non-chat relay endpoints (messages / responses / images / videos / speech / embeddings / media lists)
     // share the same live record, routing and error shape as chat.
     const extra = /^\/v1\/((?:cn\/|intl\/)?messages|responses|images\/|videos|media\/|audio\/|embeddings)/.test(path)
@@ -1919,7 +1926,8 @@ async function wbForwardRequest(event) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok) return rejected(400, 'Invalid JSON body')
   wbLiveUpdate(live, { requestedModel: String(parsed.value && parsed.value.model || '') })
-  const control = { cancelled: false, handle: '', live: live, cliLocal: rawPath === path && wbCliLocal(event) }
+  const validHeader = !cliOnly || (cliHeaders.length === 1 && event.headers[cliHeaders[0]] === '1')
+  const control = { cancelled: false, handle: '', live, cliOnly, cliLocal: validHeader && rawPath === path && wbCliLocal(event, cliOnly) }
   let timer
   // Leave five seconds for the plugin-host's answer to cross back to the
   // listener. Late opens are explicitly closed once their headers arrive.

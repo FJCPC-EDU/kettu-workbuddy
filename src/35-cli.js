@@ -8,6 +8,7 @@ const wbCliStatus = new Map()
 let wbCliChanging = false
 
 const WB_CLI_FAILURES = {
+  required: [409, '需要本机直连国内聊天和有效的 Windows CLI 绑定。手选账号、同轮或续轮已有冲突时不会发送聊天。'],
   unavailable: [503, '无法启动本机 CodeBuddy CLI 2.192.0，请检查 Windows x64、Node.js 和 Kettu 安装。'],
   login: [401, 'CodeBuddy CLI 未登录或登录失效，请在官方 Windows CLI 登录国内站。'],
   mismatch: [401, '本机 CLI 登录与所选国内个人账号不符，请核对账号后重新启用。'],
@@ -57,11 +58,11 @@ function wbCliMatches(binding, a) {
 
 // Only the local China provider path opts in. Never infer loopback from a
 // missing address, a LAN access key, or an untrusted forwarded header.
-function wbCliLocal(event) {
+function wbCliLocal(event, directOnly = false) {
   const local = ip => typeof ip === 'string' && /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1)$/i.test(ip)
   if (!/^\/v1\/cn\/chat\/completions\/?$/.test(event.path) || !local(event.from)) return false
   const proxied = Object.keys(event.headers || {}).some(k => /^(?:x-wb-relay-secret|x-real-ip|x-forwarded-for|forwarded)$/i.test(k))
-  return !proxied || (wbLoopReverseActive() && local(wbReverseRealFrom(event)))
+  return !proxied || (!directOnly && wbLoopReverseActive() && local(wbReverseRealFrom(event)))
 }
 
 async function wbCliGrant() {
@@ -280,6 +281,8 @@ async function wbCliChat(event, body, control, target) {
     await wbCliVerify(binding, true)
     job.check()
     wbForwardCheck(control)
+    // A normal request may have claimed the turn while the CLI initialized.
+    if (target.cliRoute) wbClaimCliTurn(control.live, target.cliRoute)
     await wbCliCall('cliSend', { key, data: parts[parts.length - 1] })
     job.check()
     wbForwardCheck(control)
