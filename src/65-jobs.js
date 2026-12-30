@@ -179,7 +179,7 @@ async function wbRefreshAccountOnce(account, opts) {
     ok = false
     notes.push('积分读取失败：' + (e.said || e.message || e))
     await wbNoteAccountError(account, e)
-    if (e.signInGone === true || wbSignInGone(e)) return { ok: false, text: notes.join('；') }
+    if (e.billingAuthRefusal || e.signInGone === true || wbSignInGone(e)) return { ok: false, text: notes.join('；') }
   }
   try {
     const st = await wbCheckinStatus(account)

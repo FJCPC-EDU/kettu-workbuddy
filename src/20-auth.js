@@ -400,8 +400,8 @@ async function failExpired(account) {
  * account expired when WorkBuddy said the sign-in is gone.
  */
 async function wbNoteAccountError(account, error) {
-  // A reward endpoint can refuse access while the WorkBuddy sign-in still works.
-  if (error && error.taskAuthRefusal) return
+  // A task or balance endpoint can refuse access while chat still works.
+  if (error && (error.taskAuthRefusal || error.billingAuthRefusal)) return
   try {
     const latest = await wbUpdateAccount(account.id, (current) => {
       if (!wbSameCredentials(current, account)) return false
@@ -1093,11 +1093,18 @@ async function wbBillingRequest(account, base, path, body) {
   }, a)
   const env = wbParseEnvelope(res)
   const code = env.code !== undefined ? Number(env.code) : 0
-  if (res.status >= 400 || (code !== 0 && !Number.isNaN(code))) {
+  // A read-only balance failure is not a chat challenge. Stop this read before
+  // trying another billing host, keeping both the last balance and the refusal.
+  if (res.status >= 400 || (code !== 0 && !Number.isNaN(code)) || env.externalRevocation === true || env.data?.externalRevocation === true || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant') {
+    if (wbRevokedResponse(res.headers, res.body)) {
+      await wbMarkExpired(a, 'refresh token revoked')
+      throw wbErr('登录已被撤销，请重新登录', { status: res.status, signInGone: true })
+    }
+    if (res.status === 401 || code === 12153) {
+      throw wbErr('余额查询鉴权失败（' + (code === 12153 ? '12153' : 'HTTP 401') + '）', { status: res.status, code, billingAuthRefusal: true })
+    }
     const why = env.msg || env.message || (env.error && env.error.message) || 'HTTP ' + res.status
-    const signal = wbAuthSignal(res.status, env.code, why, res.headers)
-    if (signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
-    throw wbErr(why + ' (HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + ')', { status: res.status, code: env.code, said: why, headers: res.headers || {}, ...(signal && signal.gone ? { signInGone: true } : {}) })
+    throw wbErr(why + ' (HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + ')', { status: res.status, code: env.code, said: why, headers: res.headers || {} })
   }
   return env.data !== undefined ? env.data : env
 }

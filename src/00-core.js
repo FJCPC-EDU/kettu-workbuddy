@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.13'
+const WB_VERSION = '0.5.14'
 const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
 
 function wbIdentityOf(account) {

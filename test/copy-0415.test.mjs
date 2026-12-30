@@ -6,7 +6,7 @@ const root = new URL('../', import.meta.url)
 const read = (p) => readFileSync(new URL(p, root), 'utf8')
 const manifest = JSON.parse(read('plugin.json'))
 
-test('0.5.13 copy: the relay origin is visible, pre-filled and saved once', () => {
+test('0.5.14 copy: the relay origin is visible, pre-filled and saved once', () => {
   const settings = manifest.extensions['sh.kettu'].settings
   assert.deepEqual(settings.map((s) => s.key), ['relay_origin'])
   const origin = settings[0]

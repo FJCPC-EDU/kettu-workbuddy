@@ -163,7 +163,7 @@ async function wbFetchCredits(account) {
         break
       } catch (e) {
         lastErr = e
-        if (wbDropped(e)) break
+        if (e.billingAuthRefusal || e.signInGone || wbDropped(e)) break
       }
     }
     if (lastErr) throw lastErr

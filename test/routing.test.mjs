@@ -129,6 +129,27 @@ test('smart chat releases a timed-out reservation before a late open returns', a
   assert.deepEqual(users(p), ['u0', 'u0'])
 })
 
+test('balance refusals stop at one read without draining chat accounts, except explicit revocation', async () => {
+  for (const [status, body, gone] of [[401, '<html>401</html>', false], [200, '{"code":12153}', false], [401, '{"externalRevocation":true}', true]]) {
+    const a = { ...accounts[0], credits: { total: 99, at: now - hour } }
+    let reads = 0
+    const p = await boot('smart', { fetch: async url => {
+      if (!url.endsWith('/get-user-resource')) return apiResponse({})
+      reads++
+      return { status, body, headers: { 'www-authenticate': 'Bearer error="invalid_token"' } }
+    } }, [a, accounts[1]])
+    await p.sendFromPanel({ type: 'account.refresh', id: a.id }, m => m.type === 'snapshot')
+    const saved = p.store.get('account:' + a.id)
+    assert.equal(reads, 1)
+    assert.equal(saved.credits.at, a.credits.at)
+    assert.equal(saved.expired, gone)
+    assert.equal(saved.authPauseUntil, undefined)
+    assert.equal(p.requests.some(r => r.url.endsWith('/auth/token/refresh')), false)
+    assert.equal((await send(p, 'chat-after-read')).status, 200)
+    assert.deepEqual(users(p), [gone ? 'u1' : 'u0'])
+  }
+})
+
 async function live(p) { return (await p.sendFromPanel({ type: 'live.poll' }, m => m.type === 'live')).rows }
 
 test('concurrent rotate selections advance atomically and weight is smooth rather than batched', async () => {
