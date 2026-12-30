@@ -414,6 +414,32 @@ test('local Windows CLI is an independent, explicit account action with a busy s
   assert.equal(host.requests('account.identity').length + host.requests('routing.save').length, 0)
 })
 
+test('a second account signs in separately, can cancel and can remove just its own local login', () => {
+  const { doc, clock, host } = bootPanel()
+  const msg = snapshot()
+  const a = msg.data.accounts[0]
+  a.windowsCLI = { enabled: true, status: 'verified' }
+  const b = { ...a, id: 'separate', name: '独立账号', windowsCLI: { enabled: false, other: true } }
+  msg.data.accounts.push(b)
+  host.emit(msg)
+  clock.advance(80)
+  const panel = doc.getElementById('panel-accounts')
+  buttonWith(panel, '独立登录并启用').click()
+  clock.advance(80)
+  assert.match(domTextOf(panel), /请在浏览器中授权此账号/)
+  assert.equal(buttonWith(panel, '停用').disabled, false)
+  buttonWith(panel, '取消登录').click()
+  const type = 'account.windowsCLI'
+  assert.deepEqual(host.requests(type), [
+    { type, id: b.id, enabled: true, independent: true }, { type, id: b.id, enabled: false },
+  ])
+  b.windowsCLI = { enabled: true, independent: true, status: 'verified' }
+  host.emit({ ...msg, saved: type, cliId: b.id })
+  clock.advance(80)
+  buttonWith(panel, '撤销独立登录').click()
+  assert.deepEqual(host.requests(type).at(-1), { type, id: b.id, enabled: false })
+})
+
 test('account cards keep model limits without routing cooldowns', () => {
   const { doc, clock, host } = bootPanel()
   const msg = snapshot()

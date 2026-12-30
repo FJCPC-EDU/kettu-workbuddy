@@ -117,7 +117,7 @@ async function wbBuildSnapshot() {
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
   const accountPromise = wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows, tasksState, cliGrant] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows, tasksState, cliGrants] = await Promise.all([
     wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -129,7 +129,7 @@ async function wbBuildSnapshot() {
     wbStoreGet('routing-state', {}),
     wbQuotaUsageSnapshot(accountPromise),
     accountPromise.then(wbTasksLoad),
-    wbCliGrant().catch(() => null),
+    wbCliGrants().catch(() => null),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const quotaNames = {}
@@ -148,7 +148,7 @@ async function wbBuildSnapshot() {
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
       modelLimits: wbQuotaModelLimits(a, quotaRows, routingState || {}, now, quotaNames[a.site] || {}),
-      windowsCLI: wbCliPublic(a, cliGrant),
+      windowsCLI: wbCliPublic(a, cliGrants),
       // The direct relay's User-Agent. Windows CLI manages its own headers.
       userAgent: wbIdentityUserAgent(a),
     })
@@ -472,13 +472,21 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'account.windowsCLI') {
-    try {
-      await wbCliConfigure(typeof msg.id === 'string' ? msg.id : '', msg.enabled)
-    } catch (e) {
-      const error = wbCliError(e.cliCode)
-      return await reply({ type: 'error', saved: type, cliCode: error.cliCode, message: error.message })
+    const cliId = typeof msg.id === 'string' ? msg.id : ''
+    const independent = msg.independent === true && msg.enabled === true
+    const configure = async () => {
+      try {
+        await wbCliConfigure(cliId, msg.enabled, independent)
+      } catch (e) {
+        const error = wbCliError(e.cliCode)
+        return await reply({ type: 'error', saved: type, cliId, cliCode: error.cliCode, message: error.message })
+      }
+      return await snapReply({ saved: type, cliId })
     }
-    return await snapReply({ saved: type })
+    // Browser approval can take longer than the host's ui.message deadline.
+    if (!independent) return await configure()
+    configure().catch(() => {})
+    return
   }
 
   if (type === 'account.identity') {

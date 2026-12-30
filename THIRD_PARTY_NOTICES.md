@@ -14,6 +14,14 @@
 | [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub) | MIT，Copyright (c) 2026 | 转发身份、请求头及会话 ID（`src/33-identity.js`），媒体、语音及嵌入协议（`src/36-media.js`、`src/37-relay.js`），以及设备令牌供给脚本（`native/cmd/kettu-workbuddy/device_token.cjs`，改编自 `scripts/device-token/generate.cjs`，只保留读取本机官方 SDK 并输出单行 JSON 的部分）。 |
 | [yetone/magpie](https://github.com/yetone/magpie) | MIT，Copyright (c) 2026 yetone | Magpie 的 WorkBuddy 插件的请求格式与架构参考（与 `magpie-community/plugins` 的 WorkBuddy 插件对应）。 |
 
+### 0.5.19 多账号选型
+
+以下实现用于比较设计。新增登录和路由代码在本项目中独立编写，沿用本机官方 CLI 的授权和设备证明，不移植其他网关的登录态或设备供给。
+
+- [niyouqianma/workbuddy2api-hub @2ab25b7](https://github.com/niyouqianma/workbuddy2api-hub/tree/2ab25b7)（MIT）的 `gateway/internal/dispatch/dispatch.go`、`gateway/cmd/wb-gateway/disk_refresh.go` 和 `docs/DEVICE-TOKEN.md` 提供了按 UID 占位与续期、成功后绑定会话、账号和设备证明分开管理的思路。本插件在完整交付后再建立续轮归属。
+- [CangShui/workbuddy-gateway @5cd0fc5](https://github.com/CangShui/workbuddy-gateway/tree/5cd0fc5) 的 `accountlogin.go`、`main.go` 和 `concurrent.go` 展示了独立账号、模型资格和单号并发限制。该版本未见明确源码许可，仅参考设计。
+- [misakano7545/workbuddy2api-panel @a972061](https://github.com/misakano7545/workbuddy2api-panel/tree/a972061)（MIT）的 `internal/auth/auth.go`、`internal/pool/pick.go` 和 `internal/upstream/client.go` 提供了按域和模型限定候选、排除忙碌账号、隔离同号续期的思路。沿用插件 OAuth 的同号续期去重，独立 CLI 登录由各自的官方进程维护。
+
 说明：
 
 - [KettuAI/Kettu](https://github.com/KettuAI/Kettu) 是运行本插件的宿主，本身为 AGPL-3.0 许可（其 `@kettuai/plugin-api` 为 MIT）。本项目只以插件形式调用 Kettu 的公开插件 API，不包含 Kettu 宿主源码，也不修改宿主代码。

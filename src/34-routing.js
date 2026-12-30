@@ -33,25 +33,56 @@ const wbRouteTurns = new Map()
 const wbChatActive = new Map()
 const wbChatSessions = new Map()
 const WB_CHAT_AFFINITY_MS = 30 * 60000
-// CLI-only turns and delivered conversations have separate bounded records.
+// A pending turn holds a UID until delivery. Only salted turn/session hashes
+// and their owners survive a restart, never an active process or a login check.
 const wbCliTurns = new Map()
 const wbCliSessions = new Map()
-const wbCliSlots = new WeakMap()
+const wbCliSlots = new Map()
+const wbCliCursors = {}
+const WB_CLI_HISTORY = 'windows-cli-affinity'
+let wbCliHistoryLoaded = false
 // Refresh from the same account snapshot used for selection. A previous login's
 // slow response must not overwrite a newer session or its gateway result.
 let wbChatLogins = new Map()
 
+async function wbLoadCliHistory() {
+  if (wbCliHistoryLoaded) return
+  const saved = await wbStoreGet(WB_CLI_HISTORY, {}, true)
+  const restore = (rows, map) => {
+    if (!Array.isArray(rows)) return
+    for (const row of rows.slice(-512)) {
+      if (!Array.isArray(row) || !/^(only|local)\|[0-9a-f]{32}$/.test(row[0])) continue
+      const v = row[1]
+      if (v && typeof v.id === 'string' && Number.isFinite(v.at) && Date.now() - v.at < WB_CHAT_AFFINITY_MS) map.set(row[0], v)
+    }
+  }
+  restore(saved.turns, wbCliTurns)
+  restore(saved.sessions, wbCliSessions)
+  wbCliHistoryLoaded = true
+}
+
 function wbCliRouteReason(route) {
-  const { prefix, turn, conversation, continuation, id, loginAt, revision } = route
+  const { prefix, turn, conversation, continuation, id, loginAt, revision, only } = route
   const now = Date.now()
   const recent = entry => entry && now - entry.at < WB_CHAT_AFFINITY_MS
   const matches = entry => entry.id === id && (entry.loginAt || 0) === loginAt && entry.revision === revision
-  const retry = turn && wbCliTurns.get(prefix + turn)
-  const bound = continuation && conversation && wbCliSessions.get(prefix + conversation)
-  if ((recent(retry) && !matches(retry)) || (recent(bound) && !matches(bound))) return ''
+  let sameTurn = false, sameSession = false
+  // An ordinary first turn still uses ordinary routing. Once actual history
+  // is present, dropping the optional header must not hand it to a peer.
+  for (const scope of only || route.history ? ['only|', 'local|'] : ['local|']) {
+    const retry = turn && wbCliTurns.get(scope + turn)
+    const bound = continuation && conversation && wbCliSessions.get(scope + conversation)
+    if ((recent(retry) && !matches(retry)) || (recent(bound) && !matches(bound))) return ''
+    if (recent(retry)) sameTurn = true
+    if (recent(bound)) sameSession = true
+  }
+  for (const slot of wbCliSlots.values()) {
+    if (slot === route || (!only && !route.history && slot.only)) continue
+    if (((turn && slot.turn === turn) || (continuation && conversation && slot.conversation === conversation)) && !matches(slot)) return ''
+  }
+  if (!only) return sameTurn ? 'same-turn' : sameSession ? 'same-session' : 'local'
   // Read existing claims even if the other account is now disabled, blocked
   // or no longer first in the pool. An explicit header cannot take them over.
-  let sameTurn = recent(retry)
   if (turn) for (const mode of WB_ROUTE_MODES) {
     const ordinary = wbRouteTurns.get(prefix + mode + '|' + turn)
     if (!recent(ordinary)) continue
@@ -67,29 +98,33 @@ function wbCliRouteReason(route) {
     }
   }
   if (sameTurn) return 'same-turn'
-  return recent(bound) || recent(session) ? 'same-session' : 'cli-only'
+  return sameSession || recent(session) ? 'same-session' : 'cli-only'
 }
 
-function wbRememberCliRoute(map, key, route) {
+function wbRememberCliRoute(map, digest, route) {
+  const key = (route.only ? 'only|' : 'local|') + digest
   map.delete(key)
   map.set(key, { id: route.id, loginAt: route.loginAt, revision: route.revision, at: Date.now() })
   if (map.size > 512) map.delete(map.keys().next().value)
+  wbRouteAtomic(() => {
+    const recent = ([, v]) => Date.now() - v.at < WB_CHAT_AFFINITY_MS
+    return wbStoreSet(WB_CLI_HISTORY, { turns: [...wbCliTurns].filter(recent), sessions: [...wbCliSessions].filter(recent) })
+  }).catch(() => {})
 }
 
 function wbClaimCliTurn(live, route) {
-  if (!wbCliRouteReason(route)) throw wbCliError('required')
-  if (route.turn) wbRememberCliRoute(wbCliTurns, route.prefix + route.turn, route)
-  if (route.conversation) wbCliSlots.set(live, route)
+  if (wbCliSlots.get(live) !== route || !wbCliRouteReason(route)) throw wbCliError('required')
+  if (route.turn) wbRememberCliRoute(wbCliTurns, route.turn, route)
 }
 
 function wbFinishChatSlot(live, result) {
   const cli = wbCliSlots.get(live)
   if (cli) {
     wbCliSlots.delete(live)
-    if (result.state === 'done' && result.stage === 'complete' && result.status === 200 && wbCliRouteReason(cli)) {
-      wbRememberCliRoute(wbCliSessions, cli.prefix + cli.conversation, cli)
+    if (cli.conversation && result.state === 'done' && result.stage === 'complete' && result.status === 200 && wbCliRouteReason(cli)) {
+      wbRememberCliRoute(wbCliSessions, cli.conversation, cli)
     }
-    return
+    if (cli.only) return
   }
   const slot = wbChatActive.get(live)
   if (!slot) return
@@ -802,6 +837,8 @@ const WB_ROUTE_REASON_LABELS = {
   'model-offline': '模型已下线',
   authentication: '登录凭证失效',
   'chat-gateway': '聊天网关暂时拒绝此模型',
+  'cli-busy': '本机 CLI 账号正在处理其他会话',
+  'cli-login': '本机 CLI 登录需重新核验',
   revoked: '会话已吊销',
   restricted: '账号受限',
   'quota-state-capacity': '额度状态容量上限',
@@ -973,16 +1010,29 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
     const site = picked.siteId || wbRouteDefaultSite(all, p)
     const model = picked.model, candidates = [], skips = []
-    let pool = all.filter(a => a.site === site), cliRoute, cliReason
-    if (cli) {
+    let pool = all.filter(a => a.site === site)
+    const routes = new Map()
+    if (cli || (options.cliGrants && options.chat && site === 'workbuddy')) {
       const conflict = { siteId: site, model, cliConflict: true, trace: { mode: p.mode, reason: 'cli-conflict', candidates: 0, skips, attempts: [] } }
-      if (!options.chat || site !== 'workbuddy' || synthetic || typeof cli.revision !== 'string' || !cli.revision.trim() || (p.mode === 'manual' && p.manual[site] !== cli.id)) return conflict
-      pool = pool.filter(a => a.id === cli.id || a.uid === cli.uid)
-      if (pool.length !== 1 || !wbCliMatches(cli, pool[0])) return conflict
-      cliRoute = { prefix: site + '|' + model + '|', turn: turnKey, conversation: options.conversation, continuation: options.continuation,
-        id: cli.id, loginAt: cli.loginAt, revision: cli.revision }
-      cliReason = wbCliRouteReason(cliRoute)
-      if (!cliReason) return conflict
+      if (!options.chat || site !== 'workbuddy' || (cli && synthetic)) return conflict
+      await wbLoadCliHistory()
+      const grants = new Map(options.cliGrants.map(g => [g.id, g]))
+      const counts = new Map()
+      for (const a of pool) counts.set(a.uid, (counts.get(a.uid) || 0) + 1)
+      const original = pool
+      pool = pool.filter(a => {
+        const binding = grants.get(a.id)
+        if (cli && (!binding || (p.mode === 'manual' && p.manual[site] !== a.id))) return false
+        if (binding && (counts.get(a.uid) !== 1 || !wbCliMatches(binding, a))) return false
+        const route = { prefix: site + '|' + model + '|', only: !!cli, turn: turnKey, conversation: options.conversation,
+          continuation: options.continuation || !!body.conversation_id, history: options.continuation,
+          id: a.id, loginAt: a.loginAt || 0, revision: binding?.revision }
+        const reason = wbCliRouteReason(route)
+        if (!reason) return false
+        if (binding) routes.set(a.id, { binding, route, reason })
+        return true
+      })
+      if (!pool.length && (cli || original.length)) return conflict
     }
     const smartChat = options.chat && !cli && p.mode === 'smart'
     const busy = new Map()
@@ -994,9 +1044,10 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     let next = 0, routeDirty = false
     // Per-model quota reserve: if local usage reached 95% of a measured model window, keep the
     // last 5% by resting that model on that account until the window resets (persisted block).
-    if (await wbRouteApplyQuotaReserves(d, pool, site, model, now, cli ? all : pool)) routeDirty = true
+    if (await wbRouteApplyQuotaReserves(d, pool, site, model, now, options.cliGrants ? all : pool)) routeDirty = true
     // Shared context stats when the caller already counted them (never scan a big body twice).
     const ctx = synthetic ? null : options.context !== undefined ? options.context : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
+    const cliBusy = routes.size && new Set([...wbCliSlots.values()].map(slot => slot.id))
     for (const a of pool) {
       const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1 }
       const cat = d.catalogs[a.id]
@@ -1012,8 +1063,8 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       const keyAccount = wbIsKeyAccount(a)
       // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
       const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : balance !== null && balance < WB_BALANCE_RESERVE ? 'balance-reserve' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
-      if (reason) {
-        skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
+      if (reason || (routes.has(a.id) && cliBusy.has(a.id))) {
+        skips.push({ account: a.name || a.id, reason: reason || 'cli-busy', until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
         continue
       }
@@ -1031,30 +1082,37 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       candidates.push({ a, opt, balance, expiry, healthy: !!health, capacity, price: price, free: free, hasFree: free, freeUntil: freeUntil, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
     }
     if (routeDirty) await wbRoutePersist(d)
-    const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
-    if (cli) {
-      // Keep all normal eligibility checks above, but never allocate or advance
-      // a shared policy cursor, busy slot or retry key for this request.
-      if (!candidates.length) {
-        trace.reason = skips[0]?.reason || 'no-candidates'
-        const label = { disabled: '账号已禁用', 'model-unavailable': '模型不可用', 'context-too-small': '上下文超过模型限制' }[trace.reason] || wbRouteReasonLabel(trace.reason)
-        return { siteId: site, model, trace, error: '本机 CLI 绑定账号暂不可用（' + label + '），未发送聊天。', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
+    // Keep a failed login available for a later check on its own conversation.
+    // Prefer a working CLI for unrelated chats without retrying a refused one.
+    if (routes.size > 1) {
+      const failed = c => ['login', 'mismatch'].includes(wbCliStatus.get(routes.get(c.a.id)?.binding.revision))
+      if (candidates.some(c => routes.has(c.a.id) && !failed(c))) {
+        for (let i = candidates.length - 1; i >= 0; i--) {
+          if (!failed(candidates[i])) continue
+          const { a } = candidates.splice(i, 1)[0]
+          skips.push({ account: a.name || a.id, reason: 'cli-login', until: 0 })
+        }
       }
-      trace.reason = cliReason
-      return { account: candidates[0].a, siteId: site, model, trace, cliRoute }
+    }
+    const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
+    if (cli && !candidates.length) {
+      trace.reason = skips[0]?.reason || 'no-candidates'
+      const label = { disabled: '账号已禁用', 'model-unavailable': '模型不可用', 'context-too-small': '上下文超过模型限制' }[trace.reason] || wbRouteReasonLabel(trace.reason)
+      return { siteId: site, model, trace, error: '本机 CLI 绑定账号暂不可用（' + label + '），未发送聊天。', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
     }
     if (!candidates.length) return { siteId: site, model, trace, error: '没有可用账号，请登录或刷新受限账号 / No available account; sign in or refresh restricted accounts', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
     const scope = options.scopeModel || model
     const key = site + '|' + scope + '|' + p.mode
-    if (!d.cursors[key]) d.cursors[key] = { index: 0, current: '', weights: {}, count: 0 }
-    const cursor = d.cursors[key]
+    const cursors = cli ? wbCliCursors : d.cursors
+    if (!cursors[key]) cursors[key] = { index: 0, current: '', weights: {}, count: 0 }
+    const cursor = cursors[key]
     const asc = (x, y) => (x === null || x === undefined || !Number.isFinite(x) ? Infinity : x) - (y === null || y === undefined || !Number.isFinite(y) ? Infinity : y)
     const order = (a, b) => a.opt.order - b.opt.order || pool.indexOf(a.a) - pool.indexOf(b.a)
     const smart = (a, b) => asc(a.expiry || null, b.expiry || null) || order(a, b)
     candidates.sort(order)
     for (const [k, v] of wbRouteTurns) if (now - v.at > WB_CHAT_AFFINITY_MS) wbRouteTurns.delete(k)
     const stickyKey = key + '|' + turnKey
-    const sticky = turnKey && wbRouteTurns.get(stickyKey)
+    const sticky = !cli && turnKey && wbRouteTurns.get(stickyKey)
     const session = smartChat && options.conversation && key + '|' + options.conversation
     const bound = session && options.continuation && wbChatSessions.get(session)
     // A client's retry of the refused turn must not transfer its payload to a peer.
@@ -1106,10 +1164,15 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil'].includes(dimension) && !c[dimension]) || (dimension === 'free' && !c.hasFree))) trace.note = 'insufficient-data'
     else if (dimension && candidates.length > 1 && candidates.every((c) => c[dimension] === candidates[0][dimension])) trace.note = 'same-model-no-difference'
     cursor.current = chosen.a.id
+    const local = routes.get(chosen.a.id)
+    if (local) {
+      if (local.reason !== 'local') trace.reason = local.reason
+      if (!tried.size && options.live?.state === 'running') wbCliSlots.set(options.live, local.route)
+    }
     if (smartChat && options.live?.state === 'running') wbChatActive.set(options.live, { id: chosen.a.id, session, loginAt: chosen.a.loginAt })
-    if (turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
-    while (Object.keys(d.cursors).length > 256) delete d.cursors[Object.keys(d.cursors)[0]]
-    return { account: chosen.a, siteId: site, model, trace }
+    if (!cli && turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
+    while (Object.keys(cursors).length > 256) delete cursors[Object.keys(cursors)[0]]
+    return { account: chosen.a, siteId: site, model, trace, ...(local ? { cliRoute: local.route, cliBinding: local.binding } : {}) }
   })
 }
 

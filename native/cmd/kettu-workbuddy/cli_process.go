@@ -108,10 +108,59 @@ func cliPipe(in io.Writer, out io.Reader, close func()) *cliProcess {
 	return &cliProcess{json.NewEncoder(in), scan, close}
 }
 
-func startCodeBuddy(ctx context.Context, session string) (*cliProcess, error) {
+// Kettu gives the companion its own persistent working directory. Only the CLI
+// opens its login file. Neither a UID nor a caller-supplied path names it.
+func cliProfileDir(profile string) (string, error) {
+	root, err := os.Getwd()
+	if err != nil || !cliKey.MatchString(profile) || !filepath.IsAbs(root) || len(filepath.VolumeName(root)) != 2 {
+		return "", errors.New("invalid CLI login directory")
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "cli-login-"+profile)
+	if filepath.Dir(dir) != root {
+		return "", errors.New("invalid CLI login path")
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if !os.IsNotExist(err) && (err != nil || !strings.EqualFold(resolved, dir)) {
+		return "", errors.New("redirected CLI login directory")
+	}
+	return dir, nil
+}
+
+func forgetCLIProfile(profile string) bool {
+	dir, err := cliProfileDir(profile)
+	return err == nil && os.RemoveAll(dir) == nil
+}
+
+func cliProfileReady(profile string) bool {
+	dir, err := cliProfileDir(profile)
+	return err == nil && cliRegular(filepath.Join(dir, "account.info"))
+}
+
+func startCodeBuddy(ctx context.Context, session, profile string) (*cliProcess, error) {
 	node, bin, err := cliInstall()
 	if err != nil {
 		return nil, err
+	}
+	env := cliEnvironment(node)
+	if profile != "" {
+		login, err := cliProfileDir(profile)
+		if err != nil {
+			return nil, err
+		}
+		if st, err := os.Lstat(login); err != nil || !st.IsDir() {
+			return nil, errors.New("missing CLI login directory")
+		}
+		path := filepath.Join(login, "account.info")
+		if _, err := os.Lstat(path); !os.IsNotExist(err) && !cliRegular(path) {
+			return nil, errors.New("invalid CLI login file")
+		}
+		// CodeBuddy 2.192.0 dist-server/types/node/authentication/auth-directory.d.ts.
+		// Keep the product home, device identity and default login untouched.
+		env = append(env, "CODEBUDDY_AUTH_FILE_PATH="+path)
 	}
 	// Kettu starts the companion in private plugin data. Use an empty, exclusive
 	// child per turn, independent of the user's project and the system temp dir.
@@ -124,7 +173,7 @@ func startCodeBuddy(ctx context.Context, session string) (*cliProcess, error) {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, node, cliArgs(bin, session)...)
-	cmd.Env, cmd.Dir = cliEnvironment(node), dir
+	cmd.Env, cmd.Dir = env, dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.WaitDelay = time.Second
 	// Stderr is deliberately discarded. Stdout is only consumed by the protocol decoder.

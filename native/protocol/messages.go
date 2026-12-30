@@ -24,8 +24,10 @@ import (
 //   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
 //                                            user's Downloads directory (bounded, UTF-8)
 //   ping       {id}
-//   cliCheck   {id, key, uid, site}          verify a signed-in domestic personal account
-//   cliOpen    {id, key, uid, site, model}   open and verify one isolated text turn
+//   cliLogin   {id, key, uid, site, profile}  sign in and recheck a fresh private CLI login
+//   cliForget  {id, key, uid, site, profile}  cancel and remove only that local login
+//   cliCheck   {id, key, uid, site}           verify the default domestic personal account
+//   cliOpen    {id, key, uid, site, model, profile?}  open and verify one isolated text turn
 //   cliPart / cliSend {id, key, data}        append / commit text messages over stdin
 //   cliRead / cliCancel {id, key}            pull a text fragment / stop the turn
 //   shutdown   {}
@@ -44,6 +46,7 @@ type Request struct {
 	ID            string          `json:"id,omitempty"`
 	Key           string          `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
 	UID           string          `json:"uid,omitempty"`
+	Profile       string          `json:"profile,omitempty"` // opaque local login id, never a path
 	Site          string          `json:"site,omitempty"`
 	Model         string          `json:"model,omitempty"`
 	Host          string          `json:"host,omitempty"`

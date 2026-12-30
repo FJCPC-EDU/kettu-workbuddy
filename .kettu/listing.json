@@ -1,7 +1,7 @@
 {
   "language": "zh-CN",
   "name": "WorkBuddy",
-  "description": "多账号、额度与用量、模型和媒体转发",
+  "description": "多账号独立授权与并行聊天、额度用量、模型和媒体转发",
   "category": "automation",
   "tags": [
     "workbuddy",
@@ -35,11 +35,11 @@
   "locales": {
     "en": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy accounts, usage, model and media relay"
+      "description": "WorkBuddy multi-account chat, usage, model and media relay"
     },
     "zh-CN": {
       "name": "WorkBuddy",
-      "description": "多账号、额度与用量、模型和媒体转发"
+      "description": "多账号独立授权与并行聊天、额度用量、模型和媒体转发"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

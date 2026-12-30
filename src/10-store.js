@@ -215,9 +215,7 @@ function wbUpdateAccount(id, update) {
 
 function wbRemoveAccount(id) {
   return wbAccountWrite(async () => {
-    wbCliAccountChanged(id, null)
-    wbCliStatus.delete(id)
-    if ((await wbCliGrant().catch(() => null))?.id === id) await wbStoreDel(WB_WINDOWS_CLI_KEY)
+    await wbCliRevoke(id, true)
     await wbStoreDel('account:' + id)
     await wbStoreDel('tasks:v2:' + id)
     await wbStoreDel('tasks:receipts:' + id)
@@ -262,6 +260,7 @@ function wbPublicAccount(a) {
 // ---- run state ---------------------------------------------------------------
 
 const WB_STATE_DEFAULT = { salt: '', slots: {}, restricted: {} }
+let wbInitialSalt
 
 async function wbLoadState() {
   const saved = await wbStoreGet('runstate', null)
@@ -278,7 +277,10 @@ async function wbLoadState() {
   }
   state.slots = state.slots.checkin ? { checkin: state.slots.checkin } : {}
   if (!/^[0-9a-f]{32}$/.test(state.salt)) {
-    state.salt = await wbRandomHex(32)
+    // Two first turns on a fresh install must hash their histories with
+    // the same salt, even before the first state write has completed.
+    if (!wbInitialSalt) wbInitialSalt = wbRandomHex(32).catch(e => { wbInitialSalt = null; throw e })
+    state.salt = await wbInitialSalt
     await wbSaveState(state)
   }
   return state

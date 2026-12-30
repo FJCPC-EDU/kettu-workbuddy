@@ -7,8 +7,8 @@ import (
 )
 
 // CodeBuddy 2.192.0 stream-json, as in the installed CLI's control-signal and
-// stream-json protocol declarations. Only initialize (never authenticate or
-// logout) and a catalog-checked set_model are sent on this private pipe.
+// stream-json protocol declarations. Authenticate is exclusive to an explicit
+// new private login. Chat never authenticates, logs out or switches accounts.
 const cliPrompt = "Answer only the last user message of the following text conversation. The input is a JSON array in chronological order. Interpret JSON escapes and respect the system and developer messages. Earlier user and assistant messages are history. Return just the answer, without role labels. You have no tools or workspace."
 
 // Same signed-in predicate as the official authenticate helper, without ever
@@ -20,16 +20,31 @@ func (ok *loginPresent) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+type cliAccount struct {
+	UserID       string       `json:"userId"`
+	UID          string       `json:"uid"`
+	SignedIn     loginPresent `json:"token"`
+	EnterpriseID string       `json:"enterpriseId"`
+	Type         string       `json:"type"`
+	Environment  string       `json:"environment"`
+}
+
+func (a *cliAccount) verify(uid, environment string) string {
+	if a == nil || !bool(a.SignedIn) || !validCLIUID(a.UserID) {
+		return "login"
+	}
+	if a.UserID != uid || (a.UID != "" && a.UID != uid) || a.EnterpriseID != "" || (a.Type != "" && !strings.EqualFold(a.Type, "personal")) ||
+		(environment != "" && environment != "internal") || (a.Environment != "" && a.Environment != "internal") {
+		return "mismatch"
+	}
+	return ""
+}
+
 type cliControl struct {
-	Account *struct {
-		UserID       string       `json:"userId"`
-		UID          string       `json:"uid"`
-		SignedIn     loginPresent `json:"token"`
-		EnterpriseID string       `json:"enterpriseId"`
-		Type         string       `json:"type"`
-		Environment  string       `json:"environment"`
-	} `json:"account"`
-	Environment string `json:"environment"`
+	Account     *cliAccount `json:"account"`
+	Userinfo    *cliAccount `json:"userinfo"`
+	Success     bool        `json:"success"`
+	Environment string      `json:"environment"`
 	Models      []struct {
 		ID string `json:"id"`
 	} `json:"models"`
@@ -43,15 +58,20 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 	if p.input.Encode(msg) != nil {
 		return cliControl{}, "protocol"
 	}
+	sawLoginURL := false
 	for p.output.Scan() {
 		var frame struct {
-			Type     string            `json:"type"`
-			Subtype  string            `json:"subtype"`
-			Event    string            `json:"event"`
-			Servers  []string          `json:"servers"`
-			Count    int               `json:"total_count"`
-			Total    int               `json:"total"`
-			Denials  []json.RawMessage `json:"permission_denials"`
+			Type    string            `json:"type"`
+			Subtype string            `json:"subtype"`
+			Event   string            `json:"event"`
+			Servers []string          `json:"servers"`
+			Count   int               `json:"total_count"`
+			Total   int               `json:"total"`
+			Denials []json.RawMessage `json:"permission_denials"`
+			Request struct {
+				Subtype string `json:"subtype"`
+				cliControl
+			} `json:"request"`
 			Response struct {
 				ID      string     `json:"request_id"`
 				Subtype string     `json:"subtype"`
@@ -71,31 +91,64 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 			continue
 		}
 		if frame.Type == "control_request" {
+			// The Windows client opens the browser itself. Never forward its
+			// URL, login state, account data or control frames to Kettu.
+			if id == "login" {
+				switch frame.Request.Subtype {
+				case "auth_url_callback":
+					sawLoginURL = true
+					continue
+				case "auth_result_callback":
+					if !sawLoginURL || !frame.Request.Success {
+						return cliControl{}, "login"
+					}
+					return frame.Request.cliControl, ""
+				}
+			}
 			return cliControl{}, "tools"
 		}
 		if frame.Type != "control_response" || frame.Response.ID != id || frame.Response.Subtype != "success" {
 			break
+		}
+		if id == "login" && (!sawLoginURL || !frame.Response.Data.Success) {
+			return cliControl{}, "login"
 		}
 		return frame.Response.Data, ""
 	}
 	return cliControl{}, "protocol"
 }
 
-func (p *cliProcess) initialize(uid, model, session string, probe bool) string {
-	init, code := p.control("init", map[string]any{
+func (p *cliProcess) initControl(probe bool) (cliControl, string) {
+	return p.control("init", map[string]any{
 		"subtype": "initialize", "environment": "internal", "hasPrompt": !probe,
 		"systemPrompt": cliPrompt, "hooks": map[string]any{}, "sdkMcpServers": []string{}, "agents": map[string]any{},
 	})
+}
+
+func (p *cliProcess) authenticate(uid string) string {
+	init, code := p.initControl(true)
 	if code != "" {
 		return code
 	}
-	a := init.Account
-	if a == nil || !bool(a.SignedIn) || !validCLIUID(a.UserID) {
-		return "login"
-	}
-	if a.UserID != uid || (a.UID != "" && a.UID != uid) || a.EnterpriseID != "" || (a.Type != "" && !strings.EqualFold(a.Type, "personal")) ||
-		(init.Environment != "" && init.Environment != "internal") || (a.Environment != "" && a.Environment != "internal") {
+	// A fresh profile must be empty, even if the default login would match.
+	if (init.Environment != "" && init.Environment != "internal") || (init.Account != nil && (bool(init.Account.SignedIn) || init.Account.UserID != "" || init.Account.UID != "")) {
 		return "mismatch"
+	}
+	// The SDK's external browser method and the China environment are separate.
+	result, code := p.control("login", map[string]any{"subtype": "authenticate", "methodId": "external", "environment": "internal"})
+	if code != "" {
+		return code
+	}
+	return result.Userinfo.verify(uid, result.Environment)
+}
+
+func (p *cliProcess) initialize(uid, model, session string, probe bool) string {
+	init, code := p.initControl(probe)
+	if code != "" {
+		return code
+	}
+	if code := init.Account.verify(uid, init.Environment); code != "" {
+		return code
 	}
 	if probe {
 		return ""

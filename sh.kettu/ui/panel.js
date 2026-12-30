@@ -10,9 +10,13 @@ const STR = {
     tabAccounts: '账号', tabUsage: '用量',
     identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到与积分不受影响。',
     windowsCLI: '本机 Windows CLI 聊天', cliEnable: '核验并启用', cliDisable: '停用', cliChecking: '处理中…',
-    cliVerified: '已启用 · 上次核验通过', cliOn: '已启用 · 每轮核验', cliOther: '已绑定其他账号',
-    cliWrong: '请核对国内站登录账号', cliLogin: '请在官方 CLI 登录国内站', cliChanged: '账号有变，请停用后重新核验', cliUnavailable: '请检查 CodeBuddy CLI 2.192.0 和 Node.js', cliFailed: '上次请求失败，请查看实时记录',
-    cliHint: '本机国内聊天选中此账号时，官方 CodeBuddy CLI 接收文字历史并管理设备令牌。每轮核对 UID。使用工具或图片前请停用。',
+    cliVerified: '上次核验通过', cliOn: '已启用 · 每轮核验', cliDefault: '默认登录', cliSeparate: '独立登录',
+    cliAuthorize: '独立登录并启用', cliRevoke: '撤销独立登录', cliWaiting: '请在浏览器中授权此账号', cliCancel: '取消登录', cliCleanup: '已停用，需重试清理独立登录',
+    cliWrong: '请核对国内站登录账号', cliLogin: 'CLI 登录已失效，请重新授权', cliChanged: '账号有变，请解除绑定后重新核验', cliUnavailable: '请检查 CodeBuddy CLI 2.192.0 和 Node.js', cliFailed: '上次请求失败，请查看实时记录',
+    cliDefaultHint: '已有默认 CLI 登录可直接核验。也可在浏览器独立授权此账号，保留默认登录。',
+    cliAuthHint: '在浏览器登录这张卡片对应的国内个人账号。不会切换默认 CLI 登录。',
+    cliHint: '官方 CodeBuddy CLI 每轮核对 UID，接收完整文字历史。每个账号同时处理一个会话。',
+    cliRevokeHint: '撤销会取消本号的聊天并删除这份本机登录。',
     cliCheckFailed: '无法核验本机 CLI，请检查安装和国内站登录。',
     cliIdentityHint: '上方身份适用于直接转发。选择 CLI 身份不会启用本机程序。',
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
@@ -306,9 +310,13 @@ const STR = {
     tabAccounts: 'Accounts', tabUsage: 'Usage',
     identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in and credits keep their client profile.',
     windowsCLI: 'Local Windows CLI chat', cliEnable: 'Verify and enable', cliDisable: 'Disable', cliChecking: 'Working…',
-    cliVerified: 'On · Last check passed', cliOn: 'On · Checked each turn', cliOther: 'Linked to another account',
-    cliWrong: 'Check the China account signed in to the CLI', cliLogin: 'Sign in to China in CodeBuddy CLI', cliChanged: 'Account changed. Disable and verify again.', cliUnavailable: 'Check CodeBuddy CLI 2.192.0 and Node.js', cliFailed: 'Last request failed. See Live for details.',
-    cliHint: 'When local China chat selects this account, CodeBuddy CLI receives the text history and handles device tokens. The UID is checked each turn. Disable for tools or images.',
+    cliVerified: 'Last check passed', cliOn: 'On · Checked each turn', cliDefault: 'Default login', cliSeparate: 'Separate login',
+    cliAuthorize: 'Sign in separately', cliRevoke: 'Remove separate login', cliWaiting: 'Approve this account in the browser', cliCancel: 'Cancel sign-in', cliCleanup: 'Disabled. Retry removing this login.',
+    cliWrong: 'Check the China account signed in to the CLI', cliLogin: 'Sign in again to use the CLI', cliChanged: 'Account changed. Unlink and verify again.', cliUnavailable: 'Check CodeBuddy CLI 2.192.0 and Node.js', cliFailed: 'Last request failed. See Live for details.',
+    cliDefaultHint: 'Verify an existing default CLI login or sign in separately in the browser. The default login stays in place.',
+    cliAuthHint: 'Sign in to this personal China account in the browser. Your default CLI login stays in place.',
+    cliHint: 'CodeBuddy CLI checks the UID and receives the full text history each turn. One active chat per account.',
+    cliRevokeHint: 'Removing this local login cancels its active chat.',
     cliCheckFailed: 'Could not verify the local CLI. Check the installation and China sign-in.',
     cliIdentityHint: 'The profiles above apply to direct relay. The CLI profile leaves the local program off.',
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
@@ -734,7 +742,7 @@ const state = {
   polling: new Map(),
   refreshing: new Set(),
   togglingRouting: new Set(),
-  changingCLI: '',
+  changingCLI: new Map(),
   clearingLog: false,
   confirmRemove: '',
   prefsDraft: null,
@@ -1163,29 +1171,34 @@ function accountBalanceReserved(a) {
 }
 
 function cliStatusKey(status) {
-  return { verified: 'cliVerified', login: 'cliLogin', mismatch: 'cliWrong', changed: 'cliChanged', unavailable: 'cliUnavailable', bound: 'cliOther' }[status]
+  return { verified: 'cliVerified', login: 'cliLogin', mismatch: 'cliWrong', changed: 'cliChanged', unavailable: 'cliUnavailable', cleanup: 'cliCleanup' }[status]
 }
 
 function renderWindowsCLI(a) {
   const cli = a.windowsCLI
-  if (!cli || (a.expired && !cli.enabled)) return null
-  const pending = state.changingCLI === a.id
-  const status = cli.other ? 'cliOther' : cliStatusKey(cli.status) || (cli.status ? 'cliFailed' : cli.enabled ? 'cliOn' : '')
+  const linked = cli?.enabled || cli?.status === 'cleanup'
+  if (!cli || (a.expired && !linked)) return null
+  const action = state.changingCLI.get(a.id)
+  const waiting = action === 'login' || cli.pending
+  const status = waiting ? 'cliWaiting' : cliStatusKey(cli.status) || (cli.status ? 'cliFailed' : cli.enabled ? 'cliOn' : '')
+  const source = linked ? t(cli.independent ? 'cliSeparate' : 'cliDefault') + ' · ' : ''
+  const hint = linked ? t('cliHint') + (cli.independent ? ' ' + t('cliRevokeHint') : '') : t(cli.other || waiting ? 'cliAuthHint' : 'cliDefaultHint')
+  const button = (label, enabled, independent = false) => el('button', {
+    class: 'btn small', type: 'button', disabled: action === 'busy', text: t(action === 'busy' ? 'cliChecking' : label),
+    on: { click: () => {
+      if (state.changingCLI.has(a.id) && label !== 'cliCancel') return
+      state.changingCLI.set(a.id, independent ? 'login' : 'busy')
+      post({ type: 'account.windowsCLI', id: a.id, enabled, ...(independent ? { independent: true } : {}) })
+      markPanelDirty(['accounts'])
+    } },
+  })
   return el('div', { class: 'windows-cli' },
     el('div', { class: 'account-identity' },
       el('strong', { text: t('windowsCLI') }),
-      status ? el('span', { class: 'cli-status', role: 'status', text: t(status) }) : null,
-      cli.other ? null : el('button', {
-        class: 'btn small', type: 'button', 'aria-pressed': String(cli.enabled), disabled: !!state.changingCLI,
-        text: t(pending ? 'cliChecking' : cli.enabled ? 'cliDisable' : 'cliEnable'),
-        on: { click: () => {
-          if (state.changingCLI) return
-          state.changingCLI = a.id
-          post({ type: 'account.windowsCLI', id: a.id, enabled: !cli.enabled })
-          markPanelDirty(['accounts'])
-        } },
-      })),
-    cli.other ? null : el('p', { class: 'identity-hint', text: t('cliHint') }))
+      status ? el('span', { class: 'cli-status', role: 'status', text: source + t(status) }) : null,
+      !linked && !cli.other && !waiting && !action ? button('cliEnable', true) : null,
+      waiting ? button('cliCancel', false) : linked ? button(cli.independent ? 'cliRevoke' : 'cliDisable', false) : button('cliAuthorize', true, true)),
+    el('p', { class: 'identity-hint', text: hint }))
 }
 
 function renderAccountCard(a) {
@@ -3755,7 +3768,7 @@ kettu.onMessage((msg) => {
       markPanelDirty(['full'])
       break
     case 'snapshot': {
-      if (msg.saved === 'account.windowsCLI') state.changingCLI = ''
+      if (msg.saved === 'account.windowsCLI') msg.cliId ? state.changingCLI.delete(msg.cliId) : state.changingCLI.clear()
       if (String(msg.saved || '').startsWith('tasks.')) { state.tasksBusy = false; state.taskProgress = '' }
       state.snap = msg.data
       state.deviceTokenBusy = false
@@ -3827,8 +3840,7 @@ kettu.onMessage((msg) => {
     }
     case 'login.error': {
       if (msg.id) state.polling.delete(msg.id)
-      const message = msg.saved === 'account.windowsCLI' && lang() === 'en' ? t(cliStatusKey(msg.cliCode) || 'cliCheckFailed') : msg.message
-      if (!hidden) showToast(message || t('requestFailed'), 'error')
+      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
       break
     }
     case 'login.gone':
@@ -3842,7 +3854,13 @@ kettu.onMessage((msg) => {
       break
     }
     case 'error': {
-      if (msg.saved === 'account.windowsCLI') state.changingCLI = ''
+      if (msg.saved === 'account.windowsCLI') {
+        if (msg.cliId) state.changingCLI.delete(msg.cliId)
+        else state.changingCLI.clear()
+        const cli = state.snap?.accounts?.find(a => a.id === msg.cliId)?.windowsCLI
+        if (cli) delete cli.pending
+        if (cli && msg.cliCode === 'cleanup') Object.assign(cli, { enabled: false, status: 'cleanup' })
+      }
       state.tasksBusy = false
       state.taskProgress = ''
       for (const [type, req] of Object.entries(state.draftRequests)) {
@@ -3860,7 +3878,8 @@ kettu.onMessage((msg) => {
       if (!state.draftRequests['prefs.save']) state.savingPrefs = false
       state.savingModels = false
       if (!state.draftRequests['access.save']) state.accessBusy = false
-      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
+      const message = msg.saved === 'account.windowsCLI' && lang() === 'en' ? t(cliStatusKey(msg.cliCode) || 'cliCheckFailed') : msg.message
+      if (!hidden) showToast(message || t('requestFailed'), 'error')
       markPanelDirty(['full'])
       break
     }

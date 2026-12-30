@@ -49,6 +49,39 @@ func TestCLIAuthBeforeBody(t *testing.T) {
 	}
 }
 
+func TestCLIIndependentAuthentication(t *testing.T) {
+	url := `{"type":"control_request","request":{"subtype":"auth_url_callback","authState":{"authUrl":"https://example.invalid/fixture-private"}}}` + "\n"
+	result := `{"type":"control_request","request":{"subtype":"auth_result_callback","success":true,"userinfo":` + fakeLogin + `}}`
+	for _, tc := range []struct{ name, init, frames, code string }{
+		{"approved", "null", url + result, ""},
+		{"wrong browser account", "null", url + strings.ReplaceAll(result, demoUID, "other"), "mismatch"},
+		{"enterprise", "null", url + strings.Replace(result, "personal", "enterprise", 1), "mismatch"},
+		{"no sign-in", "null", url + strings.Replace(result, "fixture-private", "", 1), "login"},
+		{"cached without approval", "null", result, "login"},
+		{"rejected", "null", url + strings.Replace(result, "true", "false", 1), "login"},
+		{"tools", "null", url + `{"type":"control_request","request":{"subtype":"can_use_tool"}}`, "tools"},
+		{"existing login", fakeLogin, url + result, "mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var input bytes.Buffer
+			p := cliPipe(&input, strings.NewReader(fakeInit(tc.init)+tc.frames), func() {})
+			if got := p.authenticate(demoUID); got != tc.code {
+				t.Fatalf("got %q, want %q", got, tc.code)
+			}
+			sent := input.String()
+			if strings.Contains(sent, "fixture") || strings.Contains(sent, `"type":"user"`) || strings.Contains(sent, "logout") ||
+				strings.Contains(sent, `"subtype":"authenticate"`) != (tc.init == "null") {
+				t.Fatal("unexpected command or user data in login control")
+			}
+		})
+	}
+	for _, name := range []string{"", "../other", strings.Repeat("a", 31), strings.Repeat("f", 32) + "\\other", "C:\\other"} {
+		if _, err := cliProfileDir(name); err == nil {
+			t.Fatal("accepted an invalid profile identifier")
+		}
+	}
+}
+
 func TestCLIOnlyUsesCatalogAndTextFrames(t *testing.T) {
 	unsafe := cliPipe(io.Discard, strings.NewReader(`{"type":"system","subtype":"mcp_status","event":"start","servers":["unexpected"]}`+"\n"+fakeInit(fakeLogin)), func() {})
 	if unsafe.initialize(demoUID, demoModel, "sid", false) != "tools" {
@@ -279,7 +312,7 @@ func TestCLIUnicodeAndOutputLimit(t *testing.T) {
 }
 
 func TestCLILaunchIsolation(t *testing.T) {
-	for _, k := range []string{"NODE_OPTIONS", "NODE_PATH", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_API_KEY", "CODEBUDDY_CUSTOM_HEADERS", "CODEBUDDY_PLUGIN_DIRS", "CODEBUDDY_BASE_URL", "HTTP_PROXY", "PATH"} {
+	for _, k := range []string{"NODE_OPTIONS", "NODE_PATH", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_AUTH_FILE_PATH", "CODEBUDDY_CONFIG_DIR", "CODEBUDDY_API_KEY", "CODEBUDDY_CUSTOM_HEADERS", "CODEBUDDY_PLUGIN_DIRS", "CODEBUDDY_BASE_URL", "HTTP_PROXY", "PATH"} {
 		t.Setenv(k, "fixture-private")
 	}
 	cmd := strings.Join(cliArgs("installed-bin", "sid"), "|") + "|" + strings.Join(cliEnvironment("node.exe"), "|")
@@ -316,6 +349,8 @@ func TestCLIWindowsPipes(t *testing.T) {
 	t.Setenv("USERPROFILE", root)
 	t.Setenv("NODE_OPTIONS", "--require=must-not-load")
 	t.Setenv("CODEBUDDY_AUTH_TOKEN", "must-not-leak")
+	t.Setenv("CODEBUDDY_AUTH_FILE_PATH", "must-not-leak")
+	t.Setenv("CODEBUDDY_CONFIG_DIR", "must-not-leak")
 	pkg := filepath.Join(root, ".kettu", "harnesses", "codebuddy", cliVersion, "node_modules", "@tencent-ai", "codebuddy-code")
 	write := func(name, content string) {
 		t.Helper()
@@ -335,6 +370,14 @@ const args = process.argv.slice(2)
 const get = key => args[args.indexOf(key)+1]
 assert.equal(process.env.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal')
 assert.equal(process.env.CODEBUDDY_AUTH_TOKEN, undefined)
+assert.equal(process.env.CODEBUDDY_CONFIG_DIR, undefined)
+const fs = require('node:fs'), path = require('node:path')
+const profile = process.env.CODEBUDDY_AUTH_FILE_PATH
+if (profile) {
+  assert.equal(path.dirname(path.dirname(profile)), path.dirname(process.cwd()))
+  assert.match(path.basename(path.dirname(profile)), /^cli-login-[a-f0-9]{32}$/)
+  assert.equal(path.basename(profile), 'account.info')
+}
 assert.deepEqual(require('node:fs').readdirSync('.'), [])
 assert.equal(get('--tools'), '')
 assert.equal(get('--permission-mode'), 'dontAsk')
@@ -350,8 +393,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const frame = JSON.parse(line)
   if (frame.type === 'control_request') {
     assert.equal(frame.request.environment, 'internal')
+    if (frame.request.subtype === 'authenticate') {
+      assert.ok(profile && !fs.existsSync(profile))
+      assert.equal(frame.request.methodId, 'external')
+      emit({type:'control_request',request:{subtype:'auth_url_callback',authState:{authUrl:'https://example.invalid/fixture-private'}}})
+      // A synthetic marker only. A new child must reopen this exact profile.
+      fs.writeFileSync(profile, 'fixture marker', {flag:'wx'})
+      emit({type:'control_request',request:{subtype:'auth_result_callback',success:true,userinfo:{userId:'fixture-second',token:'fixture-private'}}})
+      return
+    }
     assert.equal(frame.request.subtype, 'initialize')
-    const response = { account: { userId: 'fixture-owner', token: 'private' }, currentModelId: 'model', models: [{id:'model'}] }
+    const userId = !profile ? 'fixture-owner' : fs.existsSync(profile) ? 'fixture-second' : ''
+    const response = { account: userId ? { userId, token: 'fixture-private' } : null, currentModelId: 'model', models: [{id:'model'}] }
     emit({type:'control_response',response:{subtype:'success',request_id:frame.request_id,response}})
   } else {
     assert.equal(frame.session_id, session)
@@ -365,7 +418,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 	for _, cancelled := range []bool{false, true} {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		session := filepath.Base(root)
-		p, err := startCodeBuddy(ctx, session)
+		p, err := startCodeBuddy(ctx, session, "")
 		if err != nil {
 			cancel()
 			t.Fatal(err)
@@ -395,9 +448,57 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 			t.Fatal("child working directory left behind")
 		}
 	}
+
+	a, next := cliTestApp(t)
+	profileID, err := newCLISession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := strings.ReplaceAll(profileID, "-", "")
+	dir, err := cliProfileDir(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const second = "fixture-second"
+	firstKey, secondKey := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	call := func(kind, key, uid, scope, code string) {
+		t.Helper()
+		r := protocol.Request{Type: kind, ID: kind, Site: "workbuddy", Key: key, UID: uid, Profile: scope, Model: "model"}
+		if kind == "cliSend" {
+			r.Data = `[{"role":"user","content":"/login fixture-user-data"}]`
+		}
+		a.handleCLI(r, startCodeBuddy)
+		next(kind, code)
+	}
+	call("cliLogin", firstKey, demoUID, "", "invalid")
+	call("cliForget", firstKey, demoUID, "", "invalid")
+	call("cliLogin", profile, demoUID, profile, "mismatch")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("mismatched browser approval survived")
+	}
+	call("cliLogin", profile, second, profile, "")
+	t.Cleanup(func() { forgetCLIProfile(profile) })
+	call("cliLogin", profile, second, profile, "store")
+	call("cliOpen", secondKey, demoUID, profile, "mismatch")
+	call("cliOpen", firstKey, demoUID, "", "")
+	call("cliOpen", secondKey, second, profile, "")
+	call("cliOpen", profile, demoUID, strings.Repeat("c", 32), "busy")
+	call("cliOpen", profile, "fixture-third", profile, "busy")
+	call("cliSend", firstKey, "", "", "")
+	call("cliSend", secondKey, "", "", "")
+	call("cliRead", secondKey, "", "", "")
+	call("cliRead", firstKey, "", "", "")
+	call("cliForget", profile, second, profile, "")
+	call("cliRead", secondKey, "", "", "cancelled")
+	call("cliRead", firstKey, "", "", "")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("revoked profile retained")
+	}
+	call("cliOpen", secondKey, second, profile, "login")
 }
 
-func TestCLICompanionLifecycle(t *testing.T) {
+func cliTestApp(t *testing.T) (*app, func(string, string)) {
+	t.Helper()
 	out, writer := io.Pipe()
 	a := &app{out: &syncWriter{w: bufio.NewWriter(writer)}, quit: make(chan struct{})}
 	replies := make(chan protocol.Reply, 16)
@@ -410,25 +511,35 @@ func TestCLICompanionLifecycle(t *testing.T) {
 			}
 		}
 	}()
-	defer writer.Close()
-	defer out.Close()
-	defer a.shutdown()
+	t.Cleanup(func() {
+		a.shutdown()
+		writer.Close()
+		out.Close()
+	})
 	next := func(id, code string) {
 		t.Helper()
 		select {
 		case row := <-replies:
 			m := row.Result.(map[string]any)
 			c, _ := m["code"].(string)
-			if row.ID != id || !row.OK || c != code || strings.Contains(fmt.Sprint(m), "fixture-private") {
-				t.Fatalf("bad reply: %+v", row)
+			if row.ID != id || !row.OK || c != code || strings.Contains(fmt.Sprint(m), "fixture-") {
+				t.Fatalf("unexpected %s result, code %q (want %q)", id, c, code)
 			}
-		case <-time.After(2 * time.Second):
+			if id == "cliLogin" && code == "" && (m["ready"] != true || m["scoped"] != true) {
+				t.Fatal("missing scoped login confirmation")
+			}
+		case <-time.After(8 * time.Second):
 			t.Fatal("actor did not reply", id)
 		}
 	}
+	return a, next
+}
+
+func TestCLICompanionLifecycle(t *testing.T) {
+	a, next := cliTestApp(t)
 	closed := make(chan struct{}, 5)
 	var in bytes.Buffer
-	launch := func(ctx context.Context, sid string) (*cliProcess, error) {
+	launch := func(ctx context.Context, sid, profile string) (*cliProcess, error) {
 		r, w := io.Pipe()
 		go func() {
 			_, _ = io.WriteString(w, fakeInit(fakeLogin))

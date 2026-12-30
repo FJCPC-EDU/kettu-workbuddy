@@ -1373,7 +1373,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         const part = cli ? await (answer.first || cli.read()) : await kettu.call('network.read', answer.upstreamHandle)
         if (cli) {
           answer.first = null
-          if (!part.done) cli.check() // The grant may have been revoked before the pump started.
+          cli.check() // The grant may have been revoked before the pump started.
         }
         if (disconnected) throw wbErr('调用方已断开连接')
         const data = part && part.data || ''
@@ -1422,7 +1422,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
       if (cli) {
         e = wbCliError(e.cliCode)
         state.refusal = wbCliRefusal(e.cliCode)
-        if (!disconnected) wbCliStatus.set(account.id, e.cliCode)
+        if (!disconnected && e.cliCode !== 'cancelled') wbCliStatus.set(cli.binding.revision, e.cliCode)
       }
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
       failure = wbForwardStats.lastError
@@ -1467,6 +1467,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         if (credits !== undefined) Object.assign(facts, { credits: credits, creditSource: 'balance-delta' })
       }
       // End the record even if response/error logging failed.
+      if (cli) cli.close()
       wbLiveEnd(live, 200, success ? '' : failure || 'Response interrupted', success ? 'complete' : 'response', account, facts)
       wbRouteSpeed(account, model, live, facts.usage, success).catch(() => {})
       if (success) wbForwardStats.finished++
@@ -1537,7 +1538,7 @@ async function wbForwardChat(event, body, control) {
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
   if (control.cliLocal) {
-    try { control.cliBinding = await wbCliGrant() }
+    try { control.cliGrants = await wbCliGrants() }
     catch (e) { wbForwardCountFailure(control.live); return wbErrorResponse(503, wbCliError('store').message) }
   }
   const cliOnly = control.cliOnly
@@ -1545,10 +1546,10 @@ async function wbForwardChat(event, body, control) {
     wbForwardCountFailure(control.live)
     return wbCliFailure(wbCliError('required'))
   }
-  if (cliOnly && (!control.cliLocal || !control.cliBinding)) return noCLI()
+  if (cliOnly && !control.cliGrants?.length) return noCLI()
   if (cliOnly) wbLiveUpdate(control.live, { cliOnly: true, stage: 'route' })
   const parts = wbTurnParts(body)
-  const chat = cliOnly || String(control.live?.path).endsWith('/chat/completions')
+  const chat = control.cliLocal || String(control.live?.path).endsWith('/chat/completions')
   const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
   const salt = (await wbLoadState()).salt || ''
   const turnKey = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
@@ -1561,8 +1562,7 @@ async function wbForwardChat(event, body, control) {
   const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation }
-    if (cliOnly) selectOpts.cliOnly = control.cliBinding
+    const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation, cliOnly, cliGrants: control.cliGrants }
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
     wbForwardCheck(control)
     if (!initialTrace) initialTrace = target.trace
@@ -1577,7 +1577,7 @@ async function wbForwardChat(event, body, control) {
     }
     const a = target.account, at = Date.now()
     // The CLI only receives the original selection, never another account's retry.
-    const useCLI = control.cliBinding?.id === a.id
+    const useCLI = !!target.cliBinding
     if (cliOnly && (!useCLI || !target.cliRoute)) return noCLI()
     if (useCLI && finalAnswer) break
     tried.add(a.id)
@@ -1623,7 +1623,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   // Counts only: wbContextStats returns token estimates per category, never message text.
   const context = sharedContext !== undefined ? sharedContext : wbContextStats(body)
   wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
-  if (control.cliBinding?.id === target.account.id) return wbCliChat(event, body, control, target)
+  if (target.cliBinding) return wbCliChat(event, body, control, target)
   const state = await wbLoadState()
   const salt = state.salt || ''
   const chat = JSON.parse(JSON.stringify(body))

@@ -52,7 +52,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.18',
+  version: '0.5.19',
   now,
   busy: false,
   liveLimit: 200,
@@ -165,8 +165,11 @@ const stub = `
   const THEMES = ${JSON.stringify(themes)};
   const params = new URLSearchParams(location.search);
   if (params.has('cli')) {
-    const enabled = params.get('cli') === 'on';
+    const enabled = params.get('cli') !== 'off';
     Object.assign(snapshot.accounts[0], { name: '演示个人账号', enterprise: false, enterpriseName: '', windowsCLI: { enabled, status: enabled ? 'verified' : '' } });
+    if (params.get('cli') === 'multi') {
+      snapshot.accounts[1] = { ...snapshot.accounts[0], id: 'wb_demo2', name: '独立登录示例', uidTail: 'd4e5f6', windowsCLI: { enabled: false, other: true } };
+    }
   }
   if (params.get('tab') === 'tasks') {
     const a = snapshot.accounts[0];
@@ -296,8 +299,10 @@ const stub = `
       }
       else if (message.type === 'account.windowsCLI') {
         const a = snapshot.accounts.find(row => row.id === message.id);
-        if (a && a.windowsCLI) a.windowsCLI = { enabled: message.enabled, status: message.enabled ? 'verified' : '' };
-        emit({ type: 'snapshot', saved: message.type, data: snapshot });
+        if (a && a.windowsCLI) a.windowsCLI = { enabled: message.enabled, independent: !!message.independent, status: message.enabled ? 'verified' : '' };
+        const linked = snapshot.accounts.some(row => row.windowsCLI?.enabled && !row.windowsCLI.independent);
+        for (const row of snapshot.accounts) if (row.windowsCLI) row.windowsCLI.other = linked && !row.windowsCLI.enabled;
+        emit({ type: 'snapshot', saved: message.type, cliId: message.id, data: snapshot });
       }
       else if (message.type === 'account.identity') {
         const account = snapshot.accounts.find((a) => a.id === message.id);

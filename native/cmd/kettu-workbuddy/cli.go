@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -20,9 +21,13 @@ const (
 var cliKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var cliModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-type cliLauncher func(context.Context, string) (*cliProcess, error)
+type cliLauncher func(context.Context, string, string) (*cliProcess, error)
 
 type cliTurn struct {
+	uid      string
+	profile  string
+	created  bool
+	forgetID string
 	cancel   context.CancelFunc
 	requests chan protocol.Request
 }
@@ -32,6 +37,7 @@ type cliTurn struct {
 type cliReply struct {
 	Code    string    `json:"code,omitempty"`
 	Ready   bool      `json:"ready,omitempty"`
+	Scoped  bool      `json:"scoped,omitempty"`
 	Text    string    `json:"text,omitempty"`
 	Done    bool      `json:"done,omitempty"`
 	Finish  string    `json:"finish,omitempty"`
@@ -57,14 +63,42 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			t.cancel()
 		}
 		fail("")
-	case "clicheck", "cliopen":
+	case "cliforget":
+		if r.Profile != r.Key || r.Site != "workbuddy" || !validCLIUID(r.UID) || r.ID == "" {
+			fail("invalid")
+			return
+		}
+		for _, active := range a.chats {
+			if active.profile != r.Profile {
+				continue
+			}
+			if active.uid != r.UID || active.forgetID != "" {
+				fail("busy")
+				return
+			}
+			// Wait for the process to exit so it cannot recreate the login.
+			active.forgetID = r.ID
+			active.cancel()
+			return
+		}
+		a.forgetCLI(r.ID, r.Profile)
+	case "clilogin", "clicheck", "cliopen":
 		if t != nil || len(a.chats) >= cliMaxActive {
 			fail("busy")
 			return
 		}
-		if r.Site != "workbuddy" || !validCLIUID(r.UID) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || r.Data != "" {
+		if r.Site != "workbuddy" || !validCLIUID(r.UID) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || r.Data != "" ||
+			(r.Profile != "" && !cliKey.MatchString(r.Profile)) || (kind == "clilogin" && r.Profile != r.Key) || (kind == "clicheck" && r.Profile != "") {
 			fail("invalid")
 			return
+		}
+		// One client per UID and per login (including the default). Two
+		// processes must never rotate the same login concurrently.
+		for _, active := range a.chats {
+			if active.uid == r.UID || active.profile == r.Profile {
+				fail("busy")
+				return
+			}
 		}
 		select {
 		case <-a.quit:
@@ -76,7 +110,7 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			a.chats = make(map[string]*cliTurn)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), cliTurnLimit)
-		t = &cliTurn{cancel: cancel, requests: make(chan protocol.Request, 1)}
+		t = &cliTurn{uid: r.UID, profile: r.Profile, cancel: cancel, requests: make(chan protocol.Request, 1)}
 		a.chats[r.Key] = t
 		a.chatWG.Add(1)
 		go func() {
@@ -85,13 +119,18 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			last, reply := t.run(ctx, a, r, launch)
 			a.mu.Lock()
 			delete(a.chats, r.Key)
-			a.mu.Unlock()
 			if ctx.Err() != nil {
 				reply = cliReply{Code: "cancelled"}
 			}
 			if ctx.Err() == context.DeadlineExceeded {
 				reply.Code = "timeout"
 			}
+			if t.forgetID != "" {
+				a.forgetCLI(t.forgetID, t.profile)
+			} else if t.created && !reply.Ready {
+				forgetCLIProfile(t.profile)
+			}
+			a.mu.Unlock()
 			if last != "" {
 				a.reply(last, true, reply, "")
 			}
@@ -115,31 +154,74 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 	}
 }
 
+func (a *app) forgetCLI(id, profile string) {
+	reply := cliReply{Ready: true, Scoped: true}
+	if !forgetCLIProfile(profile) {
+		reply = cliReply{Code: "cleanup"}
+	}
+	a.reply(id, true, reply, "")
+}
+
 func validCLIUID(uid string) bool {
 	return uid != "" && len(uid) <= 256 && strings.TrimSpace(uid) == uid && !strings.ContainsAny(uid, "\x00\r\n")
 }
 
-func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch cliLauncher) (string, cliReply) {
+func newCLISession() (string, error) {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return open.ID, cliReply{Code: "unavailable"}
+		return "", err
 	}
 	id[6] = id[6]&15 | 64
 	id[8] = id[8]&63 | 128
-	session := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-	p, err := launch(ctx, session)
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
+}
+
+func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch cliLauncher) (string, cliReply) {
+	kind := protocol.CanonicalType(open.Type)
+	if kind == "clilogin" {
+		dir, err := cliProfileDir(open.Profile)
+		if err != nil || os.Mkdir(dir, 0700) != nil {
+			return open.ID, cliReply{Code: "store"}
+		}
+		t.created = true
+		sid, err := newCLISession()
+		if err != nil {
+			return open.ID, cliReply{Code: "unavailable"}
+		}
+		login, err := launch(ctx, sid, open.Profile)
+		if err != nil {
+			return open.ID, cliReply{Code: "unavailable"}
+		}
+		code := login.authenticate(open.UID)
+		login.close()
+		if code != "" || ctx.Err() != nil {
+			return open.ID, cliReply{Code: code}
+		}
+		// Only a second, clean process can confirm a restorable login.
+	}
+	// A missing private login cannot be satisfied by the default account,
+	// even when the user has since signed that same UID in globally.
+	if open.Profile != "" && !cliProfileReady(open.Profile) {
+		return open.ID, cliReply{Code: "login"}
+	}
+	session, err := newCLISession()
+	if err != nil {
+		return open.ID, cliReply{Code: "unavailable"}
+	}
+	p, err := launch(ctx, session, open.Profile)
 	if err != nil {
 		return open.ID, cliReply{Code: "unavailable"}
 	}
 	defer p.close()
-	probe := protocol.CanonicalType(open.Type) == "clicheck"
+	probe := kind != "cliopen"
 	if code := p.initialize(open.UID, open.Model, session, probe); code != "" {
 		return open.ID, cliReply{Code: code}
 	}
+	ready := cliReply{Ready: true, Scoped: open.Profile != ""}
 	if probe {
-		return open.ID, cliReply{Ready: true}
+		return open.ID, ready
 	}
-	a.reply(open.ID, true, cliReply{Ready: true}, "")
+	a.reply(open.ID, true, ready, "")
 	var body strings.Builder
 	var stream cliStream
 	sent := false
