@@ -24,9 +24,11 @@ import (
 //   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
 //                                            user's Downloads directory (bounded, UTF-8)
 //   ping       {id}
-//   cliLogin   {id, key, uid, site, profile}  sign in and recheck a fresh private CLI login
+//   cliAvailable {id}                        check installed program only, no account lookup
+//   cliLogin   {id, key, uid?, site, profile} sign in and recheck a fresh private CLI login
 //   cliForget  {id, key, uid, site, profile}  cancel and remove only that local login
-//   cliCheck   {id, key, uid, site}           verify the default domestic personal account
+//   cliCheck   {id, key, uid?, site}          verify or explicitly add the signed-in CLI account
+//   cliCatalog {id, key, uid, site, profile?} verified account's model metadata, no prompt
 //   cliOpen    {id, key, uid, site, model, profile?}  open and verify one isolated text turn
 //   cliPart / cliSend {id, key, data}        append / commit text messages over stdin
 //   cliRead / cliCancel {id, key}            pull a text fragment / stop the turn

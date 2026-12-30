@@ -30,8 +30,6 @@ const wbQuotaLedger = wbLedger(WB_QUOTA_USAGE_KEY, WB_QUOTA_USAGE_SAVE_DELAY, as
 let wbRouteQueue = Promise.resolve()
 let wbRouteData = null
 const wbRouteTurns = new Map()
-const wbChatActive = new Map()
-const wbChatSessions = new Map()
 const WB_CHAT_AFFINITY_MS = 30 * 60000
 // A pending turn holds a UID until delivery. Only salted turn/session hashes
 // and their owners survive a restart, never an active process or a login check.
@@ -62,14 +60,14 @@ async function wbLoadCliHistory() {
 }
 
 function wbCliRouteReason(route) {
-  const { prefix, turn, conversation, continuation, id, loginAt, revision, only } = route
+  const { turn, conversation, continuation, id, loginAt, revision } = route
   const now = Date.now()
   const recent = entry => entry && now - entry.at < WB_CHAT_AFFINITY_MS
   const matches = entry => entry.id === id && (entry.loginAt || 0) === loginAt && entry.revision === revision
   let sameTurn = false, sameSession = false
-  // An ordinary first turn still uses ordinary routing. Once actual history
-  // is present, dropping the optional header must not hand it to a peer.
-  for (const scope of only || route.history ? ['only|', 'local|'] : ['local|']) {
+  // Both old scopes may own a turn or session. All current local clients
+  // share the same pool whether or not they supplied the optional header.
+  for (const scope of ['only|', 'local|']) {
     const retry = turn && wbCliTurns.get(scope + turn)
     const bound = continuation && conversation && wbCliSessions.get(scope + conversation)
     if ((recent(retry) && !matches(retry)) || (recent(bound) && !matches(bound))) return ''
@@ -77,32 +75,14 @@ function wbCliRouteReason(route) {
     if (recent(bound)) sameSession = true
   }
   for (const slot of wbCliSlots.values()) {
-    if (slot === route || (!only && !route.history && slot.only)) continue
+    if (slot === route) continue
     if (((turn && slot.turn === turn) || (continuation && conversation && slot.conversation === conversation)) && !matches(slot)) return ''
   }
-  if (!only) return sameTurn ? 'same-turn' : sameSession ? 'same-session' : 'local'
-  // Read existing claims even if the other account is now disabled, blocked
-  // or no longer first in the pool. An explicit header cannot take them over.
-  if (turn) for (const mode of WB_ROUTE_MODES) {
-    const ordinary = wbRouteTurns.get(prefix + mode + '|' + turn)
-    if (!recent(ordinary)) continue
-    if (ordinary.id !== id) return ''
-    sameTurn = true
-  }
-  const sessionKey = continuation && conversation && prefix + 'smart|' + conversation
-  const session = sessionKey && wbChatSessions.get(sessionKey)
-  if (sessionKey) {
-    if (recent(session) && (session.id !== id || (session.loginAt || 0) !== loginAt)) return ''
-    for (const slot of wbChatActive.values()) {
-      if (slot.session === sessionKey && slot.id !== id) return ''
-    }
-  }
-  if (sameTurn) return 'same-turn'
-  return sameSession || recent(session) ? 'same-session' : 'cli-only'
+  return sameTurn ? 'same-turn' : sameSession ? 'same-session' : 'cli-only'
 }
 
 function wbRememberCliRoute(map, digest, route) {
-  const key = (route.only ? 'only|' : 'local|') + digest
+  const key = 'only|' + digest
   map.delete(key)
   map.set(key, { id: route.id, loginAt: route.loginAt, revision: route.revision, at: Date.now() })
   if (map.size > 512) map.delete(map.keys().next().value)
@@ -124,16 +104,7 @@ function wbFinishChatSlot(live, result) {
     if (cli.conversation && result.state === 'done' && result.stage === 'complete' && result.status === 200 && wbCliRouteReason(cli)) {
       wbRememberCliRoute(wbCliSessions, cli.conversation, cli)
     }
-    if (cli.only) return
   }
-  const slot = wbChatActive.get(live)
-  if (!slot) return
-  wbChatActive.delete(live)
-  if ((slot.loginAt || 0) < (wbChatLogins.get(slot.id) || 0)) return
-  if (!slot.session || result.state !== 'done' || result.stage !== 'complete' || result.status !== 200) return
-  wbChatSessions.delete(slot.session)
-  wbChatSessions.set(slot.session, { id: slot.id, at: Date.now(), loginAt: slot.loginAt })
-  if (wbChatSessions.size > 512) wbChatSessions.delete(wbChatSessions.keys().next().value)
 }
 const wbChatHealth = new Map()
 let wbChatHealthSeeded = false
@@ -142,7 +113,7 @@ const WB_CHAT_SUCCESS_MS = 2 * 60 * 60000
 // Only completed chats establish a preference. HTML 401 stays diagnostic. Never
 // infer chat health from a catalogue, task, interrupted stream or HTTP 200 alone.
 function wbObserveChat(row) {
-  if (!row || row.cliOnly || !row.accountId || !row.model || row.diagnostic || !String(row.path).endsWith('/chat/completions')) return
+  if (!row || !row.localCLI || !row.accountId || !row.model || row.diagnostic || !String(row.path).replace(/\/$/, '').endsWith('/chat/completions')) return
   if ((row.startedAt || 0) < (wbChatLogins.get(row.accountId) || 0)) return
   const ok = row.status === 200 && row.state === 'done' && row.stage === 'complete'
   if (!ok) return
@@ -158,7 +129,7 @@ function wbObserveChat(row) {
 function wbRouteAtomic(fn) {
   const task = wbRouteQueue.then(async () => {
     if (!wbRouteData) {
-      const saved = await wbStoreGet('routing-state', {})
+      const saved = await wbStoreGet('routing-state', {}, true)
       wbRouteData = { blocks: saved.blocks || {}, cursors: {}, catalogs: saved.catalogs || {}, speed: saved.speed || {}, capAliases: saved.capAliases || {}, quotaResets: saved.quotaResets || {} }
     }
     return fn(wbRouteData)
@@ -556,7 +527,7 @@ function wbQuotaActiveBlockFor(d, account, ids, now) {
   for (const id of ids) {
     const b = d.blocks[account.id + '|' + id]
     if (!b || typeof b !== 'object' || !wbQuotaReason(b.reason)) continue
-    if ((account.loginAt || 0) > (Number(b.loginAt) || 0)) continue
+    if (wbRouteBlockObsolete(account, b)) continue
     if (!b.until || now >= Number(b.until)) continue
     if (!best || Number(b.until) > Number(best.until)) best = b
   }
@@ -638,7 +609,7 @@ async function wbRouteApplyQuotaReserves(d, accounts, site, model, now, seedAcco
     let occupied = false
     for (const id of ids.concat([win.model])) {
       const existing = d.blocks && d.blocks[a.id + '|' + id]
-      if (existing && typeof existing === 'object' && (!existing.until || Number(existing.until) > now) && (a.loginAt || 0) <= (Number(existing.loginAt) || 0)) { occupied = true; break }
+      if (existing && typeof existing === 'object' && (!existing.until || Number(existing.until) > now) && !wbRouteBlockObsolete(a, existing)) { occupied = true; break }
     }
     if (occupied) continue
     const state = wbQuotaAccountState(a, win, usage, d, now)
@@ -708,7 +679,7 @@ function wbQuotaModelLimits(account, usage, routingState, now, names) {
     const b = blocks[key]
     if (!b || typeof b !== 'object') continue
     if (b.until && now >= b.until) continue
-    if ((account.loginAt || 0) > (b.loginAt || 0)) continue
+    if (wbRouteBlockObsolete(account, b)) continue
     const reason = String(b.reason || '')
     if (!['model-quota', 'model-quota-reserve', 'model-offline'].includes(reason)) continue
     seen[model] = true
@@ -773,7 +744,8 @@ async function wbRouteBlock(account, model, refusal, kind) {
     const keyModel = refusal.scope === 'model' ? wbRouteScopeModel(account, model, refusal, aliases) : '*'
     const block = { reason: refusal.reason, until: refusal.until || 0, at: Date.now(), balanceAt: Number((account.credits || {}).at) || 0, loginAt: account.loginAt || 0 }
     if (refusal.resetSource) block.resetSource = refusal.resetSource
-    if (kind) block.kind = String(kind).slice(0, 32)
+    if (account.cliRevision) block.kind = 'codebuddy'
+    else if (kind) block.kind = String(kind).slice(0, 32)
     if (refusal.scope === 'model' && refusal.reason === 'model-quota' && block.until) {
       const win = wbQuotaWindowFor(account.site, model, aliases)
       if (win) {
@@ -863,7 +835,7 @@ function wbRouteActiveBlocks(routingState, accounts, now) {
       if (!b || typeof b !== 'object') continue
       const model = key.slice(cut + 1)
       if (b.until && now >= b.until) continue
-      if ((a.loginAt || 0) > (b.loginAt || 0)) continue
+      if (wbRouteBlockObsolete(a, b)) continue
       const bal = a.credits || {}
       if (b.reason === 'balance-exhausted' && bal.at > b.balanceAt && bal.at >= b.at && bal.total > 0) continue
         // kind tags the record (e.g. 'image' / 'video') so the panel can show only the real catalogue models.
@@ -905,7 +877,7 @@ function wbRouteCheckBlocked(d, a, model, now) {
     if (!b) continue
     const balance = a.credits || {}
     const recovered = b.reason === 'balance-exhausted' && balance.at > b.balanceAt && balance.at >= b.at && balance.total > 0
-    if ((b.until && now >= b.until) || recovered || (a.loginAt || 0) > (b.loginAt || 0)) { delete d.blocks[key]; changed = true; continue }
+    if ((b.until && now >= b.until) || recovered || wbRouteBlockObsolete(a, b)) { delete d.blocks[key]; changed = true; continue }
     return { block: b, changed: changed }
   }
   return { block: null, changed: changed }
@@ -958,23 +930,49 @@ function wbRouteAccountEnabled(routing, id) {
   return !opt || opt.enabled !== false
 }
 
-/** Boot normalization: accounts whose sign-in was revoked upstream get persistent routing off. */
-async function wbNormalizeRevokedAccounts() {
-  try {
-    const accounts = await wbListAccounts()
-    for (const a of accounts) {
-      if (!a || !a.expired) continue
-      if (!wbRevokedReason(String(a.expiredReason || '') + ' ' + String(a.lastError || ''))) continue
-      const prefs = await wbLoadPrefs()
-      const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
-      if (opt && opt.enabled === false && opt.autoDisabled === true) continue
-      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked')
-    }
-  } catch (e) {
-    console.error('normalize revoked accounts: ' + (e && e.message))
-  }
+// Legacy WorkBuddy expiry and automatic revocation are not CLI login events.
+// A manual off switch and real account/model limits still apply.
+async function wbNormalizeRevokedAccounts() {}
+
+function wbCliRouteEnabled(routing, id) {
+  return wbRouteAccountEnabled(routing, id) || routing?.accounts?.[id]?.autoDisabled === true
 }
 
+function wbCliRouteAccount(a, binding) {
+  const credits = a.credits
+  const authorizedAt = binding.authorizedAt || 0
+  // An old WorkBuddy balance is not evidence about a fresh CLI login. Never
+  // treat a missing observation as zero, or keep an old balance forever.
+  const age = Date.now() - (credits?.at || 0)
+  const fresh = Number.isFinite(credits?.total) && (!authorizedAt || credits.at > authorizedAt) &&
+    (!credits.at || (age >= 0 && age < WB_CATALOG_TTL_MS))
+  return { id: a.id, uid: a.uid, site: a.site, name: wbScrubText(a.name || 'CodeBuddy', a),
+    createdAt: a.createdAt, loginAt: a.loginAt, cliRevision: binding.revision, authorizedAt,
+    credits: fresh ? credits : null }
+}
+
+function wbRouteBlockObsolete(a, b) {
+  if (!a.cliRevision) return (a.loginAt || 0) > (b.loginAt || 0)
+  if (['revoked', 'authentication', 'chat-gateway'].includes(b.reason)) return true
+  if (b.reason === 'balance-exhausted' && !b.until && a.authorizedAt && a.authorizedAt > (b.at || 0)) return true
+  return false
+}
+
+function wbCliPool(accounts, grants) {
+  const counts = new Map()
+  for (const a of accounts) if (a.site === 'workbuddy') counts.set(a.uid, (counts.get(a.uid) || 0) + 1)
+  const valid = new Map(grants.map(g => [g.id, g]))
+  return accounts.filter(a => counts.get(a.uid) === 1 && wbCliMatches(valid.get(a.id), a))
+    .map(a => ({ account: wbCliRouteAccount(a, valid.get(a.id)), binding: valid.get(a.id) }))
+}
+
+function wbCliNeeds(body) {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  return {
+    tools: !!body.tools?.length || messages.some(m => m?.role === 'tool' || m?.tool_calls?.length),
+    images: messages.some(m => Array.isArray(m?.content) && m.content.some(part => ['image_url', 'image', 'input_image'].includes(part?.type))),
+  }
+}
 
 
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
@@ -991,14 +989,16 @@ function wbRouteDefaultSite(all, p) {
 
 async function wbRouteSelect(body, path, tried, turnKey, opts) {
   const options = opts || {}
-  const cli = options.cliOnly
+  const cli = options.chat === true || options.cliOnly === true || /^\/v1\/(?:cn\/|intl\/)?chat\/completions\/?$/.test(path)
   const picked = await wbForwardPick(body, path)
   // Media / speech / embedding identifiers (workbuddy:hunyuan-image-alpha, workbuddy:bge-m3,
   // plain video model ids) are not chat models: they skip the chat catalogue checks.
   const synthetic = options.ignoreCatalog === true || !wbChatModelLike(picked.model)
   return wbRouteAtomic(async (d) => {
-    const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
-    if (options.chat && !cli) {
+    const [all, prefs, grants] = cli
+      ? await Promise.all([wbCliAccountRows().then(rows => rows.accounts), wbStoreGet(WB_PREFS_KEY, null, true).then(wbNormalizePrefs), wbCliGrants()])
+      : await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    if (cli) {
       wbChatLogins = new Map(all.map(a => [a.id, a.loginAt || 0]))
       if (!wbChatHealthSeeded) {
         const rows = await wbLiveSeedRows().catch(() => [])
@@ -1008,52 +1008,42 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     }
     const p = prefs.routing, now = Date.now()
     // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
-    const site = picked.siteId || wbRouteDefaultSite(all, p)
+    const site = picked.siteId || (cli ? 'workbuddy' : wbRouteDefaultSite(all, p))
     const model = picked.model, candidates = [], skips = []
     let pool = all.filter(a => a.site === site)
     const routes = new Map()
-    if (cli || (options.cliGrants && options.chat && site === 'workbuddy')) {
+    if (cli) {
       const conflict = { siteId: site, model, cliConflict: true, trace: { mode: p.mode, reason: 'cli-conflict', candidates: 0, skips, attempts: [] } }
-      if (!options.chat || site !== 'workbuddy' || (cli && synthetic)) return conflict
+      if (site !== 'workbuddy' || synthetic || !grants.length) return conflict
       await wbLoadCliHistory()
-      const grants = new Map(options.cliGrants.map(g => [g.id, g]))
-      const counts = new Map()
-      for (const a of pool) counts.set(a.uid, (counts.get(a.uid) || 0) + 1)
-      const original = pool
-      pool = pool.filter(a => {
-        const binding = grants.get(a.id)
-        if (cli && (!binding || (p.mode === 'manual' && p.manual[site] !== a.id))) return false
-        if (binding && (counts.get(a.uid) !== 1 || !wbCliMatches(binding, a))) return false
-        const route = { prefix: site + '|' + model + '|', only: !!cli, turn: turnKey, conversation: options.conversation,
-          continuation: options.continuation || !!body.conversation_id, history: options.continuation,
-          id: a.id, loginAt: a.loginAt || 0, revision: binding?.revision }
+      pool = []
+      for (const { account: a, binding } of wbCliPool(all, grants)) {
+        if (p.mode === 'manual' && p.manual[site] !== a.id) continue
+        const route = { turn: turnKey, conversation: options.conversation,
+          continuation: options.continuation || !!body.conversation_id,
+          id: a.id, loginAt: a.loginAt || 0, revision: binding.revision }
         const reason = wbCliRouteReason(route)
-        if (!reason) return false
-        if (binding) routes.set(a.id, { binding, route, reason })
-        return true
-      })
-      if (!pool.length && (cli || original.length)) return conflict
-    }
-    const smartChat = options.chat && !cli && p.mode === 'smart'
-    const busy = new Map()
-    if (smartChat) {
-      // Re-selection after a safe quota refusal releases only this request's slot.
-      wbChatActive.delete(options.live)
-      for (const slot of wbChatActive.values()) busy.set(slot.id, (busy.get(slot.id) || 0) + 1)
+        if (!reason) continue
+        routes.set(a.id, { binding, route, reason })
+        pool.push(a)
+      }
+      if (!pool.length) return conflict
     }
     let next = 0, routeDirty = false
     // Per-model quota reserve: if local usage reached 95% of a measured model window, keep the
     // last 5% by resting that model on that account until the window resets (persisted block).
-    if (await wbRouteApplyQuotaReserves(d, pool, site, model, now, options.cliGrants ? all : pool)) routeDirty = true
+    if (await wbRouteApplyQuotaReserves(d, pool, site, model, now, cli ? all : pool)) routeDirty = true
     // Shared context stats when the caller already counted them (never scan a big body twice).
     const ctx = synthetic ? null : options.context !== undefined ? options.context : wbContextStats(body), needed = (ctx ? ctx.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0)
     const cliBusy = routes.size && new Set([...wbCliSlots.values()].map(slot => slot.id))
+    const needs = cli && wbCliNeeds(body)
     for (const a of pool) {
       const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1 }
       const cat = d.catalogs[a.id]
-      const known = !synthetic && cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
-      const row = known && known.find((m) => m.id === model)
-      // Only real catalogue facts: context window from /v3/config; no user supplied values.
+      const correct = cat && (cli ? cat.cliRevision === a.cliRevision : cat.identity === wbIdentityOf(a))
+      const known = !synthetic && correct && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
+      const row = known && known.find(m => m.id === model)
+      const unsupported = cli && row && ((needs.images && row.supportsImages === false) || (needs.tools && row.supportsToolCall === false))
       const capacity = synthetic ? 0 : (row && row.contextWindow) || 0
       const checked = wbRouteCheckBlocked(d, a, model, now)
       if (checked.changed) routeDirty = true
@@ -1062,15 +1052,19 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       // API-key accounts have no known balance and no chat catalogue.
       const keyAccount = wbIsKeyAccount(a)
       // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
-      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : balance !== null && balance < WB_BALANCE_RESERVE ? 'balance-reserve' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      const enabled = cli ? wbCliRouteEnabled(p, a.id) : opt.enabled
+      const reason = a.expired ? 'expired' : !enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' :
+        !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : balance !== null && balance < WB_BALANCE_RESERVE ? 'balance-reserve' :
+        (!synthetic && known && !row) || unsupported ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' :
+        p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
       if (reason || (routes.has(a.id) && cliBusy.has(a.id))) {
         skips.push({ account: a.name || a.id, reason: reason || 'cli-busy', until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
         continue
       }
       const expiry = a.credits && (a.credits.soonest > now ? a.credits.soonest : a.credits.resets > now ? a.credits.resets : 0) || 0
-      const recent = smartChat && wbChatHealth.get(JSON.stringify([a.id, model]))
-      const health = recent && recent.until > now && recent.start >= (a.loginAt || 0) ? recent : null
+      const recent = cli && p.mode === 'smart' && wbChatHealth.get(JSON.stringify([a.id, model]))
+      const health = recent && recent.until > now && recent.start >= (a.authorizedAt || a.loginAt || 0) ? recent : null
       const speed = d.speed[a.id + '|' + model]
       const promo = row ? wbLivePromoOf(row.promos, now) : null
       // Official catalogue facts only: credit multiplier (`rate`) as the price proxy,
@@ -1098,7 +1092,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     if (cli && !candidates.length) {
       trace.reason = skips[0]?.reason || 'no-candidates'
       const label = { disabled: '账号已禁用', 'model-unavailable': '模型不可用', 'context-too-small': '上下文超过模型限制' }[trace.reason] || wbRouteReasonLabel(trace.reason)
-      return { siteId: site, model, trace, error: '本机 CLI 绑定账号暂不可用（' + label + '），未发送聊天。', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
+      return { siteId: site, model, trace, error: '本机 CodeBuddy 账号暂不可用（' + label + '），未发送聊天。', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
     }
     if (!candidates.length) return { siteId: site, model, trace, error: '没有可用账号，请登录或刷新受限账号 / No available account; sign in or refresh restricted accounts', retryAfter: next ? Math.max(1, Math.ceil((next - now) / 1000)) : 0 }
     const scope = options.scopeModel || model
@@ -1113,20 +1107,14 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     for (const [k, v] of wbRouteTurns) if (now - v.at > WB_CHAT_AFFINITY_MS) wbRouteTurns.delete(k)
     const stickyKey = key + '|' + turnKey
     const sticky = !cli && turnKey && wbRouteTurns.get(stickyKey)
-    const session = smartChat && options.conversation && key + '|' + options.conversation
-    const bound = session && options.continuation && wbChatSessions.get(session)
     // A client's retry of the refused turn must not transfer its payload to a peer.
     let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
     if (chosen) trace.reason = 'same-turn'
-    if (!chosen && bound && now - bound.at < WB_CHAT_AFFINITY_MS) {
-      chosen = candidates.find(c => c.a.id === bound.id && c.a.loginAt === bound.loginAt)
-      if (chosen) trace.reason = 'same-session'
-    }
     if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
     if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
     if (!chosen) {
       switch (p.mode) {
-        case 'smart': candidates.sort((a, b) => (busy.get(a.a.id) || 0) - (busy.get(b.a.id) || 0) || Number(b.healthy) - Number(a.healthy) || smart(a, b)); break
+        case 'smart': candidates.sort((a, b) => Number(b.healthy) - Number(a.healthy) || smart(a, b)); break
         case 'drain': candidates.sort(smart); break
         case 'usage': candidates.sort((a, b) => asc(a.balance === null ? null : -a.balance, b.balance === null ? null : -b.balance) || order(a, b)); break
         case 'pace': case 'pace-drain': candidates.sort((a, b) => asc(a.pace === null ? null : -a.pace, b.pace === null ? null : -b.pace) || smart(a, b)); break
@@ -1166,10 +1154,9 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     cursor.current = chosen.a.id
     const local = routes.get(chosen.a.id)
     if (local) {
-      if (local.reason !== 'local') trace.reason = local.reason
+      trace.reason = local.reason
       if (!tried.size && options.live?.state === 'running') wbCliSlots.set(options.live, local.route)
     }
-    if (smartChat && options.live?.state === 'running') wbChatActive.set(options.live, { id: chosen.a.id, session, loginAt: chosen.a.loginAt })
     if (!cli && turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
     while (Object.keys(cursors).length > 256) delete cursors[Object.keys(cursors)[0]]
     return { account: chosen.a, siteId: site, model, trace, ...(local ? { cliRoute: local.route, cliBinding: local.binding } : {}) }
@@ -1177,7 +1164,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
 }
 
 async function wbRouteSpeed(account, model, live, usage, success) {
-  if (!success || !live || live.cliOnly || !live.stream || !(usage.completion_tokens > 0)) return
+  if (!success || !live || !live.stream || !(usage.completion_tokens > 0)) return
   if (!(live.tFirstByteMs >= 0) || !(typeof live.tPreparedMs === 'number') || !(typeof live.durationMs === 'number')) return
   return wbRouteAtomic(async (d) => {
     const key = account.id + '|' + model

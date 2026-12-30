@@ -133,7 +133,10 @@ func (a *app) event(id, ev string, listen, upstream string, port int, errText st
 
 func (a *app) handle(req protocol.Request) {
 	switch protocol.CanonicalType(req.Type) {
-	case "clilogin", "cliforget", "clicheck", "cliopen", "clipart", "clisend", "cliread", "clicancel":
+	case "cliavailable":
+		_, _, err := cliInstall()
+		a.reply(req.ID, true, cliReply{Ready: err == nil}, "")
+	case "clilogin", "cliforget", "clicheck", "clicatalog", "cliopen", "clipart", "clisend", "cliread", "clicancel":
 		a.handleCLI(req, startCodeBuddy)
 	case "ping":
 		a.reply(req.ID, true, map[string]any{"pong": true, "version": version}, "")

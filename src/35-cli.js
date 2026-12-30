@@ -1,23 +1,21 @@
-// Optional local text transport. Only the account panel can create grants.
-// Keep them outside account records, exports, identities and preferences.
+// Local CodeBuddy transport. Authorizations stay outside account records,
+// exports, provider settings and every public snapshot.
 'use strict'
 
 const WB_WINDOWS_CLI_KEY = 'windows-cli-chat'
 const wbCliActive = new Map()
 const wbCliStatus = new Map()
-const wbCliChanging = new Map()
 
 const WB_CLI_FAILURES = {
-  required: [409, '需要本机直连国内聊天和有效的 Windows CLI 绑定。手选账号、同轮或续轮已有冲突时不会发送聊天。'],
+  required: [409, '需要本机直连和已登录的国内 CodeBuddy 账号。请检查手选账号与会话归属。'],
   unavailable: [503, '无法启动本机 CodeBuddy CLI 2.192.0，请检查 Windows x64、Node.js 和 Kettu 安装。'],
-  login: [401, 'CodeBuddy CLI 未登录或登录失效。独立登录请在账号卡片重新授权，默认登录请在官方 CLI 登录国内站。'],
-  mismatch: [401, '本机 CLI 登录与所选国内个人账号不符，请核对账号后重新启用。'],
-  changed: [409, '本机 CLI 绑定或账号已变更，请停用后重新核验。'],
-  bound: [409, '该账号或默认登录已绑定。添加其他账号请使用独立登录。'],
-  cleanup: [503, '已停止此账号的 CLI 聊天。未能清除独立登录，请重试撤销。'],
-  store: [503, '无法读取或保存本机 CLI 绑定，请稍后重试。'],
-  invalid: [400, '本机 CLI 需要完整的纯文字消息历史，并以用户消息结束。'],
-  tools: [400, '本机 CLI 仅支持纯文字聊天，不支持工具、附件或生成参数。请显式使用 /v1/chat/completions 或停用本机 CLI。'],
+  login: [401, '请在账号页登录 CodeBuddy 国内个人账号。'],
+  mismatch: [401, 'CodeBuddy 登录与所选国内个人账号不符，请核对账号后重试。'],
+  changed: [409, 'CodeBuddy 账号或登录已变更，请重新检查后再试。'],
+  cleanup: [503, '本机 CodeBuddy 登录清理未完成，请重试。'],
+  store: [503, '无法读取或保存本机 CodeBuddy 账号，请稍后重试。'],
+  invalid: [400, '本机 CodeBuddy 请求无效，请检查消息历史和参数。'],
+  tools: [400, '当前 CodeBuddy 会话不支持此消息格式或生成参数。'],
   activity: [502, '本机 CLI 返回了禁止的工具活动或控制请求，本轮已停止。'],
   denied: [403, '本机 CLI 拒绝了工具权限请求，本轮已停止。'],
   model_changed: [502, '本机 CLI 响应模型与所选模型不一致。'],
@@ -48,22 +46,28 @@ function wbCliFailure(error) {
   return wbErrorResponse(error.status, error.message, meta)
 }
 
+function wbCliUID(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\s\x00-\x1f\x7f-\x9f]/.test(value) && wbForwardBytes(value) <= 256
+}
+
 function wbCliEligible(a) {
-  return !!(a && a.id && a.site === 'workbuddy' && !a.enterpriseId && !wbIsKeyAccount(a) &&
-    typeof a.uid === 'string' && a.uid && a.uid === a.uid.trim() && a.uid.length <= 256)
+  return !!(a && a.id && a.site === 'workbuddy' && !a.enterpriseId && !wbIsKeyAccount(a) && wbCliUID(a.uid))
+}
+
+function wbCliSameAccount(binding, a) {
+  return !!(binding && wbCliEligible(a) && binding.id === a.id && binding.site === a.site && binding.uid === a.uid &&
+    binding.loginAt === (a.loginAt || 0) && binding.createdAt === (a.createdAt || 0))
 }
 
 function wbCliMatches(binding, a) {
-  return !!(binding && !binding.revoked && typeof binding.revision === 'string' && /^[0-9a-f]{32}$/.test(binding.revision) &&
-    wbCliEligible(a) && !a.expired && binding.id === a.id && binding.site === a.site &&
-    binding.uid === a.uid && binding.loginAt === (a.loginAt || 0) && binding.createdAt === (a.createdAt || 0))
+  return wbCliSameAccount(binding, a) && !binding.revoked && typeof binding.revision === 'string' && /^[0-9a-f]{32}$/.test(binding.revision)
 }
 
-// Only the local China provider path opts in. Never infer loopback from a
-// missing address, a LAN access key, or an untrusted forwarded header.
+// Only local China and unqualified provider URLs. A LAN key, blank address,
+// or unverified forwarded address never grants access to a CLI login.
 function wbCliLocal(event, directOnly = false) {
   const local = ip => typeof ip === 'string' && /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1)$/i.test(ip)
-  if (!/^\/v1\/cn\/chat\/completions\/?$/.test(event.path) || !local(event.from)) return false
+  if (!/^\/v1\/(?:cn\/)?(?:chat\/completions|models)\/?$/.test(event.path) || !local(event.from)) return false
   const proxied = Object.keys(event.headers || {}).some(k => /^(?:x-wb-relay-secret|x-real-ip|x-forwarded-for|forwarded)$/i.test(k))
   return !proxied || (!directOnly && wbLoopReverseActive() && local(wbReverseRealFrom(event)))
 }
@@ -74,9 +78,11 @@ async function wbCliGrants() {
     if (saved === null || saved === false) return []
     // 0.5.18 stored just the default login. Never infer another default
     // from a missing or malformed independent profile.
-    if (typeof saved.id === 'string' && saved.id && saved.independent === undefined) return [saved]
+    const valid = g => typeof g?.id === 'string' && g.id && g.site === 'workbuddy' && wbCliUID(g.uid) &&
+      typeof g.revision === 'string' && /^[0-9a-f]{32}$/.test(g.revision)
+    if (valid(saved) && saved.independent === undefined && !saved.grants) return [saved]
     const grants = saved.grants
-    if (Array.isArray(grants) && grants.every(g => typeof g?.id === 'string' && g.id && typeof g.independent === 'boolean') &&
+    if (Array.isArray(grants) && grants.every(g => valid(g) && typeof g.independent === 'boolean') &&
         grants.filter(g => !g.independent).length <= 1 && new Set(grants.map(g => g.id)).size === grants.length &&
         new Set(grants.map(g => g.uid)).size === grants.length && new Set(grants.map(g => g.revision)).size === grants.length) return grants
   } catch (e) {}
@@ -102,25 +108,27 @@ function wbCliProfile(binding) {
 // Two rows for the same domestic uid are ambiguous even if names differ.
 async function wbCliVerify(binding, model) {
   try {
-    const ids = await wbStoreGet('account-index', [], true)
-    const rows = await Promise.all(ids.map(id => wbLoadAccount(id, true)))
-    const matches = rows.filter(a => a && a.site === binding.site && a.uid === binding.uid)
+    // An already running catalogue read owns the same CLI login. Let it exit
+    // before opening the chat, then verify ownership again on the latest data.
+    if (model) await wbCliCatalogReads.get(binding.revision)?.catch(() => {})
+    const { accounts } = await wbCliAccountRows()
+    const matches = accounts.filter(a => a.site === binding.site && a.uid === binding.uid)
     if (matches.length !== 1 || !wbCliMatches(binding, matches[0])) throw wbCliError('changed')
+    const grant = (await wbCliGrants()).find(g => g.id === binding.id)
+    if (!wbCliMatches(grant, matches[0]) || grant.revision !== binding.revision || !!grant.independent !== !!binding.independent) throw wbCliError('changed')
     if (model) {
-      const grant = (await wbCliGrants()).find(g => g.id === binding.id)
       const routing = wbNormalizePrefs(await wbStoreGet(WB_PREFS_KEY, null, true)).routing
-      if (!wbCliMatches(grant, matches[0]) || grant.revision !== binding.revision || !!grant.independent !== !!binding.independent ||
-          !wbRouteAccountEnabled(routing, binding.id) || (routing.mode === 'manual' && routing.manual.workbuddy !== binding.id)) throw wbCliError('changed')
-      const balance = matches[0].credits?.total
-      if ((Number.isFinite(balance) && balance < WB_BALANCE_RESERVE) ||
-          await wbRouteAtomic(d => wbRouteBlocked(d, matches[0], model, Date.now()))) throw wbCliError('restricted')
+      if (!wbCliRouteEnabled(routing, binding.id) || (routing.mode === 'manual' && routing.manual.workbuddy !== binding.id)) throw wbCliError('changed')
+      const current = wbCliRouteAccount(matches[0], grant)
+      if ((Number.isFinite(current.credits?.total) && current.credits.total < WB_BALANCE_RESERVE) ||
+          await wbRouteAtomic(d => wbRouteBlocked(d, current, model, Date.now()))) throw wbCliError('restricted')
     }
   } catch (e) { throw wbCliError(e.cliCode || 'store') }
 }
 
 async function wbCliCall(type, fields, timeout) {
   let value
-  if (!['cliCheck', 'cliLogin', 'cliForget'].includes(type) && !wbNativeRunning()) throw wbCliError('unavailable')
+  if (!['cliCheck', 'cliLogin', 'cliCatalog', 'cliForget'].includes(type) && !wbNativeRunning()) throw wbCliError('unavailable')
   try { value = await wbNativeRequest(type, fields, timeout) }
   catch (e) { throw wbCliError(e.code === 'native_timeout' ? 'timeout' : 'unavailable') }
   if (!value || typeof value !== 'object') throw wbCliError('protocol')
@@ -135,27 +143,14 @@ async function wbCliCall(type, fields, timeout) {
 }
 
 function wbCliCancel(key) {
-  if (wbNativeRunning()) wbNativeRequest('cliCancel', { key }, 2000).catch(() => {})
+  if (wbNativeRunning()) return wbNativeRequest('cliCancel', { key }, 2000).catch(() => {})
 }
 
 function wbCliAccountChanged(id, account) {
-  const pending = wbCliChanging.get(id)
-  if (pending && (!account || (pending.binding && !wbCliMatches(pending.binding, account)))) {
-    pending.cancelled = true
-    if (pending.key) wbCliCancel(pending.key)
-  }
+  wbCodeBuddyAccountChanged(id, account)
   for (const job of wbCliActive.values()) {
     if (job.binding.id === id && !wbCliMatches(job.binding, account)) job.close()
   }
-}
-
-function wbCliPublic(a, grants) {
-  const grant = grants?.find(g => g.id === a.id)
-  if (!grant && !wbCliEligible(a)) return null
-  const change = wbCliChanging.get(a.id)
-  const status = !grant ? '' : grant.revoked ? 'cleanup' : !wbCliMatches(grant, a) ? 'changed' : wbCliStatus.get(grant.revision) || ''
-  return { enabled: !!grant && !grant.revoked, status, other: !grant && !!grants?.some(g => !g.independent),
-    ...(grant?.independent ? { independent: true } : {}), ...(change?.independent && !change.cancelled ? { pending: true } : {}) }
 }
 
 async function wbCliForget(binding) {
@@ -178,47 +173,6 @@ async function wbCliRevoke(id, remove = false) {
     await wbCliForget(grant)
   }
   await wbCliSaveGrants(grants.filter(g => g !== grant), remove)
-}
-
-function wbCliCheckAvailable(grants, binding) {
-  if (grants.some(g => g.id === binding.id || g.uid === binding.uid || g.revision === binding.revision ||
-      (!g.independent && !binding.independent))) throw wbCliError('bound')
-}
-
-async function wbCliConfigure(id, enabled, independent = false) {
-  if (enabled === false) return wbAccountWrite(() => wbCliRevoke(id))
-  if (wbCliChanging.has(id)) throw wbCliError('busy')
-  const change = { independent }
-  wbCliChanging.set(id, change)
-  let created = false
-  try {
-    const a = await wbLoadAccount(id, true)
-    if (enabled !== true || !wbCliEligible(a) || a.expired || a.id !== id) throw wbCliError('mismatch')
-    const key = await wbRandomHex(32)
-    const binding = change.binding = { id, uid: a.uid, site: a.site, loginAt: a.loginAt || 0, createdAt: a.createdAt || 0, revision: key, independent }
-    wbCliCheckAvailable(await wbCliGrants(), binding)
-    await wbCliVerify(binding)
-    if (independent && !wbNativeRunning()) {
-      try { await wbNativeStart() } catch (e) { throw wbCliError('unavailable') }
-    }
-    if (change.cancelled) throw wbCliError('cancelled')
-    change.key = key
-    await wbCliCall(independent ? 'cliLogin' : 'cliCheck', { key, uid: a.uid, site: a.site, ...wbCliProfile(binding) }, independent ? 185000 : 20000)
-    change.key = ''
-    created = independent
-    await wbAccountWrite(async () => {
-      if (change.cancelled) throw wbCliError('cancelled')
-      await wbCliVerify(binding)
-      const grants = await wbCliGrants()
-      wbCliCheckAvailable(grants, binding)
-      await wbCliSaveGrants(grants.concat(binding))
-      wbCliStatus.set(key, 'verified')
-    })
-  } catch (e) {
-    if (change.key) wbCliCancel(change.key)
-    if (created) await wbCliForget(change.binding)
-    throw wbCliError(e.cliCode || 'store')
-  } finally { wbCliChanging.delete(id) }
 }
 
 // Validate before any conversion that could fetch an image, strip a tool call

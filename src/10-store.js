@@ -1,6 +1,5 @@
-// kettu-workbuddy — the plugin's own storage: accounts, pending logins, run state,
-// job record and the user-facing run log. Tokens live only here (plugin storage),
-// never in a view, a log line, a tool result or a notification.
+// Plugin storage. Existing account records are kept across the CLI migration.
+// CodeBuddy manages its own sign-in, outside this store.
 
 'use strict'
 
@@ -10,7 +9,7 @@ async function wbStoreGet(key, fallback, strict = false) {
     return value === null || value === undefined ? fallback : value
   } catch (e) {
     if (strict) throw e
-    console.error('storage.get ' + key + ' failed: ' + (e && e.message))
+    console.error('storage.get failed')
     return fallback
   }
 }
@@ -46,7 +45,7 @@ async function wbStoreSet(key, value, options) {
     if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
-    console.error('storage.set ' + key + ' failed: ' + (e && e.message))
+    console.error('storage.set failed')
     if (WB_STORE_RETRY_KEYS[key]) {
       const prev = wbStoreRetry[key]
       const fails = (prev ? prev.fails : 0) + 1
@@ -124,8 +123,7 @@ function wbLedger(key, delay, load) {
 
 async function wbStoreDel(key) {
   try {
-    await kettu.call('storage.delete', key)
-    return true
+    return await kettu.call('storage.delete', key) !== false
   } catch (e) {
     return false
   }
@@ -142,33 +140,6 @@ async function wbLoadAccount(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
   const a = await wbStoreGet('account:' + id, null, strict)
   return a && typeof a === 'object' && a.id ? a : null
-}
-
-/**
- * When this install has no accounts (a new plugin id from a new install path), adopt the
- * account records of the previous kettu-workbuddy install once. Only account keys are copied;
- * settings and logs are left alone, and nothing is written when an account already exists.
- */
-async function wbAdoptAccountsOnce() {
-  if ((await wbAccountIds()).length) return 0
-  const done = await wbStoreGet('adopt-done', null)
-  if (done && done.at) return 0
-  const res = await wbNativeStateAdopt().catch(() => null)
-  const values = res && res.found && res.values && typeof res.values === 'object' ? res.values : null
-  const ids = values && Array.isArray(values['account-index']) ? values['account-index'].filter((id) => typeof id === 'string' && id) : []
-  if (!ids.length) return 0
-  let copied = 0
-  for (const id of ids) {
-    const account = values['account:' + id]
-    if (!account || typeof account !== 'object') continue
-    if (!await wbStoreSet('account:' + id, account)) continue
-    copied++
-  }
-  if (!copied) return 0
-  if (!await wbStoreSet('account-index', ids)) return 0
-  await wbStoreSet('adopt-done', { at: Date.now(), from: String(res.from || ''), count: copied })
-  await wbLog('已从上一个安装恢复 ' + copied + ' 个账号', 'ok', null)
-  return copied
 }
 
 async function wbListAccounts() {
@@ -215,45 +186,43 @@ function wbUpdateAccount(id, update) {
 
 function wbRemoveAccount(id) {
   return wbAccountWrite(async () => {
+    const ids = await wbStoreGet('account-index', [], true)
+    if (!Array.isArray(ids) || !ids.includes(id)) throw wbCliError('changed')
+    const account = await wbLoadAccount(id, true)
+    if (!account || account.id !== id) throw wbCliError('changed')
+    wbCodeBuddyRemoving(account)
     await wbCliRevoke(id, true)
-    await wbStoreDel('account:' + id)
+    if (!await wbStoreSet('account-index', ids.filter(x => x !== id))) throw wbCliError('store')
+    if (!await wbStoreDel('account:' + id)) {
+      await wbStoreSet('account-index', ids)
+      throw wbCliError('store')
+    }
     await wbStoreDel('tasks:v2:' + id)
     await wbStoreDel('tasks:receipts:' + id)
-    const ids = (await wbAccountIds()).filter((x) => x !== id)
-    await wbStoreSet('account-index', ids)
     // Keep retired tokens in the in-memory redaction set for the remaining lifetime of live rows.
   })
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
-function wbPublicAccount(a) {
+function wbPublicAccount(a, grants = [], accounts) {
+  const codebuddy = wbCodeBuddyStatus(a, grants, accounts)
+  const grant = grants?.find(g => g.id === a.id)
+  const current = codebuddy.enabled ? wbCliRouteAccount(a, grant) : null
   return {
     id: a.id,
     site: a.site,
     isKey: wbIsKeyAccount(a),
-    keyKind: wbIsKeyAccount(a) ? (/^(ck_|pt_)/.test(String(a.key || a.access || '')) ? String(a.key || a.access).slice(0, 2) + '…' : 'key') : '',
-    identity: wbIdentityOf(a),
+    codebuddy,
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
-    name: a.name || a.uid || 'WorkBuddy',
-    uidTail: wbTail(a.uid || '', 6),
-    keyTail: wbIsKeyAccount(a) ? String(a.key || a.access || '').slice(-4) : '',
+    name: wbScrubText(a.name || 'CodeBuddy', a),
+    uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
-    authPaused: wbAuthPaused(a),
-    enterpriseName: a.enterpriseName || '',
-    expired: !!a.expired,
-    expiredReason: a.expired ? String(a.expiredReason || '登录已过期') : '',
-    expiresAt: Number(a.expires) || 0,
-    hasRefresh: !!a.refresh,
+    expired: !codebuddy.enabled,
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
-    credits: a.credits || null,
-    checkin: a.checkin || null,
-    streak: a.streak || null,
-    lastError: a.lastError ? String(a.lastError) : '',
-    lastErrorAt: Number(a.lastErrorAt) || 0,
-    lastRefreshAt: Number(a.lastRefreshAt) || 0,
+    credits: current?.credits ? { total: current.credits.total, at: Number(current.credits.at) || 0 } : null,
   }
 }
 
@@ -312,44 +281,6 @@ async function wbReadLog(limit) {
 
 async function wbClearLog() {
   await wbStoreSet('log', [])
-}
-
-// ---- pending logins ----------------------------------------------------------
-
-async function wbLoginIds() {
-  const ids = await wbStoreGet('login-index', [])
-  return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
-}
-
-async function wbSaveLogin(login) {
-  const ids = await wbLoginIds()
-  if (ids.indexOf(login.id) < 0) {
-    ids.push(login.id)
-    await wbStoreSet('login-index', ids)
-  }
-  await wbStoreSet('login:' + login.id, login)
-}
-
-async function wbLoadLogin(id) {
-  if (typeof id !== 'string' || !id) return null
-  const login = await wbStoreGet('login:' + id, null)
-  return login && typeof login === 'object' && login.id ? login : null
-}
-
-async function wbListLogins() {
-  const ids = await wbLoginIds()
-  const out = []
-  for (const id of ids) {
-    const login = await wbLoadLogin(id)
-    if (login) out.push(login)
-  }
-  return out
-}
-
-async function wbRemoveLogin(id) {
-  await wbStoreDel('login:' + id)
-  const ids = (await wbLoginIds()).filter((x) => x !== id)
-  await wbStoreSet('login-index', ids)
 }
 
 // ---- job record --------------------------------------------------------------

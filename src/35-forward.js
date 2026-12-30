@@ -1529,248 +1529,60 @@ async function wbForwardOpen(url, headers, payload, control) {
 // ---- main chat pipeline -----------------------------------------------------
 
 async function wbForwardChat(event, body, control) {
+  if (!control.cliLocal || control.responses) return wbCliFailure(wbCliError('required'))
   if (!body || !Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
   let picked
   try { picked = await wbForwardPick(body, event.path || '') }
   catch (e) { return wbErrorResponse(e.status || 400, e.message) }
   if (!picked.model) return wbErrorResponse(400, 'model is required')
+  if (picked.siteId === 'workbuddy-ai') return wbCliFailure(wbCliError('required'))
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
-  if (control.cliLocal) {
-    try { control.cliGrants = await wbCliGrants() }
-    catch (e) { wbForwardCountFailure(control.live); return wbErrorResponse(503, wbCliError('store').message) }
+  const { live } = control
+  const fail = code => {
+    wbForwardCountFailure(live)
+    return wbCliFailure(wbCliError(code))
   }
-  const cliOnly = control.cliOnly
-  const noCLI = () => {
-    wbForwardCountFailure(control.live)
-    return wbCliFailure(wbCliError('required'))
-  }
-  if (cliOnly && !control.cliGrants?.length) return noCLI()
-  if (cliOnly) wbLiveUpdate(control.live, { cliOnly: true, stage: 'route' })
+  wbLiveUpdate(live, { cliOnly: true, stage: 'route' })
+  const session = typeof body.conversation_id === 'string' ? body.conversation_id : ''
   const parts = wbTurnParts(body)
-  const chat = control.cliLocal || String(control.live?.path).endsWith('/chat/completions')
-  const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
-  const salt = (await wbLoadState()).salt || ''
-  const turnKey = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
-  const conversation = chat && conversationParts.length ? await wbIdFor('route-session', conversationParts, salt) : ''
-  const continuation = body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool') || (cliOnly && typeof body.conversation_id === 'string' && !!body.conversation_id)
-  const tried = new Set(), attempts = []
-  let fixedBody = body, finalAnswer, initialTrace
-  // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
-  // by routing and the attempt below.
-  const contextStats = wbContextStats(body)
-  for (let n = 0; n < 8; n++) {
-    wbForwardCheck(control)
-    const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation, cliOnly, cliGrants: control.cliGrants }
-    const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
-    wbForwardCheck(control)
-    if (!initialTrace) initialTrace = target.trace
-    const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
-    wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
-    if (!target.account) {
-      if (target.cliConflict) return noCLI()
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
-      wbForwardCountFailure(control.live)
-      if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
-      return answer
-    }
-    const a = target.account, at = Date.now()
-    // The CLI only receives the original selection, never another account's retry.
-    const useCLI = !!target.cliBinding
-    if (cliOnly && (!useCLI || !target.cliRoute)) return noCLI()
-    if (useCLI && finalAnswer) break
-    tried.add(a.id)
-    fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
-    const answer = await wbForwardChatAttempt(event, body, control, target, contextStats)
-    const parsed = wbJsonParse(answer.body || ''), error = parsed.ok && parsed.value && parsed.value.error
-    let refusal = useCLI ? control.cliRefusal : !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
-    if (error && error.code === 'model-unavailable') refusal = { reason: 'model-unavailable', scope: 'model', until: 0, safe: true }
-    if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
-    attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
-    wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    if (useCLI) {
-      if (refusal) wbRouteBlock(a, target.model, refusal).catch(() => {})
-      if (answer.more) wbForwardStats.lastError = ''
-      else wbForwardCountFailure(control.live)
-      return answer
-    }
-    if (answer.status === 401) {
-      if (refusal && refusal.reason === 'rate-limit') await wbRouteBlock(a, target.model, refusal)
-      wbForwardCountFailure(control.live)
-      return answer
-    }
-    if (refusal) {
-      if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
-        if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
-        else delete answer.headers['retry-after']
-      }
-      if (refusal.scope !== 'request') await wbRouteBlock(a, target.model, refusal)
-    }
-    if (answer.more || !refusal || !refusal.safe) { if (!answer.more) wbForwardCountFailure(control.live); else wbForwardStats.lastError = ''; return answer }
-    finalAnswer = answer
-  }
-  wbForwardCountFailure(control.live)
-  return finalAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
-}
-
-async function wbForwardChatAttempt(event, body, control, target, sharedContext) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return wbErrorResponse(400, 'Send a JSON object such as {"model": "...", "messages": [...]}')
-  if (!Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
-  if (!target.model) return wbErrorResponse(400, 'model is required (use "<model id>", or "workbuddy:<id>" / "workbuddy-ai:<id>" to pick the build)')
-  const requestIdentity = wbIdentityOf(target.account)
-  const site = wbForwardSite(target.account)
-  // Counts only: wbContextStats returns token estimates per category, never message text.
-  const context = sharedContext !== undefined ? sharedContext : wbContextStats(body)
-  wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
-  if (target.cliBinding) return wbCliChat(event, body, control, target)
-  const state = await wbLoadState()
-  const salt = state.salt || ''
-  const chat = JSON.parse(JSON.stringify(body))
-  // Do not forward upstream-private extensions supplied by callers.
-  delete chat.extra_vars
-  chat.model = target.model
-  chat.stream = true // WorkBuddy only serves streamed chats
-
-  // prepared(): systemOn → fitTools → toolChoiceOn, in the official plugin's order.
-  await wbSystemOn(chat)
-  const toolNames = wbFitTools(chat).names
-  wbFitToolChoice(chat)
-  // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
-  let catalog = null
+  const conversationParts = wbConversationParts(body, session)
+  const salt = (await wbLoadState()).salt
+  const turn = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
+  const conversation = conversationParts.length ? await wbIdFor('route-session', conversationParts, salt) : ''
+  const continuation = !!session || body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool')
+  const context = wbContextStats(body)
+  let target
   try {
-    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true, optionalCatalog: true })
-    const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
-    await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))
-    const cli = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
-    if (cli && Array.isArray(cli.models) && !cli.models.includes(target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
-    const row = rows.find((m) => m.id === target.model)
-    if (row && row.contextWindow > 0 && (context ? context.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0) > row.contextWindow) return wbErrorResponse(409, 'Known model context is too small', { code: 'context-too-small' })
-    // Read default efforts and real display names off the config when present.
-    const models = (cfg && cfg.models) || []
-    const ids = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
-    if (ids && Array.isArray(ids.models)) {
-      catalog = ids.models.map((id) => {
-        const d = models.find((m) => m && m.id === id) || {}
-        const r = d.reasoning || {}
-        const efforts = Array.isArray(r.supportedEfforts) ? r.supportedEfforts : r.effort ? [r.effort] : []
-        return { id: id, name: d.name || id, reasoning: efforts.length > 0, defaultEffort: r.defaultEffort || (efforts.length ? efforts[0] : '') }
-      })
-    }
-  } catch (e) {
-    // No catalogue: keep the requested settings without a static model table.
-  }
-  wbForwardCheck(control)
-  if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
-  // Prompt-cache hint of the built-in CLI / desktop compat profile (vscode keeps its body as sent).
-  if (requestIdentity !== 'vscode' && chat.cache_retention === undefined) chat.cache_retention = 'long'
-  // tPreparedMs: routing + body preparation finished, elapsed ms from startedAt.
-  wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live) }, target.account)
-
-  let account = target.account
-  let res
-  let renewed = false
-  let headers = {}
-  let identityIds
-  const wantStream = body.stream !== false
-  for (;;) {
-    try {
-      account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
-    } catch (e) {
-      wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
-      await wbNoteAccountError(account, e)
-      return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id), wbSignInGone(e) ? { code: 12153 } : {})
-    }
-    wbForwardStats.lastAccount = account.name || account.id
     wbForwardCheck(control)
-    const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), salt)
-    identityIds = ids
-    headers = await wbForwardChatHeaders(site, account, ids, chat.model)
-    const payload = JSON.stringify(chat)
-    const sendHeaders = Object.assign({}, headers)
-    try {
-      wbLiveUpdate(control.live, { stage: 'open' }, account)
-      res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', sendHeaders, payload, control)
-    } catch (e) {
-      // A transport failure is not an HTTP error response. Replaying it through
-      // fetch could bill a second chat and hide the original stage of failure.
-      if (control && control.cancelled) return wbErrorResponse(504, 'WorkBuddy 响应头等待超时')
-      wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
-      await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
-      return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
-    }
-    if (res.status === 401) {
-      const body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
-      res = { status: 401, headers: res.headers || {}, body: body }
-      if (!wbRouteHeader(res.headers, 'retry-after') && wbCanRenewChallenge(res.headers, body)) {
-        if (!renewed && account.refresh) {
-          renewed = true
-          try {
-            const fresh = await wbEnsureFresh(account, { force: true })
-            if (wbRecoveredAccess(account, fresh)) {
-              account = Object.assign({}, fresh, { identity: requestIdentity })
-              continue
-            }
-          } catch (e) {
-            wbForwardStats.lastError = wbScrubText(e.message, account).slice(0, 200)
-            return wbUpstreamError(401, res.headers, body || e.message, account)
-          }
-        }
-        if (renewed && !site.ai) await wbPauseAccountAuth(account, 'invalid_token', '上游拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
-      }
-    }
-    break
-  }
-  if (res.status >= 400) {
-    let text = ''
-    if (res.handle) {
-      try {
-        text = await wbForwardReadAll(res.handle, 256 * 1024)
-      } catch (e) {
-        text = typeof res.body === 'string' ? res.body : ''
-      }
-    } else {
-      text = typeof res.body === 'string' ? res.body : ''
-    }
-    // The official loader's 400 retries: 11159 signature drop, comma passthrough,
-    // system-as-user, tool-result ordering.
-    if (res.status === 400) {
-      let retried = null
-      if (WB_BAD_SIGNATURE.test(text) && chat.messages) retried = wbDropUnsignedThinking(chat)
-      if (!retried && WB_REFUSED.test(text)) {
-        if (wbCommaPausedOn(chat, new Set())) retried = JSON.stringify(chat)
-        if (!retried) {
-          const sysKey = wbSystemKey(chat)
-          if (sysKey && wbSystemAsUserOn(chat)) retried = JSON.stringify(chat)
-        }
-      }
-      if (!retried && WB_AFTER_TOOLS_REFUSED.test(text) && wbReplyAfterToolsOn(chat)) retried = JSON.stringify(chat)
-      if (retried) {
-        const h2 = wbIdentityOf(account) === 'desktop' ? Object.assign({}, headers) : await wbForwardChatHeaders(site, account, identityIds, chat.model)
-        headers = h2
-        try {
-          const again = await wbForwardOpen(site.endpoint + '/v2/chat/completions', h2, retried, control)
-          res = again
-          text = again.status >= 400 ? await wbForwardReadAll(again.handle, 256 * 1024) : ''
-        } catch (e) {
-              return wbErrorResponse(e.status || 502, 'WorkBuddy 重发失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
-        }
-      }
-    }
-    if (res.status >= 400) {
-      if (res.status === 401 && wbGatewayHtml(res.headers, text)) text = 'WorkBuddy 网关拒绝请求（HTTP 401 HTML）'
-      wbForwardStats.lastError = wbScrubText(text, account).slice(0, 200)
-      const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
-      if (refusal && refusal.revoked) await wbMarkExpired(account, 'refresh token revoked')
-      await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
-      return wbUpstreamError(res.status, res.headers || {}, text, account)
-    }
-  }
+    target = await wbRouteSelect(body, event.path, new Set(), turn, { chat: true, context, conversation, continuation, live })
+  } catch (e) { return fail(control.cancelled ? 'timeout' : e.cliCode || 'store') }
   wbForwardCheck(control)
-  wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-  const messageId = headers['X-Conversation-Message-ID']
-  const responses = control.responses ? wbResponsesOutput(chat.model, messageId, wantStream, toolNames) : null
-  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, messageId, site, chat.model, control.live, responses)
+  const { trace, account, model, siteId } = target
+  wbLiveUpdate(live, { routing: trace, site: siteId, model })
+  if (target.cliConflict || (account && (!target.cliBinding || !target.cliRoute))) return fail('required')
+  if (!account) {
+    const restricted = trace.skips.some(s => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(s.reason))
+    const answer = wbErrorResponse(restricted ? 429 : 503, target.error)
+    if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
+    wbForwardCountFailure(live)
+    return answer
+  }
+  const at = Date.now()
+  wbLiveUpdate(live, { requestedModel: body.model, accountName: account.name, uidTail: wbTail(account.uid, 6),
+    messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false,
+    maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, context }, account)
+  // A prompt is sent exactly once, through the selected verified CLI login.
+  const answer = await wbCliChat(event, body, control, target)
+  const refusal = control.cliRefusal
+  const attempt = { account: account.name, status: answer.status, durationMs: Date.now() - at,
+    reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal?.until || 0 }
+  wbLiveUpdate(live, { routing: { ...trace, attempts: [attempt] } }, account)
+  if (refusal) wbRouteBlock(account, model, refusal).catch(() => {})
+  if (answer.more) wbForwardStats.lastError = ''
+  else wbForwardCountFailure(live)
+  return answer
 }
 
 function wbDropUnsignedThinking(chat) {
@@ -1803,57 +1615,19 @@ function wbMediaKindOf(row) {
   return 'image'
 }
 
-/**
- * GET /v1/models (and the build-scoped /v1/cn/models, /v1/intl/models that Kettu's "fetch models"
- * probe reads for each injected provider).
- * - site: '' (all builds, prefixed ids `workbuddy:<id>` as before), 'workbuddy' or 'workbuddy-ai'
- *   (that build only, bare ids so they line up with the provider's injected model ids).
- * - Chat models come only from the real /v3/config catalogue (no static fallback list).
- * - With the "list media / speech / embedding models in /v1/models" preference on (default), the
- *   list also carries the catalogue's image / edit / video models and the fixed services
- *   (workbuddy-tts, workbuddy-transcribe, bge-m3), each tagged with `type` + `capabilities`.
- *   With it off, only chat models are listed (the old behaviour).
- */
+// Keep the historical scoped and prefixed IDs. Only the official CLI supplies
+// model metadata, even if Kettu provider registration is turned off.
 async function wbForwardModels(siteOnly) {
-  const settings = await wbReadSettings()
-  const withMedia = !(settings.media && settings.media.models === false)
-  const sites = siteOnly === 'workbuddy' || siteOnly === 'workbuddy-ai' ? [siteOnly] : WB_SITE_IDS
-  const accounts = (await wbListAccounts()).filter((a) => !a.expired)
-  const out = []
-  const push = (row) => {
-    if (!out.some((x) => x.id === row.id)) out.push(row)
-  }
-  for (const siteId of sites) {
-    const site = wbSite(siteId)
-    const prefix = siteOnly ? '' : site.id + ':'
-    const catalogAccounts = accounts.filter((a) => a.site === siteId && wbCatalogCapable(a))
-    const media = []
-    const seenMedia = {}
-    const addMedia = (list) => {
-      for (const m of Array.isArray(list) ? list : []) {
-        if (!m || !m.id || seenMedia[m.id]) continue
-        seenMedia[m.id] = true
-        media.push(m)
-      }
-    }
-    for (const account of catalogAccounts) {
-      try {
-        const full = await wbModelCatalogAll(account)
-        for (const m of full.rows) push(wbModelListRow(prefix + m.id, m.name, 'chat', { contextWindow: m.contextWindow, maxOutputTokens: m.maxOutputTokens }))
-        addMedia(full.media)
-      } catch (e) {
-        // No static fallback: a failed catalogue read lists no models for this build.
-      }
-    }
-    if (withMedia && catalogAccounts.length) {
-      for (const m of media) push(wbModelListRow(prefix + m.id, m.name || m.title || m.id, wbMediaKindOf(m)))
-      for (const s of wbSpeechCatalogRows(siteId)) {
-        const kind = s.kind === 'embedding' ? 'embedding' : s.kind
-        push(wbModelListRow(prefix + s.id, s.title, kind))
-      }
-    }
-  }
-  return { object: 'list', data: out }
+  if (siteOnly === 'workbuddy-ai') return { object: 'list', data: [] }
+  const { models } = await wbCodeBuddyCatalog(await wbCodeBuddyPool(await wbReadSettings()), false)
+  const data = models.map(model => {
+    const row = wbModelListRow((siteOnly ? '' : 'workbuddy:') + model.id, model.name, 'chat', model)
+    if (model.supportsImages) row.capabilities.push('images')
+    if (model.supportsToolCall) row.capabilities.push('tools')
+    if (model.supportsReasoning) row.capabilities.push('reasoning')
+    return row
+  })
+  return { object: 'list', data }
 }
 
 async function wbForwardRequest(event) {
@@ -1866,14 +1640,10 @@ async function wbForwardRequest(event) {
   if (!access.ok) return access.answer
   const path = access.path
   const reqEvent = path === rawPath ? event : Object.assign({}, event, { path: path })
-  // Interpret a transport requirement only after listener authentication. It
-  // cannot name an account, become a normal relay, or be passed to another API.
+  // Legacy CLI-only headers remain optional and cannot select a login.
   const cliHeaders = Object.keys(event.headers || {}).filter(k => k.toLowerCase() === 'x-workbuddy-cli-only')
-  const cliOnly = cliHeaders.length > 0
   const chatPath = /^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)
-  if (cliOnly && method === 'POST' && !chatPath) return wbCliFailure(wbCliError('required'))
-  // MCP Streamable HTTP endpoint on the same secret listener (non-chat models as agent tools).
-  if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
+  if (cliHeaders.length && (cliHeaders.length !== 1 || event.headers[cliHeaders[0]] !== '1' || !chatPath)) return wbCliFailure(wbCliError('required'))
   if (path === '/health' || path === '/health/' || path === '/v1/health') {
     const accounts = await wbListAccounts()
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true, accounts: accounts.length, version: WB_VERSION }) }
@@ -1881,35 +1651,17 @@ async function wbForwardRequest(event) {
   const modelSite = /^\/v1\/(cn|intl)\/models\/?$/.exec(path)
   if (path === '/v1/models' || path === '/v1/models/' || modelSite) {
     if (method !== 'GET') return wbErrorResponse(405, modelSite ? 'Use GET for /v1/' + modelSite[1] + '/models' : 'Use GET for /v1/models')
-    const wanted = modelSite ? (modelSite[1] === 'intl' ? 'workbuddy-ai' : 'workbuddy') : (reqEvent.query && reqEvent.query.site === 'workbuddy-ai' ? 'workbuddy-ai' : reqEvent.query && reqEvent.query.site === 'workbuddy' ? 'workbuddy' : '')
+    const wanted = modelSite ? (modelSite[1] === 'intl' ? 'workbuddy-ai' : 'workbuddy') : (reqEvent.query?.site === 'workbuddy-ai' ? 'workbuddy-ai' : reqEvent.query?.site === 'workbuddy' ? 'workbuddy' : '')
+    if (rawPath !== path || !wbCliLocal(reqEvent)) return wbCliFailure(wbCliError('required'))
     try {
       return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(await wbForwardModels(wanted)) }
     } catch (e) {
-      return wbErrorResponse(502, e.message || String(e))
+      return wbCliFailure(wbCliError(e.cliCode || 'store'))
     }
   }
+  if (!chatPath) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
+  if (rawPath !== path || !wbCliLocal(reqEvent, cliHeaders.length > 0)) return wbCliFailure(wbCliError('required'))
   event = reqEvent
-  if (!chatPath) {
-    // Non-chat relay endpoints (messages / responses / images / videos / speech / embeddings / media lists)
-    // share the same live record, routing and error shape as chat.
-    const extra = /^\/v1\/((?:cn\/|intl\/)?messages|responses|images\/|videos|media\/|audio\/|embeddings)/.test(path)
-    if (!extra) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
-    const liveExtra = wbLiveStart(reqEvent)
-    try {
-      const relayed = await wbRelayDispatch(reqEvent, path, method, { cancelled: false, handle: '', live: liveExtra })
-      if (!relayed) { wbLiveEnd(liveExtra, 404, 'not found', 'prepare'); return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models') }
-      // Streaming / deferred answers end their own live record when the body finishes.
-      if (relayed.more) return relayed
-      const parsedError = wbJsonParse(relayed.body && typeof relayed.body === 'string' ? relayed.body : typeof relayed.body === 'object' && relayed.body && typeof relayed.body.base64 !== 'string' ? JSON.stringify(relayed.body) : '')
-      const err = parsedError.ok && parsedError.value && (parsedError.value.error || parsedError.value.message)
-      const errMsg = err && typeof err === 'object' ? err.message || '' : typeof err === 'string' ? err : ''
-      wbLiveEnd(liveExtra, relayed.status, relayed.status >= 400 ? errMsg || 'Request failed' : '', liveExtra.stage === 'prepare' ? (relayed.status >= 400 ? 'prepare' : 'complete') : liveExtra.stage)
-      return relayed
-    } catch (e) {
-      wbLiveEnd(liveExtra, e.status || 502, e.message || String(e), liveExtra.stage)
-      throw e
-    }
-  }
   if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/chat/completions')
   const live = wbLiveStart(reqEvent)
   const rejected = (status, reason) => {
@@ -1926,8 +1678,7 @@ async function wbForwardRequest(event) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok) return rejected(400, 'Invalid JSON body')
   wbLiveUpdate(live, { requestedModel: String(parsed.value && parsed.value.model || '') })
-  const validHeader = !cliOnly || (cliHeaders.length === 1 && event.headers[cliHeaders[0]] === '1')
-  const control = { cancelled: false, handle: '', live, cliOnly, cliLocal: validHeader && rawPath === path && wbCliLocal(event, cliOnly) }
+  const control = { cancelled: false, handle: '', live, cliLocal: true }
   let timer
   // Leave five seconds for the plugin-host's answer to cross back to the
   // listener. Late opens are explicitly closed once their headers arrive.
