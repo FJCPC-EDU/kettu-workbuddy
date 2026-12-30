@@ -893,6 +893,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   const endedAt = Date.now()
   const durationMs = Math.max(0, endedAt - row.startedAt)
   const patch = Object.assign({ state: error || status >= 400 ? 'failed' : 'done', status: status, error: error || '', stage: stage, endedAt: endedAt, durationMs: durationMs, tEndMs: durationMs }, facts || {})
+  wbFinishChatSlot(row, patch)
   // Media handlers set credits on the row directly (control.live.credits); keep them in the patch too.
   const credits = typeof patch.credits === 'number' && Number.isFinite(patch.credits) ? patch.credits : typeof row.credits === 'number' && Number.isFinite(row.credits) ? row.credits : undefined
   if (credits !== undefined && patch.credits === undefined) patch.credits = credits
@@ -900,6 +901,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   if (!wbLiveDiagnostic(row)) {
     const final = Object.assign({}, row, patch)
     if (account) final.accountId = account.id
+    wbObserveChat(final)
     wbCreditRecord(final)
     if (patch.state === 'done') {
       const tokens = wbUsageTokenTotal(final.usage)

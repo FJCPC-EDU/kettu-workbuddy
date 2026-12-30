@@ -1517,7 +1517,12 @@ async function wbForwardChat(event, body, control) {
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
   const parts = wbTurnParts(body)
-  const turnKey = parts.length ? await wbIdFor('route-turn', wbConversationParts(body, '').concat(['|'], parts), (await wbLoadState()).salt || '') : ''
+  const chat = String(control.live?.path).endsWith('/chat/completions')
+  const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
+  const salt = (await wbLoadState()).salt || ''
+  const turnKey = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
+  const conversation = chat && conversationParts.length ? await wbIdFor('route-session', conversationParts, salt) : ''
+  const continuation = body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool')
   const tried = new Set(), attempts = []
   let fixedBody = body, finalAnswer, initialTrace
   // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
@@ -1525,8 +1530,9 @@ async function wbForwardChat(event, body, control) {
   const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = { context: contextStats }
+    const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation }
     const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
+    wbForwardCheck(control)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })

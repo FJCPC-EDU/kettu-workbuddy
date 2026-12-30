@@ -35,6 +35,100 @@ test('first streaming chat records a gateway HTML 401 at open without rotating o
   assert.ok(!p.store.get('account:a0').expired)
 })
 
+test('smart chat refuses a gateway retry locally and routes independent turns without replay', async () => {
+  const p = await boot('smart', {
+    open: async () => ({ status: 401, handle: 'gateway' }),
+    read: async () => ({ data: '<html>401</html>', done: true }),
+  })
+  assert.equal((await send(p, 'same')).status, 401)
+  assert.equal((await send(p, 'same')).status, 503)
+  assert.deepEqual(users(p), ['u0'])
+  await send(p, 'independent')
+  await send(p, 'other', { model: 'different' })
+  p.clock.now += hour + 1
+  await send(p, 'later')
+  assert.deepEqual(users(p), ['u0', 'u1', 'u0', 'u0'])
+})
+
+test('smart reload prefers completed chats over unknown accounts, respecting manual choice and new login', async () => {
+  const row = { path: '/v1/cn/chat/completions', model: 'model', startedAt: now - 2000, endedAt: now - 1000 }
+  const failed = { ...row, accountId: 'a0', state: 'failed', stage: 'open', status: 401, error: 'HTTP 401 HTML' }
+  const done = { ...row, accountId: 'a2', state: 'done', stage: 'complete', status: 200 }
+  const storage = { ...storageWithAccounts(accounts), 'forward-live': [failed, done] }
+  const p = await boot('smart', { storage })
+  await send(p, 'healthy')
+  assert.deepEqual(users(p), ['u2'])
+  const manual = await boot('manual', { storage, routing: { manual: { workbuddy: 'a0' } } })
+  await send(manual, 'force')
+  assert.deepEqual(users(manual), ['u0'])
+  const fresh = await boot('smart', { storage: { ...storage, 'forward-live': [failed], 'account:a0': { ...accounts[0], loginAt: now } } })
+  await send(fresh, 'fresh')
+  assert.deepEqual(users(fresh), ['u0'])
+})
+
+test('check-in gateway challenge across accounts leaves smart chat available', async () => {
+  const p = await boot('smart', { fetch: async url => url.endsWith('/checkin-activity-status')
+    ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '<html>401</html>' }
+    : apiResponse({}) })
+  await p.exports.checkin({})
+  for (const a of accounts) {
+    const saved = p.store.get('account:' + a.id)
+    assert.equal(saved.checkin.authRefused, true)
+    assert.equal(saved.authPauseUntil, undefined)
+    assert.equal(saved.expired, false)
+  }
+  assert.equal(p.requests.some(r => r.url.endsWith('/auth/token/refresh')), false)
+  assert.equal((await send(p, 'still-available')).status, 200)
+})
+
+test('smart chat spreads concurrent sessions through stream completion and binds only delivered answers', async () => {
+  const releases = new Map()
+  let count = 0, finished = 0
+  const p = await boot('smart', {
+    open: async () => ({ status: 200, handle: 'stream-' + ++count }),
+    read: async h => new Promise(resolve => releases.set(h, data => resolve({ data, done: true }))),
+  })
+  const launch = async (id, extra) => {
+    const [answer] = await p.emit('network.request', request(id, extra))
+    assert.equal(answer.status, 200)
+    await p.waitFor(() => releases.has('stream-' + count))
+  }
+  const finish = async (n, data = sse({})) => {
+    releases.get('stream-' + n)(data)
+    finished++
+    await p.waitFor(() => p.store.get('forward-live')?.filter(x => x.state !== 'running').length === finished)
+  }
+  const next = id => ({ messages: [{ role: 'user', content: 'private-' + id }, { role: 'assistant', content: 'OK' }, { role: 'user', content: 'follow-up' }] })
+  await launch('one')
+  await launch('two')
+  await launch('three')
+  assert.deepEqual(users(p), ['u0', 'u1', 'u2'])
+  await finish(2)
+  await launch('four')
+  assert.equal(users(p).at(-1), 'u1')
+  await finish(1, 'data: {}\n\n')
+  await launch('two-next', next('two'))
+  assert.equal(users(p).at(-1), 'u1', 'a delivered conversation stays on its account despite other idle slots')
+  await launch('five')
+  assert.equal(users(p).at(-1), 'u0', 'a truncated stream frees the slot')
+  await finish(3)
+  await launch('one-next', next('one'))
+  assert.equal(users(p).at(-1), 'u2', 'a truncated stream did not bind a conversation')
+  for (const n of [4, 5, 6, 7]) await finish(n)
+})
+
+test('smart chat releases a timed-out reservation before a late open returns', async () => {
+  let release
+  const p = await boot('smart', { timeoutCap: 100, open: async () => release
+    ? { status: 200, handle: 'on-time' } : new Promise(resolve => { release = resolve }) })
+  const [late] = await p.emit('network.request', request('timeout'))
+  assert.equal(late.status, 504)
+  assert.equal((await send(p, 'after-timeout')).status, 200)
+  release({ status: 200, handle: 'late' })
+  await p.settle()
+  assert.deepEqual(users(p), ['u0', 'u0'])
+})
+
 async function live(p) { return (await p.sendFromPanel({ type: 'live.poll' }, m => m.type === 'live')).rows }
 
 test('concurrent rotate selections advance atomically and weight is smooth rather than batched', async () => {

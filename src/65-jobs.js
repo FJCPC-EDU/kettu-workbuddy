@@ -404,7 +404,7 @@ async function wbRunJobAccount(job, account, state) {
       const previous = account.checkin
       const rec = previous?.day === day && previous.outcome !== 'failed' ? previous : await wbCheckinLocked(account)
       const notes = [wbCheckinLabel(rec)]
-      if (rec.outcome === 'failed' || rec.outcome === 'blocked') return { ok: false, partial: rec.outcome === 'blocked', text: notes[0] }
+      if (rec.outcome === 'failed' || rec.outcome === 'blocked') return { ok: false, partial: rec.outcome === 'blocked' || !!rec.authRefused, text: notes[0] }
       if (wbTaskEligible(account)) notes.push(...await wbAutomaticTasks(account, day, true))
       await wbRefreshAfterAction(account)
       return { ok: true, text: notes.join(' · ') }

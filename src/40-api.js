@@ -54,7 +54,7 @@ async function wbCheckinLocked(account) {
     if (!wbDropped(e)) {
       const message = wbScrubText(e.message || String(e), account)
       await wbLog('签到失败：' + message, 'error', account)
-      return await wbSaveCheckin(account, mk('failed', { message: message }))
+      return await wbSaveCheckin(account, mk('failed', { message: message, ...(e.taskAuthRefusal ? { authRefused: true } : {}) }))
     }
     throw e
   }
@@ -100,18 +100,8 @@ async function wbCheckinLocked(account) {
     if (code === 1001) return await wbSaveCheckin(account, mk('done'))
     if (code === 1002) return await wbSaveCheckin(account, mk('ineligible', { message: wbScrubText(e.message || '', account) }))
     if (code === 1003) return await wbSaveCheckin(account, mk('inactive', { message: wbScrubText(e.message || '', account) }))
-    if (e.status === 401) {
-      // The check-in takes the app's own session; a refusal here is not a failure of the sign-in.
-      let usable = false
-      try {
-        await wbMeter(account, '/billing/meter/get-user-resource-summary', {})
-        usable = true
-      } catch (err) {
-        usable = false
-      }
-      if (usable) return await wbSaveCheckin(account, mk('ineligible', { message: site.name + ' 的签到需要在官方客户端内完成' }))
-      throw e
-    }
+    if (e.taskAuthRefusal || e.signInGone) return wbSaveCheckin(account, mk('failed', { message: e.message, authRefused: true }))
+    if (e.status === 401) throw e
     const said = String(e.said || e.message || '')
     const blocked = WB_CHECKIN_BLOCKED.test(said)
     if (e.network || wbDropped(e)) throw e
@@ -214,7 +204,7 @@ async function wbFetchCredits(account) {
 async function wbFetchStreak(account, opts) {
   if (wbIsKeyAccount(account)) return null
   // Background refreshes pass noRetry so a rate-limited account never stalls the hourly tick.
-  const requestOpts = opts && opts.noRetry ? { noRetry: true } : undefined
+  const requestOpts = opts && opts.noRetry ? { noRetry: true, taskAuth: true } : undefined
   const s = await wbGet(account, '/activity/growth/streak', requestOpts)
   let active = false
   try {

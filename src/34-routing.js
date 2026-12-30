@@ -30,6 +30,37 @@ const wbQuotaLedger = wbLedger(WB_QUOTA_USAGE_KEY, WB_QUOTA_USAGE_SAVE_DELAY, as
 let wbRouteQueue = Promise.resolve()
 let wbRouteData = null
 const wbRouteTurns = new Map()
+const wbChatActive = new Map()
+const wbChatSessions = new Map()
+
+function wbFinishChatSlot(live, result) {
+  const slot = wbChatActive.get(live)
+  if (!slot) return
+  wbChatActive.delete(live)
+  if (!slot.session || result.state !== 'done' || result.stage !== 'complete' || result.status !== 200) return
+  wbChatSessions.delete(slot.session)
+  wbChatSessions.set(slot.session, { id: slot.id, at: Date.now(), loginAt: slot.loginAt })
+  if (wbChatSessions.size > 512) wbChatSessions.delete(wbChatSessions.keys().next().value)
+}
+const wbChatHealth = new Map()
+let wbChatHealthSeeded = false
+const WB_CHAT_COOLDOWN_MS = 60 * 60000
+const WB_CHAT_SUCCESS_MS = 2 * 60 * 60000
+
+// Only completed chats and an explicit gateway refusal are useful here. Never
+// infer chat health from a catalogue, task, interrupted stream or HTTP 200 alone.
+function wbObserveChat(row) {
+  if (!row || !row.accountId || !row.model || row.diagnostic || !String(row.path).endsWith('/chat/completions')) return
+  const ok = row.status === 200 && row.state === 'done' && row.stage === 'complete'
+  if (!ok && !(row.status === 401 && row.stage === 'open' && /HTTP 401 HTML/.test(row.error))) return
+  const until = row.endedAt + (ok ? WB_CHAT_SUCCESS_MS : WB_CHAT_COOLDOWN_MS)
+  if (!Number.isFinite(until) || until <= Date.now()) return
+  const key = JSON.stringify([row.accountId, row.model])
+  if (wbChatHealth.get(key)?.at > row.endedAt) return
+  wbChatHealth.delete(key)
+  wbChatHealth.set(key, { ok, at: row.endedAt, start: row.startedAt, until })
+  if (wbChatHealth.size > 512) wbChatHealth.delete(wbChatHealth.keys().next().value)
+}
 
 function wbRouteAtomic(fn) {
   const task = wbRouteQueue.then(async () => {
@@ -711,6 +742,7 @@ const WB_ROUTE_REASON_LABELS = {
   'model-quota-reserve': '模型额度预留（剩 5%）',
   'model-offline': '模型已下线',
   authentication: '登录凭证失效',
+  'chat-gateway': '聊天网关暂时拒绝此模型',
   revoked: '会话已吊销',
   restricted: '账号受限',
   'quota-state-capacity': '额度状态容量上限',
@@ -867,12 +899,25 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
   // Media / speech / embedding identifiers (workbuddy:hunyuan-image-alpha, workbuddy:bge-m3,
   // plain video model ids) are not chat models: they skip the chat catalogue checks.
   const synthetic = options.ignoreCatalog === true || !wbChatModelLike(picked.model)
+  if (options.chat && !wbChatHealthSeeded) {
+    const rows = await wbLiveSeedRows().catch(() => [])
+    for (let i = rows.length - 1; i >= 0; i--) wbObserveChat(rows[i])
+    wbChatHealthSeeded = true
+  }
   return wbRouteAtomic(async (d) => {
     const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
     const p = prefs.routing, now = Date.now()
     // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
     const site = picked.siteId || wbRouteDefaultSite(all, p)
     const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
+    const smartChat = options.chat && p.mode === 'smart'
+    const cooling = new Map()
+    const busy = new Map()
+    if (smartChat) {
+      // Re-selection after a safe quota refusal releases only this request's slot.
+      wbChatActive.delete(options.live)
+      for (const slot of wbChatActive.values()) busy.set(slot.id, (busy.get(slot.id) || 0) + 1)
+    }
     let next = 0, routeDirty = false
     // Per-model quota reserve: if local usage reached 95% of a measured model window, keep the
     // last 5% by resting that model on that account until the window resets (persisted block).
@@ -900,6 +945,14 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
         continue
       }
       const expiry = a.credits && (a.credits.soonest > now ? a.credits.soonest : a.credits.resets > now ? a.credits.resets : 0) || 0
+      const recent = smartChat && wbChatHealth.get(JSON.stringify([a.id, model]))
+      const health = recent && recent.until > now && recent.start >= (a.loginAt || 0) ? recent : null
+      if (health && !health.ok) {
+        cooling.set(a.id, health.until)
+        skips.push({ account: a.name || a.id, reason: 'chat-gateway', until: health.until })
+        if (!next || health.until < next) next = health.until
+        continue
+      }
       const speed = d.speed[a.id + '|' + model]
       const promo = row ? wbLivePromoOf(row.promos, now) : null
       // Official catalogue facts only: credit multiplier (`rate`) as the price proxy,
@@ -908,7 +961,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       const free = !!(row && (row.rate === 0 || (promo && promo.free)))
       // Free tier expiry: a free live promotion's end; a permanently free model counts as free without an end.
       const freeUntil = promo && promo.free && promo.until > now ? promo.until : 0
-      candidates.push({ a, opt, balance, expiry, capacity, price: price, free: free, hasFree: free, freeUntil: freeUntil, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
+      candidates.push({ a, opt, balance, expiry, healthy: !!health, capacity, price: price, free: free, hasFree: free, freeUntil: freeUntil, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
     }
     if (routeDirty) await wbRoutePersist(d)
     const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
@@ -924,13 +977,23 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     for (const [k, v] of wbRouteTurns) if (now - v.at > 30 * 60000) wbRouteTurns.delete(k)
     const stickyKey = key + '|' + turnKey
     const sticky = turnKey && wbRouteTurns.get(stickyKey)
+    const session = smartChat && options.conversation && key + '|' + options.conversation
+    const bound = session && options.continuation && wbChatSessions.get(session)
+    // A client's retry of the refused turn must not transfer its payload to a peer.
+    const refusedUntil = sticky && cooling.get(sticky.id)
+    if (refusedUntil) return { siteId: site, model, trace, error: '本轮聊天账号暂时不可用', retryAfter: Math.ceil((refusedUntil - now) / 1000) }
     let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
     if (chosen) trace.reason = 'same-turn'
+    if (!chosen && bound && now - bound.at < 30 * 60000) {
+      chosen = candidates.find(c => c.a.id === bound.id && c.a.loginAt === bound.loginAt)
+      if (chosen) trace.reason = 'same-session'
+    }
     if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
     if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
     if (!chosen) {
       switch (p.mode) {
-        case 'smart': case 'drain': candidates.sort(smart); break
+        case 'smart': candidates.sort((a, b) => (busy.get(a.a.id) || 0) - (busy.get(b.a.id) || 0) || Number(b.healthy) - Number(a.healthy) || smart(a, b)); break
+        case 'drain': candidates.sort(smart); break
         case 'usage': candidates.sort((a, b) => asc(a.balance === null ? null : -a.balance, b.balance === null ? null : -b.balance) || order(a, b)); break
         case 'pace': case 'pace-drain': candidates.sort((a, b) => asc(a.pace === null ? null : -a.pace, b.pace === null ? null : -b.pace) || smart(a, b)); break
         case 'cheap': candidates.sort((a, b) => asc(a.price, b.price) || smart(a, b)); break
@@ -967,6 +1030,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil'].includes(dimension) && !c[dimension]) || (dimension === 'free' && !c.hasFree))) trace.note = 'insufficient-data'
     else if (dimension && candidates.length > 1 && candidates.every((c) => c[dimension] === candidates[0][dimension])) trace.note = 'same-model-no-difference'
     cursor.current = chosen.a.id
+    if (smartChat && options.live?.state === 'running') wbChatActive.set(options.live, { id: chosen.a.id, session, loginAt: chosen.a.loginAt })
     if (turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
     while (Object.keys(d.cursors).length > 256) delete d.cursors[Object.keys(d.cursors)[0]]
     return { account: chosen.a, siteId: site, model, trace }

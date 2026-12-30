@@ -12,13 +12,13 @@ test('device token settings: detects a Kettu-installed CodeBuddy SDK and shows w
     async start() {
       native.starts++
       native.running = true
-      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.12', pid: 1 }))
+      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.13', pid: 1 }))
       return null
     },
     async stop() { native.running = false; return null },
     async send(frame) {
       if (frame.type === 'info') {
-        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.1.5', version: '0.5.12', lanIps: [], allIps: [] })
+        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.1.5', version: '0.5.13', lanIps: [], allIps: [] })
         return null
       }
       if (frame.type === 'deviceTokenStatus') {

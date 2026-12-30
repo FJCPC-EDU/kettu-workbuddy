@@ -998,9 +998,13 @@ function wbGet(account, path, opts) {
 
 const wbMeterResourcePaths = ['get-user-resource-summary', 'get-user-resource-paid-packages', 'get-user-resource-free-packages']
 
+function wbCheckinPath(path) {
+  return path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
+}
+
 function wbMeterHeaders(site, account, path) {
   const resource = wbMeterResourcePaths.some((p) => path.indexOf(p) >= 0)
-  const checkin = path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
+  const checkin = wbCheckinPath(path)
   const headers = Object.assign(
     {
       'Content-Type': 'application/json',
@@ -1037,10 +1041,20 @@ async function wbMeter(account, path, body) {
     }, a)
     const parsed = wbJsonParse(res.body || '')
     const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+    // Check-in uses a separate app session. Its gateway can refuse every account
+    // while the same accounts still complete chat requests.
+    const checkin = wbCheckinPath(path)
+    const gone = checkin && !wbGatewayHtml(res.headers, res.body) && (env.externalRevocation === true || env.data?.externalRevocation === true || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant' ||
+      ((res.status >= 400 || Number(env.code)) && wbRevokedResponse(res.headers, res.body)))
+    if (checkin && (res.status === 401 || Number(env.code) === 12153 || gone)) {
+      if (gone) await wbMarkExpired(a, 'refresh token revoked')
+      throw wbErr(gone ? '登录已被撤销，请重新登录' : '签到鉴权失败（' + (Number(env.code) === 12153 ? '12153' : 'HTTP 401') + '）', {
+        status: res.status, code: env.code, signInGone: gone, taskAuthRefusal: !gone,
+      })
+    }
     if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
       renewed = true
       a = await wbEnsureFresh(a, { force: true })
-      if (path === '/v2/billing/meter/daily-checkin') throw wbErr('登录已续期，请刷新确认签到状态')
       continue
     }
     if (res.status >= 400 && !parsed.ok) {
