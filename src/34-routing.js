@@ -48,22 +48,21 @@ function wbFinishChatSlot(live, result) {
 }
 const wbChatHealth = new Map()
 let wbChatHealthSeeded = false
-const WB_CHAT_COOLDOWN_MS = 60 * 60000
 const WB_CHAT_SUCCESS_MS = 2 * 60 * 60000
 
-// Only completed chats and an explicit gateway refusal are useful here. Never
+// Only completed chats establish a preference. HTML 401 stays diagnostic. Never
 // infer chat health from a catalogue, task, interrupted stream or HTTP 200 alone.
 function wbObserveChat(row) {
   if (!row || !row.accountId || !row.model || row.diagnostic || !String(row.path).endsWith('/chat/completions')) return
   if ((row.startedAt || 0) < (wbChatLogins.get(row.accountId) || 0)) return
   const ok = row.status === 200 && row.state === 'done' && row.stage === 'complete'
-  if (!ok && !(row.status === 401 && row.stage === 'open' && /HTTP 401 HTML/.test(row.error))) return
-  const until = row.endedAt + (ok ? WB_CHAT_SUCCESS_MS : WB_CHAT_COOLDOWN_MS)
+  if (!ok) return
+  const until = row.endedAt + WB_CHAT_SUCCESS_MS
   if (!Number.isFinite(until) || until <= Date.now()) return
   const key = JSON.stringify([row.accountId, row.model])
   if (wbChatHealth.get(key)?.at > row.endedAt) return
   wbChatHealth.delete(key)
-  wbChatHealth.set(key, { ok, at: row.endedAt, start: row.startedAt, until })
+  wbChatHealth.set(key, { at: row.endedAt, start: row.startedAt, until })
   if (wbChatHealth.size > 512) wbChatHealth.delete(wbChatHealth.keys().next().value)
 }
 
@@ -234,6 +233,7 @@ function wbRouteRefusal(status, headers, text) {
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
   if (status === 401) {
     if (wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
+    if (retry && until > now) return { reason: 'rate-limit', until, scope: 'model', safe: false }
     if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
     return null
   }
@@ -919,7 +919,6 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const site = picked.siteId || wbRouteDefaultSite(all, p)
     const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
     const smartChat = options.chat && p.mode === 'smart'
-    const cooling = new Map()
     const busy = new Map()
     if (smartChat) {
       // Re-selection after a safe quota refusal releases only this request's slot.
@@ -955,12 +954,6 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       const expiry = a.credits && (a.credits.soonest > now ? a.credits.soonest : a.credits.resets > now ? a.credits.resets : 0) || 0
       const recent = smartChat && wbChatHealth.get(JSON.stringify([a.id, model]))
       const health = recent && recent.until > now && recent.start >= (a.loginAt || 0) ? recent : null
-      if (health && !health.ok) {
-        cooling.set(a.id, health.until)
-        skips.push({ account: a.name || a.id, reason: 'chat-gateway', until: health.until })
-        if (!next || health.until < next) next = health.until
-        continue
-      }
       const speed = d.speed[a.id + '|' + model]
       const promo = row ? wbLivePromoOf(row.promos, now) : null
       // Official catalogue facts only: credit multiplier (`rate`) as the price proxy,
@@ -988,8 +981,6 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const session = smartChat && options.conversation && key + '|' + options.conversation
     const bound = session && options.continuation && wbChatSessions.get(session)
     // A client's retry of the refused turn must not transfer its payload to a peer.
-    const refusedUntil = sticky && cooling.get(sticky.id)
-    if (refusedUntil) return { siteId: site, model, trace, error: '本轮聊天账号暂时不可用', retryAfter: Math.ceil((refusedUntil - now) / 1000) }
     let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
     if (chosen) trace.reason = 'same-turn'
     if (!chosen && bound && now - bound.at < 30 * 60000) {

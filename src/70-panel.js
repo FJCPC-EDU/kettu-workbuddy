@@ -532,9 +532,9 @@ async function wbHandleUiMessage(message, frame) {
 
 
   if (type === 'deviceToken.refresh') {
-    await wbAutoDeviceTokenEnsure(true).catch(() => null)
+    const refreshed = await wbAutoDeviceTokenEnsure(true).catch(() => null)
     const status = await wbDeviceTokenStatusPublic(null, true)
-    await reply({ type: 'toast', tone: status.ready ? 'ok' : 'warn', message: status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
+    await reply({ type: 'toast', tone: refreshed && status.ready ? 'ok' : 'warn', message: refreshed && status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
     return await snapReply({ saved: 'deviceToken.refresh' })
   }
   if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {

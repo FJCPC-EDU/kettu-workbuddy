@@ -1553,6 +1553,7 @@ async function wbForwardChat(event, body, control) {
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
     if (answer.status === 401) {
+      if (refusal && refusal.reason === 'rate-limit') await wbRouteBlock(a, target.model, refusal)
       wbForwardCountFailure(control.live)
       return answer
     }
@@ -1657,7 +1658,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
     if (res.status === 401) {
       const body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
       res = { status: 401, headers: res.headers || {}, body: body }
-      if (wbCanRenewChallenge(res.headers, body)) {
+      if (!wbRouteHeader(res.headers, 'retry-after') && wbCanRenewChallenge(res.headers, body)) {
         if (!renewed && account.refresh) {
           renewed = true
           try {

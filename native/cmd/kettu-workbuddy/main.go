@@ -203,6 +203,10 @@ type workbuddyInstall struct {
 	client   string
 }
 
+func (install workbuddyInstall) matchesDeviceClient(client, sdk string) bool {
+	return install.client == client && (sdk == "" || samePath(install.sdk, sdk))
+}
+
 // deviceToken runs the shipped feeder through the official WorkBuddy Electron binary in
 // Node mode, using the SDK that install already carries. Nothing is downloaded or faked.
 func deviceToken(sdkArg, client string, timeoutMs int) (protocol.DeviceTokenResult, error) {
@@ -223,7 +227,7 @@ func deviceToken(sdkArg, client string, timeoutMs int) (protocol.DeviceTokenResu
 	var lastErr error
 	tried := 0
 	for _, install := range installs {
-		if sdkArg != "" && !samePath(install.sdk, sdkArg) {
+		if !install.matchesDeviceClient(client, sdkArg) {
 			continue
 		}
 		tried++
@@ -234,7 +238,7 @@ func deviceToken(sdkArg, client string, timeoutMs int) (protocol.DeviceTokenResu
 		lastErr = runErr
 	}
 	if tried == 0 {
-		return protocol.DeviceTokenResult{}, errors.New("指定的 Turing SDK 目录不在已安装的 WorkBuddy 客户端中")
+		return protocol.DeviceTokenResult{}, errors.New("未找到匹配客户端的 Turing SDK")
 	}
 	return protocol.DeviceTokenResult{}, lastErr
 }

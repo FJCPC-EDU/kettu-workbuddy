@@ -37,9 +37,9 @@ const STR = {
     deviceTokenSource: '来源 {source}',
     deviceTokenExpires: '有效至 {time}',
     deviceTokenDetected: '检测到：{clients}',
-    deviceTokenNoClient: '未检测到官方客户端',
+    deviceTokenNoClient: '当前没有可用设备令牌',
     deviceTokenGuideClient: '已找到本机官方客户端。点击「立即生成」即可生成真实设备令牌，之后会自动刷新。',
-    deviceTokenGuideInstall: '未找到官方客户端：请安装 WorkBuddy 桌面端，或在 Kettu 中安装 CodeBuddy CLI（支持 2.192.0 的 vendor/turing SDK）。也可以在面板手动粘贴设备令牌。',
+    deviceTokenGuideInstall: '请安装带有官方 SDK 的 WorkBuddy 桌面端。CodeBuddy CLI 设备令牌不能用于桌面端。',
     deviceTokenGuideError: '最近一次生成失败：{reason}',
     deviceTokenRefresh: '立即生成',
     deviceTokenWorking: '生成中…',
@@ -330,9 +330,9 @@ const STR = {
     deviceTokenSource: 'Source {source}',
     deviceTokenExpires: 'Valid until {time}',
     deviceTokenDetected: 'Detected: {clients}',
-    deviceTokenNoClient: 'No official client found',
+    deviceTokenNoClient: 'No device token available',
     deviceTokenGuideClient: 'An official client was found. Press Generate now to create a real device token; it refreshes automatically afterwards.',
-    deviceTokenGuideInstall: 'No official client found. Install the WorkBuddy desktop app, or install the CodeBuddy CLI in Kettu (supports the 2.192.0 vendor/turing SDK). You can also paste a device token manually.',
+    deviceTokenGuideInstall: 'Install the WorkBuddy desktop app with its official SDK. CLI device tokens are not used for desktop requests.',
     deviceTokenGuideError: 'Last generation failed: {reason}',
     deviceTokenRefresh: 'Generate now',
     deviceTokenWorking: 'Generating…',
@@ -2821,7 +2821,7 @@ function renderDeviceTokenCard(snap) {
       el('div', { class: 'pref-desc', text: ready ? t('deviceTokenSource', { source: dt.source || '—' }) + (dt.expiresAt ? ' · ' + t('deviceTokenExpires', { time: fmtTime(dt.expiresAt) }) : '') : t('deviceTokenNoClient') })),
     el('span', { class: 'badge ' + (ready ? 'success' : 'warning'), text: ready ? t('deviceTokenReady') : t('deviceTokenNotReady') })))
   if (clients.length) card.append(el('p', { class: 'hint', text: t('deviceTokenDetected', { clients: clients.join(' / ') }) }))
-  if (!ready) card.append(el('p', { class: 'hint', text: clients.length ? t('deviceTokenGuideClient') : t('deviceTokenGuideInstall') }))
+  if (!ready) card.append(el('p', { class: 'hint', text: clients.includes('workbuddy') ? t('deviceTokenGuideClient') : t('deviceTokenGuideInstall') }))
   if (dt.lastError) card.append(el('p', { class: 'hint device-token-error', text: t('deviceTokenGuideError', { reason: dt.lastError }) }))
   card.append(el('button', {
     class: 'btn small' + (ready ? ' ghost' : ' primary'),

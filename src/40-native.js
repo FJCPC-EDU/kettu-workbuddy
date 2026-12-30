@@ -396,7 +396,7 @@ function wbNativeDeviceTokenStatus() {
 
 /** Tier 3: one real X-Device-Token from the installed official client's Turing SDK. */
 function wbNativeDeviceToken(sdkPath) {
-  const fields = sdkPath ? { path: String(sdkPath) } : {}
+  const fields = { name: 'workbuddy', ...(sdkPath ? { path: String(sdkPath) } : {}) }
   return wbNativeRequest('deviceToken', fields, 32000)
 }
 

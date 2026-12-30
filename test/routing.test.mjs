@@ -35,19 +35,40 @@ test('first streaming chat records a gateway HTML 401 at open without rotating o
   assert.ok(!p.store.get('account:a0').expired)
 })
 
-test('smart chat refuses a gateway retry locally and routes independent turns without replay', async () => {
+test('HTML 401 stays diagnostic for same-turn and independent requests without replay', async () => {
   const p = await boot('smart', {
     open: async () => ({ status: 401, handle: 'gateway' }),
     read: async () => ({ data: '<html>401</html>', done: true }),
   })
   assert.equal((await send(p, 'same')).status, 401)
-  assert.equal((await send(p, 'same')).status, 503)
+  assert.equal((await send(p, 'same')).status, 401)
+  assert.equal((await send(p, 'independent')).status, 401)
+  assert.deepEqual(users(p), ['u0', 'u0', 'u0'])
+  await p.waitFor(() => p.store.get('forward-live')?.filter(r => /HTTP 401 HTML/.test(r.error)).length === 3)
+})
+
+test('a gateway Retry-After still blocks until the upstream deadline', async () => {
+  const p = await boot('smart', {
+    open: async () => ({ status: 401, handle: 'gateway', headers: { 'Retry-After': '90' } }),
+    read: async () => ({ data: '<html>401</html>', done: true }),
+  }, accounts.slice(0, 1))
+  assert.equal((await send(p, 'same')).status, 401)
+  assert.equal((await send(p, 'same')).headers['retry-after'], '90')
   assert.deepEqual(users(p), ['u0'])
-  await send(p, 'independent')
-  await send(p, 'other', { model: 'different' })
-  p.clock.now += hour + 1
-  await send(p, 'later')
-  assert.deepEqual(users(p), ['u0', 'u1', 'u0', 'u0'])
+  p.clock.now += 91000
+  assert.equal((await send(p, 'same')).status, 401)
+  assert.deepEqual(users(p), ['u0', 'u0'])
+})
+
+test('Retry-After on a bearer challenge also prevents immediate renewal and replay', async () => {
+  const p = await boot('smart', {
+    open: async () => ({ status: 401, handle: 'challenge', headers: { 'Retry-After': '30', 'WWW-Authenticate': 'Bearer error="invalid_token"' } }),
+    read: async () => ({ data: '{}', done: true }),
+  }, accounts.slice(0, 1))
+  assert.equal((await send(p, 'challenge')).status, 401)
+  assert.equal((await send(p, 'challenge')).headers['retry-after'], '30')
+  assert.equal(p.requests.some(r => r.url.endsWith('/auth/token/refresh')), false)
+  assert.deepEqual(users(p), ['u0'])
 })
 
 test('smart reload prefers completed chats over unknown accounts, respecting manual choice and new login', async () => {
@@ -574,7 +595,7 @@ for (const [label, header, body, renew, expired] of [
   assert.deepEqual(list.map(a => !!p.store.get('account:' + a.id).expired), [expired, false, false, false])
 })
 
-test('an old stream finishing after re-login cannot clear the new login gateway rejection', async () => {
+test('an old stream finishing after re-login cannot restore success preference', async () => {
   let release
   const p = await boot('smart', {
     open: async (_, init) => init.headers.Authorization === 'Bearer fresh'
@@ -590,23 +611,25 @@ test('an old stream finishing after re-login cannot clear the new login gateway 
   p.clock.now += 1000
   release({ data: sse({}), done: true })
   await p.waitFor(() => p.store.get('forward-live')?.some(r => r.state === 'done'))
-  assert.equal((await send(p, 'independent')).status, 503)
+  p.store.set('account-index', ['a1', 'a0'])
+  p.store.set('account:a1', accounts[1])
+  await p.emit('network.request', request('independent'))
   assert.equal(p.store.get('account:a0').access, 'fresh')
-  assert.deepEqual(users(p), ['u0', 'u0'])
+  assert.deepEqual(users(p), ['u0', 'u0', 'u1'])
+  release({ data: sse({}), done: true })
 })
 
-test('late pre-login completion cannot erase a new session gateway rejection after restart', async () => {
+test('a saved HTML 401 never blocks chat after restart', async () => {
   const loginAt = now - 5000
   const row = { path: '/v1/cn/chat/completions', model: 'model', accountId: 'a0' }
   const late = { ...row, startedAt: loginAt - 1000, endedAt: now - 1000, state: 'done', stage: 'complete', status: 200 }
   const failed = { ...row, startedAt: loginAt + 1000, endedAt: now - 2000, state: 'failed', stage: 'open', status: 401, error: 'HTTP 401 HTML' }
   const storage = { ...storageWithAccounts([{ ...accounts[0], loginAt }]), 'forward-live': [late, failed] }
   const p = await boot('smart', { storage })
-  const [answer] = await p.emit('network.request', request('blocked'))
-  assert.equal(answer.status, 503)
-  assert.deepEqual(users(p), [])
+  const [answer] = await p.emit('network.request', request('after-reload'))
+  assert.equal(answer.status, 200)
+  assert.deepEqual(users(p), ['u0'])
 })
-
 
 test('two long-lived logins keep their credentials across 105 minutes, device renewal and restart', async () => {
   const day = 24 * hour

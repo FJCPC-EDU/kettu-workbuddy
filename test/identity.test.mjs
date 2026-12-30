@@ -343,6 +343,13 @@ test('CN device token layers resolve in order, cap at 128 KiB, and shared layers
   assert.ok(!got.posted.includes('push-uid-token'))
   assert.ok(!got.logs.includes('push-uid-token'))
 
+  got = await requestWith(account({}), {
+    'device-tokens': { accounts: { 'u-dev': { token: 'wrong-channel', client: 'cli' } }, global: { token: 'also-cli', client: 'cli' } },
+    'device-token-desktop': { client: 'workbuddy', token: 'missing-expiry' },
+  })
+  assert.equal(got.headers['X-Device-Token'], undefined)
+  assert.equal(got.config['X-Device-Token'], undefined)
+
   got = await requestWith(account({ deviceToken: 'account-token-1', device_token: 'legacy-token' }), {
     'device-tokens': { global: { token: 'push-global-token' } },
   })

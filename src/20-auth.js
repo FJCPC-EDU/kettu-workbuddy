@@ -441,7 +441,7 @@ async function wbLoginStart(siteId) {
     headers['X-Device-Id'] = deviceId
     headers['X-Channel-Device-Id'] = deviceId
     headers['X-Device-Name'] = 'WorkBuddy-Desktop'
-    const deviceToken = await wbResolveDeviceToken(null, site)
+    const deviceToken = await wbLoginDeviceToken(site)
     if (deviceToken) headers['X-Device-Token'] = deviceToken
   }
   const state = await wbPluginApi(site, 'POST', '/v2/plugin/auth/state?platform=' + encodeURIComponent(site.platform), {
@@ -537,7 +537,7 @@ async function wbLoginPoll(login) {
   if (Date.now() > login.expiresAt) throw wbErr('登录已超时，请重新添加账号')
   const q = encodeURIComponent(login.state)
   let token
-  const loginDeviceToken = site.ai ? '' : await wbResolveDeviceToken(null, site)
+  const loginDeviceToken = await wbLoginDeviceToken(site)
   try {
     token = await wbPluginApi(site, 'GET', '/v2/plugin/auth/token?state=' + q, { headers: { ...wbClientHeaders(site), ...(loginDeviceToken ? { 'X-Device-Token': loginDeviceToken } : {}) } })
   } catch (e) {

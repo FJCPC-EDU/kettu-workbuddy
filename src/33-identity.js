@@ -61,22 +61,16 @@ function wbClientHeaders(site, account) {
   return { 'X-Client-Version': site.app, 'X-Client-Platform': 'windows', 'X-Client-Product': site.ai ? 'workbuddy-ai' : 'WorkBuddy' }
 }
 
-let wbDeviceTokenStoreCache = null
-
-// Like the hub's 5-second device-token cache: chat requests stay cheap while an updated
-// plugin-storage token is picked up within seconds.
+// Native desktop proofs have their own slot. Legacy global native entries lack
+// client provenance and may have come from the CLI. Never relabel them.
+const WB_DESKTOP_PROOF = 'device-token-desktop'
 async function wbDeviceTokenStore() {
-  const now = Date.now()
-  if (wbDeviceTokenStoreCache && now - wbDeviceTokenStoreCache.at < 5000) return wbDeviceTokenStoreCache.value
-  const saved = await wbStoreGet('device-tokens', null)
-  const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
-  const accounts = raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts) ? raw.accounts : {}
-  const global = raw.global && typeof raw.global === 'object' ? raw.global : null
-  const legacy = await wbStoreGet('device-token', '')
-  const literal = legacy
-  const value = { accounts: accounts, global: global, literal: literal || '' }
-  wbDeviceTokenStoreCache = { at: now, value: value }
-  return value
+  const [raw, desktop, literal] = await Promise.all([
+    wbStoreGet('device-tokens', null), wbStoreGet(WB_DESKTOP_PROOF, null), wbStoreGet('device-token', ''),
+  ])
+  const global = raw?.global?.source === 'native-sdk' ? null : raw?.global
+  const valid = desktop?.client === 'workbuddy' && Number.isFinite(desktop.expiresAt) && desktop.expiresAt > 0
+  return { accounts: raw?.accounts || {}, global, literal, desktop: valid ? desktop : null, previous: desktop }
 }
 
 // Automatic CN device-token supply (hub v2.9.3 local turing-sdk feeder): one real token is
@@ -95,7 +89,7 @@ let wbDeviceTokenDetected = null
 async function wbDeviceTokenStatusPublic(accountsArg, probe) {
   const now = Date.now()
   const store = await wbDeviceTokenStore()
-  const global = store.global || null
+  const global = wbDeviceTokenFresh(store.global, now) ? store.global : store.desktop
   const saved = await wbStoreGet(WB_DEVICE_TOKEN_STATUS_KEY, null)
   if (probe || !wbDeviceTokenDetected || now - wbDeviceTokenDetected.at > 5 * 60 * 1000) {
     const got = await wbNativeDeviceTokenStatus().catch((e) => ({ found: [], error: wbScrubText(e && e.message ? e.message : String(e), null) }))
@@ -103,13 +97,13 @@ async function wbDeviceTokenStatusPublic(accountsArg, probe) {
   }
   const accounts = (accountsArg || await wbListAccounts()).filter((a) => a.site === 'workbuddy' && !a.expired && !wbIsKeyAccount(a))
   let perAccount = 0
-  for (const a of accounts) if (await wbResolveDeviceToken(a, wbSite(a.site))) perAccount++
+  for (const a of accounts) if ((await wbDeviceTokenOf(a, wbSite(a.site), store)).token) perAccount++
   const globalFresh = !!wbDeviceTokenFresh(global, now)
   return {
-    ready: globalFresh || perAccount > 0,
+    ready: accounts.length ? perAccount > 0 : globalFresh,
     accounts: accounts.length,
     perAccount: perAccount,
-    source: global && global.source ? String(global.source) : perAccount ? 'account' : '',
+    source: globalFresh && global.source ? String(global.source) : perAccount ? 'account' : '',
     at: Number(global && global.at) || 0,
     expiresAt: Number(global && global.expiresAt) || 0,
     lastError: wbAutoDeviceTokenError || String((saved && saved.error) || ''),
@@ -120,44 +114,50 @@ async function wbDeviceTokenStatusPublic(accountsArg, probe) {
   }
 }
 
-async function wbAutoDeviceTokenEnsure(force) {
+async function wbAutoDeviceTokenEnsure(force, login = false) {
   if (wbAutoDeviceTokenTask) return wbAutoDeviceTokenTask
-  const now = Date.now()
-  if (!force && now - wbAutoDeviceTokenAt < WB_DEVICE_TOKEN_REFRESH_MS) return null
-  wbAutoDeviceTokenAt = now
   wbAutoDeviceTokenTask = (async () => {
-    const accounts = (await wbListAccounts()).filter((a) => a.site === 'workbuddy' && !a.expired && !wbIsKeyAccount(a))
-    if (!accounts.length) return null
+    const now = Date.now()
     const store = await wbDeviceTokenStore()
-    const global = store.global
-    const globalFresh = !!wbDeviceTokenFresh(global, now)
-    const globalExpiring = !!(global && Number(global.expiresAt || 0) - now < 5 * 60 * 1000)
-    if (!force && globalFresh && !globalExpiring) return null
-    const missing = accounts.filter((a) => {
-      if (wbDeviceTokenFresh({ token: a.deviceToken, expiresAt: a.deviceTokenExpiresAt }, now) || wbDeviceTokenFresh({ token: a.device_token, expiresAt: a.device_token_expires_at }, now)) return false
-      const uid = typeof a.uid === 'string' ? a.uid.trim() : ''
-      return !(uid && wbDeviceTokenFresh(store.accounts[uid], now, a))
-    })
-    if (!missing.length && !force) return null
-    const got = await wbNativeDeviceToken().catch(async (e) => {
-      wbAutoDeviceTokenError = wbScrubText(e && e.message ? e.message : String(e), null)
-      await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at: Date.now(), ok: false, error: wbAutoDeviceTokenError }).catch(() => {})
+    const proof = store.desktop
+    if (!force) {
+      if (wbDeviceTokenFresh(proof, now) && proof.expiresAt - now > 5 * 60000) return null
+      if (wbAutoDeviceTokenAt && now - wbAutoDeviceTokenAt < WB_DEVICE_TOKEN_REFRESH_MS) return null
+      const accounts = login ? [null] : (await wbListAccounts()).filter(a => a.site === 'workbuddy' && !a.expired && !wbIsKeyAccount(a) && wbIdentityOf(a) === 'desktop')
+      let needed = false
+      for (const a of accounts) {
+        const resolved = await wbDeviceTokenOf(a, wbSite('workbuddy'), store)
+        if (!resolved.token || resolved.channel === 'native-sdk') { needed = true; break }
+      }
+      if (!needed) return null
+    }
+    // Only actual attempts consume the retry interval. A failed attempt leaves
+    // the last valid proof intact until its original expiry.
+    wbAutoDeviceTokenAt = now
+    const fail = async message => {
+      wbAutoDeviceTokenError = message
+      await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at: now, ok: false, error: message })
       return null
-    })
-    if (!got || got.ready !== true || !got.token) return null
-    const saved = await wbStoreGet('device-tokens', null)
-    const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
-    raw.global = { token: String(got.token), expiresAt: Date.now() + WB_DEVICE_TOKEN_TTL_MS, at: Date.now(), source: 'native-sdk' }
-    if (!await wbStoreSet('device-tokens', raw)) return null
-    wbDeviceTokenStoreCache = null
+    }
+    const got = await wbNativeDeviceToken().catch(() => null)
+    const token = got?.ready && got.client === 'workbuddy' && wbCleanDeviceToken(got.token)
+    if (!token) return fail('未取得 WorkBuddy 桌面端设备令牌，请检查桌面客户端及 SDK')
+    const current = await wbStoreGet(WB_DESKTOP_PROOF, null, true)
+    if (current?.at !== store.previous?.at || current?.token !== store.previous?.token) return null
+    const at = Date.now()
+    const entry = { token, at, expiresAt: at + WB_DEVICE_TOKEN_TTL_MS, source: 'native-sdk', client: 'workbuddy' }
+    if (!await wbStoreSet(WB_DESKTOP_PROOF, entry)) return fail('桌面端设备令牌保存失败')
     wbAutoDeviceTokenError = ''
-    await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at: Date.now(), ok: true, error: '', client: String(got.client || ''), sdk: String(got.sdk || ''), bytes: Number(got.bytes || 0) }).catch(() => {})
-    await wbLog('已从本机 WorkBuddy 客户端刷新设备令牌（' + Number(got.bytes || 0) + ' 字节）', 'info', null)
-    return { bytes: Number(got.bytes || 0) }
-  })().finally(() => {
-    wbAutoDeviceTokenTask = null
-  })
+    await wbStoreSet(WB_DEVICE_TOKEN_STATUS_KEY, { at, ok: true, client: 'workbuddy' })
+    return { bytes: token.length }
+  })().finally(() => { wbAutoDeviceTokenTask = null })
   return wbAutoDeviceTokenTask
+}
+
+async function wbLoginDeviceToken(site) {
+  if (site.ai) return ''
+  if (wbNativeRunning()) await wbAutoDeviceTokenEnsure(false, true).catch(() => null)
+  return wbResolveDeviceToken(null, site)
 }
 
 function wbAutoDeviceTokenState() {
@@ -168,6 +168,7 @@ function wbDeviceTokenFresh(entry, now, account) {
   if (!entry) return ''
   if (typeof entry === 'string') return wbCleanDeviceToken(entry)
   if (typeof entry !== 'object') return ''
+  if (entry.client && entry.client !== (wbIdentityOf(account) === 'desktop' ? 'workbuddy' : wbIdentityOf(account))) return ''
   if (entry.uid && (!account || String(entry.uid) !== String(account.uid))) return ''
   if (entry.site && entry.site !== (account ? account.site : 'workbuddy')) return ''
   const expires = Number(entry.expiresAt || entry.expires_at || 0)
@@ -176,19 +177,21 @@ function wbDeviceTokenFresh(entry, now, account) {
 }
 
 /**
- * Five-layer X-Device-Token resolution (hub v2.9.1/v2.9.2) adapted to plugin storage:
+ * Client-scoped X-Device-Token resolution (hub v2.9.1/v2.9.2) adapted to plugin storage:
  *   1. per-UID push   (device-tokens.accounts[uid])
  *   2. login-saved    (account.deviceToken)
  *   3. imported field (account.device_token)
  *   4. global push    (device-tokens.global, CN only)
  *   5. global static  (device-token, CN only)
+ *   6. native desktop SDK (CN desktop only)
  * Shared global layers are never sent to the Intl build, so accounts cannot be
  * cross-linked by one device token. Every value is capped at 128 KiB visible ASCII.
  */
-async function wbDeviceTokenOf(account, site) {
+async function wbDeviceTokenOf(account, site, cached) {
+  if (!site?.ai && wbIdentityOf(account) === 'cli') return { token: '', channel: 'none', bytes: 0 }
+  const store = cached || await wbDeviceTokenStore()
   const now = Date.now()
   const uid = account && typeof account.uid === 'string' ? account.uid.trim() : ''
-  const store = await wbDeviceTokenStore()
   if (uid) {
     const pushed = wbDeviceTokenFresh(store.accounts[uid], now, account)
     if (pushed) return { token: pushed, channel: 'push_account', bytes: pushed.length }
@@ -204,6 +207,8 @@ async function wbDeviceTokenOf(account, site) {
     if (global) return { token: global, channel: 'push_global', bytes: global.length }
     const literal = wbDeviceTokenFresh(store.literal, now, account)
     if (literal) return { token: literal, channel: 'global_static', bytes: literal.length }
+    const desktop = wbIdentityOf(account) === 'desktop' && wbDeviceTokenFresh(store.desktop, now, account)
+    if (desktop) return { token: desktop, channel: 'native-sdk', bytes: desktop.length }
   }
   return { token: '', channel: 'none', bytes: 0 }
 }
