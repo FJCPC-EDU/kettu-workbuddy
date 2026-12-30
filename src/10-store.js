@@ -45,7 +45,7 @@ async function wbStoreSet(key, value, options) {
     if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
-    console.error('storage.set failed')
+    console.error(WB_STORE_RETRY_KEYS[key] ? 'storage.set ' + key + ' failed' : 'storage.set failed')
     if (WB_STORE_RETRY_KEYS[key]) {
       const prev = wbStoreRetry[key]
       const fails = (prev ? prev.fails : 0) + 1
@@ -160,28 +160,9 @@ function wbAccountWrite(work) {
   return task
 }
 
-function wbSaveAccount(account) {
-  return wbAccountWrite(async () => {
-    account.identity = wbIdentityOf(account)
-    account.updatedAt = Date.now()
-    const ids = await wbAccountIds()
-    if (!ids.includes(account.id) && !await wbStoreSet('account-index', ids.concat(account.id))) throw wbErr('无法保存账号索引')
-    if (!await wbStoreSet('account:' + account.id, account)) throw wbErr('无法保存账号')
-    wbCliAccountChanged(account.id, account)
-    wbLiveAccountChanged(account)
-    return account
-  })
-}
-
-function wbUpdateAccount(id, update) {
-  return wbAccountWrite(async () => {
-    const latest = await wbLoadAccount(id)
-    if (!latest || await update(latest) === false) return null
-    if (!await wbStoreSet('account:' + id, latest)) return null
-    wbCliAccountChanged(id, latest)
-    wbLiveAccountChanged(latest)
-    return latest
-  })
+// Migrated API key and enterprise records remain available for history only.
+function wbIsKeyAccount(account) {
+  return !!(account && (account.source === 'key' || account.kind === 'key'))
 }
 
 function wbRemoveAccount(id) {
@@ -197,8 +178,6 @@ function wbRemoveAccount(id) {
       await wbStoreSet('account-index', ids)
       throw wbCliError('store')
     }
-    await wbStoreDel('tasks:v2:' + id)
-    await wbStoreDel('tasks:receipts:' + id)
     // Keep retired tokens in the in-memory redaction set for the remaining lifetime of live rows.
   })
 }
@@ -216,7 +195,7 @@ function wbPublicAccount(a, grants = [], accounts) {
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
-    name: wbScrubText(a.name || 'CodeBuddy', a),
+    name: wbScrubText(wbLiveRedact(a.name || 'CodeBuddy', accounts || [a]), a),
     uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
     expired: !codebuddy.enabled,
@@ -228,35 +207,16 @@ function wbPublicAccount(a, grants = [], accounts) {
 
 // ---- run state ---------------------------------------------------------------
 
-const WB_STATE_DEFAULT = { salt: '', slots: {}, restricted: {} }
 let wbInitialSalt
-
 async function wbLoadState() {
-  const saved = await wbStoreGet('runstate', null)
-  const state = Object.assign({}, WB_STATE_DEFAULT)
-  if (saved && typeof saved === 'object') {
-    for (const key of Object.keys(WB_STATE_DEFAULT)) {
-      const value = saved[key]
-      if (WB_STATE_DEFAULT[key] && typeof WB_STATE_DEFAULT[key] === 'object' && !Array.isArray(WB_STATE_DEFAULT[key]) && typeof WB_STATE_DEFAULT[key] !== 'string') {
-        state[key] = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-      } else if (typeof value === typeof WB_STATE_DEFAULT[key]) {
-        state[key] = value
-      }
-    }
-  }
-  state.slots = state.slots.checkin ? { checkin: state.slots.checkin } : {}
-  if (!/^[0-9a-f]{32}$/.test(state.salt)) {
-    // Two first turns on a fresh install must hash their histories with
-    // the same salt, even before the first state write has completed.
-    if (!wbInitialSalt) wbInitialSalt = wbRandomHex(32).catch(e => { wbInitialSalt = null; throw e })
-    state.salt = await wbInitialSalt
-    await wbSaveState(state)
-  }
+  const state = await wbStoreGet('runstate', {}, true)
+  if (/^[0-9a-f]{32}$/.test(state.salt)) return state
+  // Concurrent first turns must derive the same session ID. Preserve all older
+  // scheduler checkpoints verbatim, without resuming their work.
+  if (!wbInitialSalt) wbInitialSalt = wbRandomHex(32).catch(e => { wbInitialSalt = null; throw e })
+  state.salt = await wbInitialSalt
+  if (!await wbStoreSet('runstate', state)) throw wbCliError('store')
   return state
-}
-
-async function wbSaveState(state) {
-  await wbStoreSet('runstate', { salt: state.salt, slots: { checkin: state.slots && state.slots.checkin }, restricted: state.restricted || {} })
 }
 
 // ---- run log -----------------------------------------------------------------
@@ -281,61 +241,4 @@ async function wbReadLog(limit) {
 
 async function wbClearLog() {
   await wbStoreSet('log', [])
-}
-
-// ---- job record --------------------------------------------------------------
-
-// ---- atomic task checkpoint ----------------------------------------------------
-// schedule state and the job record are written together in ONE
-// storage.set under task-checkpoint. A crash or reload can never leave one half updated
-// without the other; wbBootJob restores the newer pair and marks the job interrupted.
-const WB_TASK_CHECKPOINT_KEY = 'task-checkpoint'
-
-function wbSlimJob(job) {
-  return {
-    id: job.id,
-    kind: job.kind,
-    state: job.state,
-    startedAt: job.startedAt,
-    finishedAt: job.finishedAt || 0,
-    message: wbHead(wbScrubText(job.message || ''), 300),
-    progress: job.progress || { done: 0, total: 0 },
-    results: (job.results || []).slice(-WB_RESULT_LIMIT).map((r) => ({
-      accountId: r.accountId,
-      accountName: r.accountName,
-      siteShort: r.siteShort || '',
-      ok: !!r.ok,
-      ...(r.partial ? { partial: true } : {}),
-      text: wbHead(wbScrubText(r.text || ''), 300),
-      at: r.at || 0,
-    })),
-  }
-}
-
-/** Atomically writes the task progress checkpoint: run state + slim job in a single storage.set. */
-async function wbSaveTaskCheckpoint(state, job) {
-  await wbStoreSet(WB_TASK_CHECKPOINT_KEY, { at: Date.now(), state: state, job: wbSlimJob(job) })
-}
-
-async function wbReadTaskCheckpoint() {
-  const cp = await wbStoreGet(WB_TASK_CHECKPOINT_KEY, null)
-  return cp && cp.job && cp.job.id && (cp.job.kind === 'checkin' || cp.job.kind === 'refresh') ? cp : null
-}
-
-async function wbDelTaskCheckpoint() {
-  return await wbStoreDel(WB_TASK_CHECKPOINT_KEY)
-}
-
-async function wbSaveJob(job) {
-  if (!job) {
-    await wbStoreDel('job')
-    return
-  }
-  const slim = wbSlimJob(job)
-  return await wbStoreSet('job', slim) ? slim : null
-}
-
-async function wbReadJob() {
-  const job = await wbStoreGet('job', null)
-  return job && (job.kind === 'checkin' || job.kind === 'refresh') ? job : null
 }

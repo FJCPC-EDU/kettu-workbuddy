@@ -276,6 +276,17 @@ func (p *Proxy) handler(upstream *url.URL, transport *http.Transport) http.Handl
 		}
 		secretPrefix := "/" + p.opts.Token
 		if path != secretPrefix && !strings.HasPrefix(path, secretPrefix+"/") {
+			// Never add the listener secret to an unauthenticated raw model
+			// request. Only health and paths with their own key check can
+			// omit the original listener prefix.
+			if path != "/health" && path != "/v1/health" && !strings.HasPrefix(path, "/workbuddy/") && !strings.HasPrefix(path, "/u/") {
+				if strings.HasPrefix(path, "/v1/") {
+					writePlain(w, http.StatusUnauthorized, "Listener address or access key required.")
+				} else {
+					writePlain(w, http.StatusNotFound, "Not found.")
+				}
+				return
+			}
 			path = secretPrefix + path
 		}
 		target := upstream.Path + path

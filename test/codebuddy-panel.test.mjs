@@ -96,7 +96,7 @@ test('old browser sessions do not confer readiness and ready accounts keep manua
   ]
   snapshot(rows)
   assert.equal(byId('headline').textContent, '1/5 个账号可用')
-  assert.deepEqual(cards().map(card => text(card.querySelector('.codebuddy-status'))), ['可用', '已登录', '待登录', '待登录', '已登录'])
+  assert.deepEqual(cards().map(card => text(card.querySelector('.codebuddy-status'))), ['可用', '已登录', '待登录', '仅保留历史', '已登录'])
   assert.doesNotMatch(text(main), /obsolete|过期|吊销|令牌|签到/)
   assert.match(text(cards()[4]), /预留 20 积分.*Demo limit/)
   assert.equal(cards()[1].querySelector('.codebuddy-login'), null)
@@ -105,6 +105,8 @@ test('old browser sessions do not confer readiness and ready accounts keep manua
   button(cards()[1], '路由已停用').click()
   assert.deepEqual(host.requests('account.toggle'), [{ type: 'account.toggle', id: 'b', enabled: true }])
   snapshot(rows)
+  assert.equal(cards()[3].querySelector('.codebuddy-login'), null)
+  snapshot([rows[0],rows[1],rows[2],account('old','login'),rows[4]])
   button(cards()[3], '登录 CodeBuddy').click()
   assert.deepEqual(host.requests('codebuddy.login'), [{ type: 'codebuddy.login', id: 'old' }])
   assert.match(text(main.querySelector('.login-card')), /Demo old/)

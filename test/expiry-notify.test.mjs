@@ -1,22 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { loadPlugin, apiResponse, apiError, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { loadPlugin, cliSnapshot, cliRequest, cliLogin, loadCodeBuddy, apiError, makeAccount, storageWithAccounts } from './helpers.mjs'
 
-for (const kind of ['missing', 'expired-refresh', 'invalid_grant', '12153', 'already-expired']) test('expiry notification is once per account state: ' + kind, async () => {
+for (const kind of ['missing', 'expired-refresh', 'invalid_grant', '12153', 'already-expired']) test('no legacy expiry notifications or renewals: ' + kind, async () => {
   const a = makeAccount({ expires: Date.now() - 1000, ...(kind === 'missing' ? { refresh: '' } : kind === 'expired-refresh' ? { refreshExpiresAt: 1 } : kind === 'already-expired' ? { expired: true } : {}) })
   const p = loadPlugin({ storage: storageWithAccounts([a]), prefs: { registerProviders: false }, fetch: async () => apiError(401, { code: kind === '12153' ? 12153 : 1, msg: 'invalid_grant ' + a.access + ' ' + a.refresh }) })
   await p.settle()
   await Promise.all([p.sendFromPanel({ type: 'account.refresh', id: a.id }), p.sendFromPanel({ type: 'account.refresh', id: a.id })])
   await p.sendFromPanel({ type: 'account.refresh', id: a.id })
-  const notices = p.notifications.filter((n) => n.title === 'WorkBuddy 账号已过期')
-  assert.equal(notices.length, 1)
-  assert.ok(notices[0].id.endsWith(a.id))
-  assert.ok(notices[0].body.includes(a.name))
-  assert.ok(notices[0].body.includes('插件 ' + JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8')).version))
-  assert.ok(!JSON.stringify(notices).includes(a.access))
-  if (a.refresh) assert.ok(!JSON.stringify(notices).includes(a.refresh))
-  assert.ok(p.store.get('account:' + a.id).expiredNotifiedAt)
+  assert.deepEqual(p.notifications, [])
+  assert.deepEqual(p.requests, [])
+  assert.deepEqual(p.store.get('account:' + a.id), a)
+  assert.doesNotMatch(await p.exports.accounts(), /invalid_grant|expiredNotifiedAt|access-token|refresh-token/)
   await p.sendFromPanel({ type: 'account.remove', id: a.id })
   assert.equal(p.store.has('account:' + a.id), false)
 })
@@ -32,35 +27,20 @@ test('notify false suppresses expiry and enabling it does not replay the same ex
   assert.equal(p.notifications.length, 0)
 })
 
-test('successful browser sign-in resets expiry notification, so a later expiry notifies again', async () => {
-  const a = makeAccount({ expires: 1, refresh: '', identity: 'vscode' })
-  const p = loadPlugin({ storage: storageWithAccounts([a]), prefs: { registerProviders: false }, fetch: async (url) => {
-    if (url.includes('/auth/state')) return apiResponse({ state: 'state', authUrl: 'https://copilot.tencent.com/login' })
-    if (url.includes('/auth/token?')) return apiResponse({ accessToken: 'new-access-token', refreshToken: 'new-refresh-token', expiresIn: 3600 })
-    if (url.includes('/login/account')) return apiResponse({ uid: a.uid, nickname: a.name, type: 'personal' })
-    return apiResponse({})
-  } })
+test('CLI login never replays a previous expiry notice or clears audit timestamps', async () => {
+  const a = makeAccount({ expired: true, expiredNotifiedAt: 25 })
+  const p = loadCodeBuddy({ accounts: [], storage: storageWithAccounts([a]), cli: { current: a.uid } })
   await p.settle()
-  await p.sendFromPanel({ type: 'account.refresh', id: a.id })
-  assert.equal(p.notifications.filter((n) => n.title.includes('已过期')).length, 1)
-  const started = await p.sendFromPanel({ type: 'login.start', site: a.site }, (m) => m.type === 'login.started')
-  await p.sendFromPanel({ type: 'login.poll', id: started.login.id })
-  const fresh = p.store.get('account:' + a.id)
-  assert.equal(fresh.expired, false)
-  assert.equal(fresh.identity, 'vscode')
-  assert.equal(fresh.expiredNotifiedAt, undefined)
-  p.store.set('account:' + a.id, { ...fresh, expires: 1, refresh: '' })
-  await p.sendFromPanel({ type: 'account.refresh', id: a.id })
-  assert.equal(p.notifications.filter((n) => n.title.includes('已过期')).length, 2)
+  assert.equal((await cliLogin(p)).accounts[0].codebuddy.enabled, true)
+  assert.equal(p.store.get('account:' + a.id).expiredNotifiedAt, 25)
+  assert.deepEqual(p.notifications, [])
 })
 
-test('a transient refresh transport failure returns 502 without falsely expiring the account', async () => {
-  const a = makeAccount({ expires: 1 })
-  const p = loadPlugin({ storage: storageWithAccounts([a]), prefs: { registerProviders: false }, fetch: async (url) => { if (url.includes('/refresh')) throw new Error('offline'); return apiResponse({}) } })
+test('a transient CLI error leaves login usable without expiry notices', async () => {
+  const p = loadCodeBuddy({ cli: { open: () => ({ code: 'timeout' }) } })
   await p.settle()
-  const [r] = await p.emit('network.request', { id: 'refresh-failed', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'glm-test', messages: [{ role: 'user', content: 'hi' }] }) })
-  assert.equal(r.status, 502)
-  assert.equal(p.requests.filter(r => r.open).length, 0, 'no chat is sent with an unavailable token')
-  assert.equal(p.store.get('account:' + a.id).expired, false)
-  assert.equal(p.notifications.length, 0)
+  assert.equal((await cliRequest(p, 'timeout')).status, 504)
+  assert.equal((await cliSnapshot(p)).accounts[0].codebuddy.enabled, true)
+  assert.deepEqual(p.notifications, [])
+  assert.deepEqual(p.requests, [])
 })

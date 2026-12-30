@@ -53,8 +53,7 @@ if (existsSync(join(root, script))) {
 }
 
 const allowedPermissions = new Set([
-  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.workbuddy.cn', 'network:www.codebuddy.cn', 'network:*',
-  'background', 'providers.register', 'system.open', 'system.notify', 'system.clipboard', 'tools', 'network.listen', 'network.custom', 'extensions.register',
+  'background', 'providers.register', 'system.clipboard', 'tools', 'network.listen', 'network.custom',
   // Tier 3 (0.5.0): the native companion (kettu-workbuddy-win32-x64.exe). High risk; users see Kettu's
   // "brings its own program" notice and an update that changes the program waits for their agreement.
   'native'

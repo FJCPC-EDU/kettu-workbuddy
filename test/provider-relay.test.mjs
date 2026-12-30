@@ -35,7 +35,7 @@ test('fixed relay port: retries the pinned port instead of immediately falling b
       return { url: RANDOM, handle: 'lh-random', port: 53111 }
     },
   })
-  await plugin.waitFor(() => plugin.providers.has('cn') && plugin.providers.has('ai'))
+  await plugin.waitFor(() => plugin.providers.has('cn') && !plugin.providers.has('ai'))
   assert.equal(state.fixed, 4)
   assert.equal(state.random, 0)
   assert.ok(calls.every((c) => c.port === 57675), 'never asks for a random port inside the retry window')
@@ -162,7 +162,7 @@ test('when the pinned port frees later, the listener moves back and providers re
   assert.equal(plugin.providers.size, 0)
   state.busy = false
   await plugin.emit('background.wake', { name: 'default' })
-  await plugin.waitFor(() => plugin.providers.has('cn') && plugin.providers.has('ai'))
+  await plugin.waitFor(() => plugin.providers.has('cn') && !plugin.providers.has('ai'))
   assert.equal(state.fixed, 11, 'the degraded listener retries the pinned port once on the next tick')
   assert.equal(plugin.providers.get('cn').baseUrl, FIXED + '/secret-relay-token/v1/cn')
   const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
@@ -172,7 +172,7 @@ test('when the pinned port frees later, the listener moves back and providers re
   assert.equal(snap.data.providers.workbuddy.relayConflict, false)
 })
 
-test('later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
+test('first bind and later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
   let requested = 0
   const plugin = loadPlugin({
     settings: { relay_origin: 'http://127.0.0.1:65502/' },
@@ -182,8 +182,23 @@ test('later checks honor the effective relay_origin setting (trailing slash or a
     },
   })
   await plugin.waitFor(() => plugin.providers.has('cn'))
-  assert.equal(requested, 57675, 'the first bind uses the default origin')
+  assert.equal(requested, 65502, 'reuse a saved custom port on the first bind')
   await plugin.emit('background.wake', { name: 'default' })
   assert.equal(requested, 65502)
   assert.equal(plugin.providers.get('cn').baseUrl, 'http://127.0.0.1:65502/secret-relay-token/v1/cn')
+})
+
+for (const migrated of [true, false]) test('listener preserves the URL key for upgraded=' + migrated + ' and shows CodeBuddy', async () => {
+  let storage = migrated ? { 'boot-version': '0.5.19' } : {}
+  const expected = migrated ? 'WorkBuddy models' : 'CodeBuddy models'
+  for (let reload = 0; reload < 2; reload++) {
+    const p = loadPlugin({ storage, listen: async ({ name }) => ({ url: FIXED + '/' + (name === expected ? 'listener-old' : 'changed'), handle: 'listener' }) })
+    await p.waitFor(() => p.providers.has('cn'))
+    assert.deepEqual([...p.listeners.keys()], [expected])
+    assert.equal(p.providers.get('cn').baseUrl, FIXED + '/listener-old/v1/cn')
+    const snapshot = (await p.sendFromPanel({type:'hello'}, m => m.type==='snapshot')).data
+    assert.equal(snapshot.access.listenerName, 'CodeBuddy models')
+    assert.doesNotMatch(JSON.stringify(snapshot), /WorkBuddy models|listener-old/)
+    storage = Object.fromEntries(p.store)
+  }
 })

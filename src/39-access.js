@@ -1,36 +1,6 @@
-// kettu-workbuddy — LAN access (0.4.25; 0.4.26 fixed `/workbuddy` path + real LAN IP):
-// the user-editable OpenAI-compatible relay key, the keyed `/workbuddy/v1/...` (and legacy
-// `/u/v1/...`) routes it guards, and the addresses the panel lists.
-//
-// Kettu listener path and LAN access design:
-// - Kettu's `network.listen` URL is `http://127.0.0.1:<port>/<32-char secret>`; `PluginListener.serve`
-//   requires the FIRST path segment to equal its secret (timingSafeEqual) and answers a plain 404
-//   "Not found." otherwise, before the script hears of the request. There is no option to choose,
-//   move or drop that segment, and the Host check needs the LAN address on the plugin page only.
-//   So every reachable URL is `http://<host>:<port>/<secret>/...` and the secret is never written
-//   to logs, snapshots or storage.
-// - After the secret the path is FIXED: `/workbuddy/v1/...` (and `/workbuddy/mcp`), guarded by the
-//   user-editable key (`prefs.access.key`, default random, editable / regenerable in the panel):
-//       http://<LAN-IP>:<port>/<secret>/workbuddy/v1/...  +  Authorization: Bearer <userKey>
-//       (also X-API-Key: <userKey>; legacy `/u/v1/...`, `/u/<userKey>/v1/...` and `/u/mcp` stay)
-//   Every `/v1/...` path is served under it. Missing / wrong / stale keys get OpenAI's 401.
-// - Kettu gives the script no NIC address (the listener only returns url/handle/name/port; the LAN
-//   address `lanUrl` lives on the plugin page's `listeners.page` and is not callable). Since 0.5.0
-//   the Tier 3 native companion enumerates the real LAN IPv4 addresses (40-native.js); the primary
-//   address is used unless the user typed an override in `prefs.access.lanIp` (or picks another
-//   adapter in the panel). When the companion is unavailable the typed IP is used as before.
-// - Fixed-address proxy (0.5.0): while LAN access is on, the companion (41-lan.js) listens on the
-//   real LAN IPv4 at the fixed port and forwards to the listener, so `http://<LAN-IP>:57675/workbuddy/v1/...`
-//   works with no random segment. The listener routes stay available and unchanged.
-// - Loopback callers (Kettu's injected providers, the auto-registered MCP server, existing
-//   `/v1/...` clients on this computer) keep working without a user key, exactly as before.
-//   A request from another device (non-loopback `event.from`) needs the user key even on the
-//   raw `/v1/...` path, so the listener secret alone is never a way round the key.
-// - `/health` stays public. The host's "Allow from your local network" switch is the user's
-//   alone: the plugin can neither read nor change it (the panel says so).
-// - The full key / addresses go to the panel only in the `access` reply used by the Settings
-//   page to show and copy them; the snapshot only carries `{ enabled, hasKey, keyTail, port,
-//   lanIp, loopbackOrigin, lanOrigin }` (no key, no listener secret).
+// Kettu validates its own listener secret. The /workbuddy and /u routes also
+// require the local client key. Authentication never permits remote CLI use.
+// Optional LAN health checks have no authenticated model endpoints.
 
 'use strict'
 
@@ -41,22 +11,12 @@ const WB_ACCESS_KEY_PREFIX = 'wk-'
 // Fixed route segment after Kettu's own listener secret.
 const WB_ACCESS_PREFIX = '/workbuddy'
 
-// The OpenAI-compatible endpoints served on the relay listener (chat and media share one port).
+// Only loopback clients may use the CLI, including on authenticated legacy paths.
 const WB_RELAY_ENDPOINTS = [
-  { id: 'chat', method: 'POST', path: '/v1/chat/completions', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
-  { id: 'models', method: 'GET', path: '/v1/models', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
+  { id: 'chat', method: 'POST', path: '/v1/chat/completions', zh: '聊天', en: 'Chat Completions' },
+  { id: 'models', method: 'GET', path: '/v1/models', zh: '本机模型列表', en: 'Local models' },
   { id: 'responses', method: 'POST', path: '/v1/responses', zh: 'Responses 桥接', en: 'Responses bridge' },
-  { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
-  { id: 'images', method: 'POST', path: '/v1/images/generations', zh: '图片生成', en: 'Image generation' },
-  { id: 'edits', method: 'POST', path: '/v1/images/edits', zh: '图片编辑', en: 'Image edits' },
-  { id: 'videos', method: 'POST', path: '/v1/videos', zh: '视频提交（异步）', en: 'Video submit (async)' },
-  { id: 'videoGet', method: 'GET', path: '/v1/videos/{id}', zh: '视频查询', en: 'Video status' },
-  { id: 'videoCancel', method: 'POST', path: '/v1/videos/{id}/cancel', zh: '视频取消', en: 'Video cancel' },
-  { id: 'tts', method: 'POST', path: '/v1/audio/speech', zh: '语音合成（TTS）', en: 'Text to speech (TTS)' },
-  { id: 'asr', method: 'POST', path: '/v1/audio/transcriptions', zh: '语音转写（ASR）', en: 'Speech to text (ASR)' },
-  { id: 'embeddings', method: 'POST', path: '/v1/embeddings', zh: '文本嵌入（Embeddings）', en: 'Embeddings' },
-  { id: 'media', method: 'GET', path: '/v1/media/models', zh: '媒体模型列表', en: 'Media model list' },
-  { id: 'mcp', method: 'POST', path: '/mcp', zh: 'MCP 端点（给智能体用，非 OpenAI 协议）', en: 'MCP endpoint (for agents; not OpenAI protocol)' },
+  { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages 桥接', en: 'Messages bridge' },
 ]
 
 /** Generates a fresh random user key (16 random bytes → 32 hex chars, prefixed). */
@@ -106,21 +66,6 @@ function wbAccessResolvedLanIp(settings) {
   return ''
 }
 
-/** All LAN IPv4 candidates: the companion's detected list plus the typed override (primary first). */
-function wbAccessLanIpList(settings) {
-  const out = []
-  const add = (ip, ifName, source) => {
-    const clean = wbAccessLanIpClean(ip)
-    if (clean && !out.some((row) => row.ip === clean)) out.push({ ip: clean, ifName: String(ifName || ''), source: source })
-  }
-  add(settings && settings.access && settings.access.lanIp, '', 'manual')
-  if (typeof wbNativeLanIps === 'function') {
-    const det = wbNativeLanIps()
-    for (const row of det.list || []) add(row.ip, row.ifName, 'native')
-  }
-  return out
-}
-
 /** Length-safe constant-time comparison of a presented key and the stored one. */
 function wbAccessKeyEqual(presented, stored) {
   const a = String(presented || '')
@@ -131,10 +76,10 @@ function wbAccessKeyEqual(presented, stored) {
   return diff === 0
 }
 
-/** True when the caller address is this computer: loopback, IPv6 loopback, or unknown (tests/fixtures). */
+/** True when the caller address is this computer: loopback, IPv6 loopback, or local hostname. */
 function wbAccessFromLoopback(from) {
   const f = String(from === undefined || from === null ? '' : from).trim().toLowerCase()
-  if (!f) return true
+  if (!f) return false
   if (f === '::1' || f === 'localhost' || f === '0:0:0:0:0:0:0:1') return true
   return /^(?:::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(f)
 }
@@ -152,7 +97,7 @@ function wbAccessHeaderKey(event) {
 
 /** OpenAI-shaped 401 for a missing / wrong relay key. */
 function wbAccessUnauthorized() {
-  const answer = wbErrorResponse(401, 'Invalid or missing relay access key. Send "Authorization: Bearer <key>" (the key in WorkBuddy panel → Settings → LAN access) to /workbuddy/v1/... (or the legacy /u/v1/... / path key /u/<key>/v1/...)', { code: 'invalid_api_key' })
+  const answer = wbErrorResponse(401, 'Invalid or missing relay access key. Send "Authorization: Bearer <key>" (the key in CodeBuddy panel → Settings) to /workbuddy/v1/... (or the legacy /u/v1/... / path key /u/<key>/v1/...)', { code: 'invalid_api_key' })
   if (answer.headers) answer.headers['www-authenticate'] = 'Bearer realm="workbuddy-relay"'
   return answer
 }
@@ -271,38 +216,19 @@ function wbAccessSummary(settings) {
   }
 }
 
-/**
- * The full LAN-access view for the Settings page (sent only in the `access` reply / built for
- * clipboard copies): key, fixed `/workbuddy` base URLs and each endpoint URL on loopback and
- * the real LAN host (when the user filled in the computer's LAN IP).
- */
+// Only explicit settings and clipboard actions receive client access details.
 function wbAccessInfo(settings) {
   const summary = wbAccessSummary(settings)
   const key = wbAccessKeyClean(settings && settings.access && settings.access.key)
   const keyPart = key || '<key>'
   const suffix = wbAccessSecretPath()
-  const root = (host) => host + suffix // http://host:port/<listener secret>
-  const loopRoot = root(summary.loopbackOrigin)
-  const lanRoot = summary.lanOrigin ? root(summary.lanOrigin) : ''
-  const EP_PREFIX = WB_ACCESS_PREFIX
-  const endpointsFor = (hostRoot) => {
-    const rows = []
-    for (const ep of WB_RELAY_ENDPOINTS) {
-      const path = EP_PREFIX + ep.path
-      rows.push({ id: ep.id, method: ep.method, path: path, url: hostRoot ? hostRoot + path : '', zh: ep.zh, en: ep.en })
-    }
-    return rows
-  }
-  const reverse = summary.reverse || null
-  const fixedPort = reverse && reverse.port ? reverse.port : summary.port
-  // Only the LAN address is served by the companion (the loopback port stays Kettu's listener).
-  const fixedLoopOrigin = ''
-  const fixedLanOrigin = reverse && reverse.active && summary.lanIp ? 'http://' + summary.lanIp + ':' + fixedPort : ''
-  const fixedEndpointsFor = (hostOrigin) => {
-    const rows = []
-    for (const ep of WB_RELAY_ENDPOINTS) rows.push({ id: ep.id, method: ep.method, path: EP_PREFIX + ep.path, url: hostOrigin ? hostOrigin + EP_PREFIX + ep.path : '', zh: ep.zh, en: ep.en })
-    return rows
-  }
+  const loopRoot = summary.running && suffix ? summary.loopbackOrigin + suffix : ''
+  const reverse = summary.reverse
+  const fixedLanOrigin = reverse?.active && summary.lanIp ? 'http://' + summary.lanIp + ':' + (reverse.port || summary.port) : ''
+  const endpoints = WB_RELAY_ENDPOINTS.map(ep => {
+    const path = WB_ACCESS_PREFIX + ep.path
+    return { ...ep, path, url: loopRoot ? loopRoot + path : '' }
+  })
   return Object.assign({}, summary, {
     key: key,
     keyValid: !!key,
@@ -310,30 +236,26 @@ function wbAccessInfo(settings) {
     keyPath: key ? '/u/' + key + '/v1' : '/u/' + keyPart + '/v1',
     authHeader: 'Authorization: Bearer ' + keyPart,
     base: {
-      loopback: loopRoot ? loopRoot + EP_PREFIX + '/v1' : '',
-      lan: lanRoot ? lanRoot + EP_PREFIX + '/v1' : '',
+      loopback: loopRoot ? loopRoot + WB_ACCESS_PREFIX + '/v1' : '',
+      lan: '',
       loopbackOrigin: summary.loopbackOrigin,
       lanOrigin: summary.lanOrigin,
     },
-    // Fixed-address proxy (0.5.0): when active the LAN client uses these URLs with no random segment.
+    // The optional LAN binding has no CLI routes. Never copy a model URL for it.
     fixed: {
       active: !!(reverse && reverse.active),
       port: reverse && reverse.port ? reverse.port : 0,
-      loopback: fixedLoopOrigin ? fixedLoopOrigin + EP_PREFIX + '/v1' : '',
-      lan: fixedLanOrigin ? fixedLanOrigin + EP_PREFIX + '/v1' : '',
-      loopbackOrigin: fixedLoopOrigin,
+      loopback: '',
+      lan: fixedLanOrigin ? fixedLanOrigin + '/health' : '',
+      loopbackOrigin: '',
       lanOrigin: fixedLanOrigin,
       error: reverse && reverse.error ? reverse.error : '',
     },
-    endpoints: { loopback: endpointsFor(loopRoot), lan: endpointsFor(lanRoot) },
-    fixedEndpoints: { loopback: fixedEndpointsFor(fixedLoopOrigin), lan: fixedEndpointsFor(fixedLanOrigin) },
+    endpoints: { loopback: endpoints, lan: [] },
+    fixedEndpoints: { loopback: [], lan: [] },
     listenerSecretInBase: !!suffix,
-    noteZh: summary.lanIpSource === 'native'
-      ? '局域网设备需要：1) 本机局域网 IPv4 由原生伴随程序自动读取（' + (summary.lanIp || '') + '），无需手填，可在下方切换其他网卡或手动覆盖；2) 请求带上 Authorization: Bearer <密钥>。局域网访问开启后，伴随程序在固定端口 ' + fixedPort + ' 上提供不带随机段的固定地址 http://<局域网IP>:' + fixedPort + '/workbuddy/v1/...（仅绑定该局域网 IPv4 与私有网段来源）。建议同时在插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」（宿主开关控制 Kettu 监听器本身是否绑定 0.0.0.0；脚本读不到它）。原有的 /<监听器路径>/workbuddy/... 地址仍然可用，随机路径不写入日志或快照。'
-      : '局域网设备需要：1) 在上面填写这台电脑的局域网 IPv4（或使用原生伴随程序自动读取；Windows 在命令提示符运行 ipconfig 看「无线局域网适配器 / 以太网适配器」的 IPv4 地址）；2) 请求带上 Authorization: Bearer <密钥>。建议同时在插件页「它自己能做什么 / What it may do on its own」打开「允许局域网访问 / Allow from your local network」（宿主开关控制 Kettu 监听器本身是否绑定 0.0.0.0；脚本读不到它）。地址里的随机路径是 Kettu 监听器路径（Kettu 在脚本之前强制校验，跨重启不变），其后的 /workbuddy 路径固定不变；随机路径不会写入日志或快照。',
-    noteEn: summary.lanIpSource === 'native'
-      ? 'For LAN devices: 1) the native companion detects this computer\'s LAN IPv4 automatically (' + (summary.lanIp || '') + ') — no typing needed; switch adapters or type an override; 2) send Authorization: Bearer <key>. With LAN access on, the companion serves the fixed port ' + fixedPort + ' without the random segment: http://<LAN-IP>:' + fixedPort + '/workbuddy/v1/... (bound on that LAN IPv4 only, private-range sources only). We also recommend turning on "Allow from your local network" on the plugin page (it controls what Kettu\'s own listener binds; the plugin cannot read it). The original /<listener path>/workbuddy/... URLs keep working and the random path is never written to logs or snapshots.'
-      : 'For LAN devices: 1) enter this computer\'s LAN IPv4 above (or let the native companion detect it; on Windows run ipconfig and read the IPv4 address of the wireless / Ethernet adapter); 2) send Authorization: Bearer <key>. We also recommend turning on "Allow from your local network" on the plugin page (it controls what Kettu\'s own listener binds; the plugin cannot read it). The random path in the address is Kettu\'s listener path (checked by Kettu before the script runs, stable across restarts); the /workbuddy path after it is fixed. The random path is never written to logs or snapshots.',
+    noteZh: 'CodeBuddy 模型和目录仅限本机。请使用回环地址并保护好地址和密钥。',
+    noteEn: 'CodeBuddy models and the catalogue are local only. Keep the loopback URL and key private.',
   })
 }
 

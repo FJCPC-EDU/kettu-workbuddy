@@ -80,11 +80,10 @@ function wbLiveNumber(value) {
 
 function wbLiveAccountChanged(account) {
   if (!wbLiveAccountsCache) return
-  const key = account.access || account.refresh || account.key
-  const match = wbLiveAccountsCache.find((a) => a.id === account.id && a.access === account.access && a.refresh === account.refresh && a.key === account.key)
+  const match = wbLiveAccountsCache.find((a) => a.id === account.id && a.access === account.access && a.refresh === account.refresh && a.key === account.key && a.deviceToken === account.deviceToken && a.device_token === account.device_token)
   if (match) Object.assign(match, { name: account.name, uid: account.uid, site: account.site })
-  else if (key) {
-    wbLiveAccountsCache.unshift({ id: account.id, name: account.name, uid: account.uid, site: account.site, access: account.access, refresh: account.refresh, key: account.key })
+  else if (account.id && !account.cliRevision) {
+    wbLiveAccountsCache.unshift({ id: account.id, name: account.name, uid: account.uid, site: account.site, access: account.access, refresh: account.refresh, key: account.key, deviceToken: account.deviceToken, device_token: account.device_token })
     wbLiveRedactionEpoch++
   }
 }
@@ -93,7 +92,7 @@ function wbLiveRedact(value, accounts) {
   let text = String(value || '')
   // Remove every known token before truncation, including another account's.
   for (const account of accounts) {
-    for (const key of ['access', 'refresh', 'key']) {
+    for (const key of ['access', 'refresh', 'key', 'deviceToken', 'device_token']) {
       if (typeof account[key] === 'string' && account[key]) text = text.split(account[key]).join('[token]')
     }
   }
@@ -309,7 +308,7 @@ function wbCreditEmpty(day) {
 function wbCreditNormalize(raw, day) {
   const out = wbCreditEmpty(day)
   if (!raw || typeof raw !== 'object' || raw.day !== day) return out
-  if (Array.isArray(raw.videoCredits)) out.videoCredits = [...new Set(raw.videoCredits.filter((id) => typeof id === 'string' && id.length && id.length <= 128))].slice(0, WB_MEDIA_MAX_TASKS)
+  if (Array.isArray(raw.videoCredits)) out.videoCredits = [...new Set(raw.videoCredits.filter((id) => typeof id === 'string' && id.length && id.length <= 128))].slice(0, 60)
   out.total = wbCreditRound(typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total > 0 ? raw.total : 0)
   out.estimated = wbCreditRound(typeof raw.estimated === 'number' && Number.isFinite(raw.estimated) && raw.estimated > 0 ? raw.estimated : 0)
   out.count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0 ? Math.floor(raw.count) : 0
@@ -367,7 +366,7 @@ function wbCreditAccountKey(row) {
 
 function wbCreditAccountLabel(key, accounts, names) {
   const current = key.startsWith('@') && (accounts || []).find((a) => a.id === key.slice(1))
-  return { id: key.startsWith('@') ? key.slice(1) : '', name: current ? current.name || current.uid || current.id : names[key] || key, site: current ? current.site : '' }
+  return { id: key.startsWith('@') ? key.slice(1) : '', name: wbScrubText(wbLiveRedact(current ? current.name || current.id : names[key] || key, accounts || []), current), site: current ? current.site : '' }
 }
 
 function wbCreditArchive(data) {
@@ -524,25 +523,6 @@ function wbCreditRecord(row) {
   })
 }
 
-async function wbCreditVideoOnce(task, completion) {
-  const safe = wbLiveSafe({ accountId: task.accountId, accountName: task.accountName || task.accountId,
-    model: task.model, source: task.source, kind: 'video', state: 'done', creditSource: 'upstream',
-    credits: completion.credit, endedAt: completion.completed_at * 1000 }, wbLiveAccountsCache)
-  let marked = false
-  const saved = await wbCreditLedger.addDurable((data) => {
-    if (data.videoCredits.includes(task.id)) { marked = true; return false }
-    // Prune only after the task table confirms the row no longer needs recovery.
-    const recoverable = data.videoCredits.filter((id) => wbMediaDurableCompletions.has(id))
-    if (recoverable.length >= WB_MEDIA_MAX_TASKS) return false
-    wbCreditApply(data, safe, true)
-    data.videoCredits = [...recoverable, task.id]
-    marked = true
-    return true
-  })
-  if (saved && marked) wbLiveBroadcastLater()
-  return saved && marked
-}
-
 // ---- usage report (panel "用量" tab): today's credits by account and by model ----
 // Numbers only; every field comes from the persisted daily record (or the live-row seed
 // when today has no record yet). Calls without an upstream credit stay in `calls` and show
@@ -575,7 +555,7 @@ function wbUsageReport(credit, accounts) {
     return {
       model: id || '—',
       kind: kind,
-      media: kind !== 'chat',
+      media: !['chat', 'messages', 'responses'].includes(kind),
       credits: wbCreditRound((c.byModel || {})[id] || 0),
       estimated: wbCreditRound((c.estByModel || {})[id] || 0),
       calls: Math.max(0, (c.calls.byModel || {})[id] || 0),

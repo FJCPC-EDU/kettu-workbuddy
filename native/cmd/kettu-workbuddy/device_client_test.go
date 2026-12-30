@@ -1,14 +1,16 @@
 package main
 
-import "testing"
+import (
+	"kettu-workbuddy/native/protocol"
+	"testing"
+)
 
 func TestDeviceClientScope(t *testing.T) {
-	desktop := workbuddyInstall{client: "workbuddy", sdk: "desktop-sdk"}
-	cli := workbuddyInstall{client: "cli", sdk: "cli-sdk"}
-	if cli.matchesDeviceClient("workbuddy", "") || cli.matchesDeviceClient("workbuddy", cli.sdk) || desktop.matchesDeviceClient("cli", "") {
-		t.Fatal("client selection must precede path selection")
-	}
-	if !desktop.matchesDeviceClient("workbuddy", "") || !cli.matchesDeviceClient("cli", cli.sdk) || desktop.matchesDeviceClient("workbuddy", cli.sdk) {
-		t.Fatal("unexpected SDK path selection")
+	for _, client := range []string{"workbuddy", "cli", ""} {
+		for _, path := range []string{"", "desktop-sdk", "cli-sdk"} {
+			for _, op := range []string{"deviceToken", "deviceTokenStatus"} {
+				assertRetired(t, protocol.Request{Type: op, Name: client, Path: path})
+			}
+		}
 	}
 }

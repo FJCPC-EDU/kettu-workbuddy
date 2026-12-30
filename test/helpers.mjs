@@ -1,5 +1,6 @@
 // Test harness: loads the built sh.kettu/main.js inside a fake Kettu sandbox
 // (the same six globals Kettu gives the script) with answers tests make up.
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash, createHmac } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -228,7 +229,7 @@ export function loadPlugin(options = {}) {
           throw new Error('The program does not run; start it with native.start')
         }
         case 'app.locale':
-          return 'zh-CN'
+          return options.locale || 'zh-CN'
         case 'app.colorMode':
           return 'light'
         case 'api.version':
@@ -265,7 +266,8 @@ export function loadPlugin(options = {}) {
   const timeouts = []
   const fastTimeout = (fn, ms, ...rest) => {
     timeouts.push(Number(ms) || 0)
-    return setTimeout(fn, Math.min(Number(ms) || 0, options.timeoutCap || 8), ...rest)
+    const delay = options.timerDelay?.(ms) ?? Math.min(Number(ms) || 0, options.timeoutCap || 8)
+    return setTimeout(fn, delay, ...rest)
   }
 
   const module = { exports: {} }
@@ -289,7 +291,7 @@ export function loadPlugin(options = {}) {
     }
   }
 
-  /** Waits for the script's boot calls (providers, job recovery) to settle. */
+  /** Waits for the script's boot calls (local listener, CLI availability and providers) to settle. */
   const settle = async () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
@@ -385,4 +387,177 @@ export function storageWithAccounts(accounts) {
   const storage = { 'account-index': accounts.map((a) => a.id) }
   for (const a of accounts) storage['account:' + a.id] = a
   return storage
+}
+
+// Only explicit test callers get synthetic CLI grants. An ordinary legacy
+// account in loadPlugin never implies a login, even in a test.
+export const cliGrantKey = 'windows-cli-chat'
+export const cliModel = 'deepseek-v4.1-flash'
+export const cliEnd = (input_tokens = 9, output_tokens = 5, credits = 0.25, finish = 'stop') => ({
+  done: true, finish, usage: { input_tokens, output_tokens }, credits,
+})
+export const cliCall = (index, id, name, args) => ({ call: { index, id, name, arguments: args } })
+export const cliText = content => ({ role: 'user', content })
+export const cliStorage = accounts => {
+  const grants = accounts.filter(a => a.uid && a.site === 'workbuddy' && !a.enterpriseId && a.source !== 'key' && a.kind !== 'key')
+    .map((a, i) => ({ id: a.id, site: a.site, uid: a.uid, createdAt: a.createdAt || 0, loginAt: a.loginAt || 0,
+      revision: (i + 1).toString(16).padStart(32, '0'), independent: i > 0 }))
+  return { ...storageWithAccounts(accounts), [cliGrantKey]: { grants } }
+}
+export const cliGrants = p => {
+  const stored = p.store.get(cliGrantKey)
+  return stored?.grants || (stored?.id ? [stored] : [])
+}
+export const cliSnapshot = p => p.sendFromPanel({ type: 'snapshot' }, m => m.type === 'snapshot').then(m => m.data)
+export const cliLogin = (p, id) => p.sendFromPanel({ type: 'codebuddy.login', ...(id ? { id } : {}) },
+  m => m.type === 'snapshot' && m.saved === 'codebuddy.login').then(m => m.data)
+export const cliRequest = async (p, id, body = {}, event = {}) => {
+  const [answer] = await p.emit('network.request', { id, from: '127.0.0.1', method: 'POST', path: '/v1/cn/chat/completions',
+    body: JSON.stringify({ model: cliModel, messages: [cliText('fixture-question-' + id)], stream: false, ...body }), ...event })
+  return answer
+}
+export const cliOutput = (p, id) => p.writes.filter(w => w.handle === id).map(w => w.data).join('')
+export async function cliDelivered(p, id) {
+  await p.waitFor(() => p.finishes.some(f => f.handle === id))
+  assert.equal(p.finishes.filter(f => f.handle === id).length, 1)
+  return cliOutput(p, id)
+}
+export const cliRows = (p, count = 1) => p.waitFor(() => {
+  const rows = p.store.get('forward-live') || []
+  return rows.length >= count && rows.every(r => r.state !== 'running') && rows
+})
+
+// Exercise the same native.message / native.send handshake as the Windows
+// companion with an isolated, programmable fake for each test.
+export function loadCodeBuddy({ storage = {}, accounts = storage['account-index']?.map(id => storage['account:' + id]) || [makeAccount()], cli = {}, models, prefs, ...options } = {}) {
+  const initial = structuredClone({ ...cliStorage(accounts), ...storage })
+  const grants = initial[cliGrantKey]?.grants || (initial[cliGrantKey]?.id ? [initial[cliGrantKey]] : [])
+  const peer = {
+    available: true, current: grants.find(g => !g.independent)?.uid || '',
+    profiles: new Map(grants.filter(g => g.independent).map(g => [g.revision, g.uid])),
+    login: frame => frame.uid || 'synthetic-new-account',
+    catalog: () => ({ models: models || [{ id: cliModel, name: 'Demo', supportsToolCall: true, supportsImages: true }] }),
+    answer: () => [{ text: 'OK' }, cliEnd()], active: new Map(), sent: [], ...cli,
+  }
+  let p
+  const emit = message => Promise.resolve().then(() => p.emit('native.message', { message }))
+  p = loadPlugin({ timeoutCap: 500, storage: initial, prefs: { registerProviders: false, ...prefs }, native: {
+    async start() { emit({ type: 'hello', version: '0.5.20' }) },
+    async send(frame) {
+      const { id, type, key, profile, uid } = frame
+      const reply = result => emit({ type: 'reply', id, ok: true, result })
+      const ready = fields => reply({ ready: true, scoped: !!profile, ...fields })
+      const fail = code => reply({ code, raw: 'private-native-diagnostic' })
+      if (type === 'info') return reply({ version: '0.5.20', os: 'windows', arch: 'amd64', ...peer.info })
+      if (type === 'cliAvailable') return reply({ ready: peer.available })
+      if (!type.startsWith('cli')) return reply({})
+      if (type === 'cliCancel') { peer.active.delete(key); await peer.cancel?.(frame); return reply({}) }
+      if (type === 'cliForget') {
+        if (peer.cleanupError || !profile || profile !== key || (peer.profiles.has(profile) && peer.profiles.get(profile) !== uid)) return fail('cleanup')
+        peer.profiles.delete(profile)
+        return ready()
+      }
+      if (!peer.available) return fail('unavailable')
+      if (type === 'cliCheck') return peer.current ? ready({ uid: peer.current }) : fail('login')
+      if (type === 'cliLogin') {
+        const approved = await peer.login(frame)
+        if (!profile || profile !== key || peer.profiles.has(profile)) return fail('invalid')
+        if (!approved || (uid && approved !== uid)) return fail(approved ? 'mismatch' : 'login')
+        peer.profiles.set(profile, approved)
+        return ready(uid ? {} : { uid: approved })
+      }
+      if (type === 'cliCatalog' || type === 'cliOpen') {
+        const actual = profile ? peer.profiles.get(profile) : peer.current
+        if (!uid || uid !== actual) return fail(actual ? 'mismatch' : 'login')
+        if (type === 'cliCatalog') return ready(await peer.catalog(frame))
+        const controls = JSON.parse(frame.data)
+        if (controls.v !== 1) return fail('options')
+        const result = await peer.open?.(frame)
+        if (result?.code) return reply(result)
+        peer.active.set(key, { key, uid, profile, model: frame.model, controls, chunks: [] })
+        return ready({ content: true, ...result })
+      }
+      const turn = peer.active.get(key)
+      if (!turn) return fail('cancelled')
+      if (type === 'cliPart' || type === 'cliSend') {
+        turn.chunks.push(frame.data)
+        if (type === 'cliSend') {
+          const input = JSON.parse(turn.chunks.join(''))
+          turn.messages = input.messages || input
+          turn.tools = input.tools || []
+          peer.sent.push(turn)
+          turn.frames = await peer.answer(turn, peer.sent.length)
+          if (turn.frames.code) return reply(turn.frames)
+        }
+        return ready()
+      }
+      if (type === 'cliRead') {
+        const part = (peer.read ? await peer.read(turn) : turn.frames.shift()) || { code: 'incomplete' }
+        if (part.done || part.code) peer.active.delete(key)
+        return reply(part)
+      }
+      return fail('invalid')
+    },
+  }, ...options })
+  return Object.assign(p, { cli: peer })
+}
+
+export function assertLocalOnly(p) {
+  assert.deepEqual(p.requests, [], 'no outbound HTTP')
+  assert.deepEqual(p.opened, [], 'only the official CLI may open its browser')
+  assert.equal(p.addedServers.size, 0)
+  assert.deepEqual(p.nativeSent.filter(f => !['info','probe','reverse','reverseStop','cliAvailable','cliCheck','cliLogin','cliCatalog',
+    'cliOpen','cliPart','cliSend','cliRead','cliCancel','cliForget'].includes(f.type)), [])
+  assert.doesNotMatch(JSON.stringify([p.posted.filter(x => x.message.type !== 'access'), p.logs, p.notifications, p.statuses,
+    p.store.get('forward-live')]), /access-token-aaaa|refresh-token-aaaa|private-native-diagnostic|secret-relay-token/)
+}
+
+// Old clients and saved jobs can still send actions after an upgrade. Exercise
+// real panel dispatch and background wake, including the signed-in case.
+export async function assertRetired(p, message) {
+  const action = typeof message === 'string' ? { type: message } : message
+  const before = p.nativeSent.length
+  const result = await p.sendFromPanel({ requestId: 78, ...action }, m => m.type === 'error')
+  assert.match(result.message, /停用|不支持/)
+  assert.equal(result.requestId, 78)
+  assert.equal(p.nativeSent.length, before, 'retired action must stop before native dispatch')
+  assertLocalOnly(p)
+  return result
+}
+
+export async function checkRetiredJobs({ accounts = [makeAccount()], storage = {}, prefs = {}, messages = [], now = Date.parse('2026-12-28T10:00:00+08:00') } = {}) {
+  const before = structuredClone({ ...cliStorage(accounts), ...storage })
+  const p = loadCodeBuddy({ now, accounts, storage, prefs: { autoCheckin: true, autoTravel: true, checkinTime: '09:05,18:00', ...prefs } })
+  await p.settle()
+  for (const message of messages) await assertRetired(p, message)
+  for (const dt of [0, 900000, 3600000, 86400000]) {
+    p.clock.now = now + dt
+    await p.emit('background.wake', {})
+  }
+  const snapshot = await cliSnapshot(p)
+  assert.equal(snapshot.job, undefined)
+  assert.equal(snapshot.schedule, undefined)
+  assert.equal(snapshot.tasks, undefined)
+  assert.equal(p.exports.checkin, undefined)
+  assert.deepEqual(p.notifications, [])
+  assert.equal(p.nativeSent.some(f => f.type.startsWith('cli') && f.type !== 'cliAvailable'), false)
+  for (const [k, value] of Object.entries(before)) {
+    assert.deepEqual(p.store.get(k), value, 'retained ' + k)
+    assert.equal(p.calls.some(c => ['storage.set', 'storage.delete'].includes(c.name) && c.args[0] === k), false, 'no writes to ' + k)
+  }
+  assertLocalOnly(p)
+  return p
+}
+
+export async function assertRetiredService(p, path, fields = {}, extra = {}) {
+  const [result] = await p.emit('network.request', { id: 'retired', from: '127.0.0.1', path, method: 'POST', body: JSON.stringify(fields), ...extra })
+  assert.equal(result.status, 410, path)
+  assert.equal(result.headers['content-type'], 'application/json')
+  assert.equal(JSON.parse(result.body).error.code, 'service_unavailable')
+  assert.doesNotMatch(result.body, /private-|fixture-|https?:|data:image/)
+  assert.equal(result.more, undefined)
+  assert.equal(p.cli.sent.length, 0)
+  assert.deepEqual(p.finishes, [])
+  assert.deepEqual(p.writes, [])
+  assertLocalOnly(p)
 }

@@ -4,19 +4,6 @@
 
 'use strict'
 
-/** The next Beijing instant a list of HH:MM times comes due. */
-function wbNextAt(times, now) {
-  if (!times || !times.length) return null
-  const dayStart = now - ((now + WB_BJ_MS) % WB_DAY_MS)
-  for (const t of times) {
-    const parts = t.split(':')
-    const at = dayStart + Number(parts[0]) * 3600000 + Number(parts[1]) * 60000
-    if (at > now) return { at: at, clock: t }
-  }
-  const parts = times[0].split(':')
-  return { at: dayStart + WB_DAY_MS + Number(parts[0]) * 3600000 + Number(parts[1]) * 60000, clock: times[0] }
-}
-
 function wbMaskRelaySecrets(value) {
   if (value === null || value === undefined) return value
   if (typeof value === 'string') {
@@ -85,7 +72,7 @@ async function wbSidebarUsage() {
     version: WB_VERSION,
     now: Date.now(),
     day: day,
-    forward: wbForwardPublic(),
+    forward: wbForwardPublic(rawAccounts),
     accounts: accounts,
     creditUsage: { total: credit.total, estimated: credit.estimated, count: credit.count },
     live: live,
@@ -142,39 +129,25 @@ async function wbBuildSnapshot() {
     })
   })
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
-  const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
   return {
     version: WB_VERSION,
     now: now,
-    busy: false,
     codebuddy: { pending: !!wbCodeBuddyPending && !wbCodeBuddyPending.cancelled, available },
-    forward: wbForwardPublic(),
+    forward: wbForwardPublic(rawAccounts),
     live: wbLivePageRows(live, WB_LIVE_SNAPSHOT_MAX_BYTES),
     liveLimit: wbLiveLimit(),
     creditUsage: creditUsage,
     usage: wbUsageReport(creditUsage, rawAccounts),
     accounts,
-    logins: [],
-    job: null,
-    log,
+    log: log.map(row => ({ at: Number(row.at) || 0, level: ['warn', 'error'].includes(row.level) ? row.level : 'info',
+      text: wbScrubText(wbLiveRedact(row.text, rawAccounts)), accountName: wbScrubText(wbLiveRedact(row.accountName, rawAccounts)) })),
     providers,
     settings: {
-      autoCheckin: false,
-      autoTravel: false,
-      checkinTime: settings.checkinTime,
-      checkinTimes: checkinTimes,
-      notify: settings.notify,
       registerProviders: settings.registerProviders,
       statusbarPin: settings.statusbarPin !== false,
       liveLimit: wbLiveLimitOf(settings.liveLimit),
-      loginWarmupMinutes: wbLoginWarmupMinutesOf(settings.loginWarmupMinutes),
-      mediaCatalog: !!(settings.media && settings.media.models !== false),
       routing: settings.routing,
-      nonChatTitles: {
-        workbuddy: 'WorkBuddy 国内版',
-        'workbuddy-ai': 'WorkBuddy AI 国际版',
-      },
     },
     relay: {
       origin: wbForwardOrigin(),
@@ -187,7 +160,6 @@ async function wbBuildSnapshot() {
     // full addresses + key with `access.get`, which returns them in an `access` message only).
     access: wbAccessSummary(settings),
     native: typeof wbNativePublic === 'function' ? wbNativePublic() : null,
-    schedule: { nextCheckin: null },
     sites: WB_SITE_IDS.map((id) => ({
       id: id,
       name: WB_SITES[id].nameZh,
@@ -195,14 +167,6 @@ async function wbBuildSnapshot() {
       providerName: WB_SITES[id].providerName,
     })),
   }
-}
-
-async function wbResolveAccounts(sel) {
-  const all = await wbListAccounts()
-  if (sel && typeof sel.id === 'string' && sel.id) return all.filter((a) => a.id === sel.id)
-  if (sel && Array.isArray(sel.ids) && sel.ids.length) return all.filter((a) => sel.ids.indexOf(a.id) >= 0)
-  if (sel && typeof sel.account === 'string' && sel.account) return all.filter((a) => a.id === sel.account || a.name === sel.account)
-  return all
 }
 
 async function wbHandleUiMessage(message, frame) {
@@ -214,13 +178,17 @@ async function wbHandleUiMessage(message, frame) {
     if (sequence !== undefined && sequence !== wbCodeBuddySequence) return
     const data = await wbBuildSnapshot()
     if (sequence !== undefined && sequence !== wbCodeBuddySequence) return
-    await reply(Object.assign({ type: 'snapshot', data: data }, extra || {}))
+    const snapshot = Object.assign({ type: 'snapshot', data }, extra || {})
+    // The sidebar and the Search pane may both be open. A browser approval
+    // changes both views, even if its originating frame has been closed.
+    if (sequence !== undefined) await kettu.call('ui.postMessage', snapshot, { view: 'panel' })
+    else await reply(snapshot)
     await wbUpdateStatus(data)
     await wbRefreshNativeViews()
   }
   const type = String(msg.type || '')
 
-  if (type === 'hello' || type === 'snapshot' || type === 'accounts.autoRefresh') return await snapReply()
+  if (type === 'hello' || type === 'snapshot') return await snapReply()
   if (type === 'codebuddy.login') {
     let job
     try { job = wbCodeBuddyBegin(msg.id) }
@@ -379,7 +347,7 @@ async function wbHandleUiMessage(message, frame) {
     await wbSaveAccess(patch)
     if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
     if (patch.lanIp !== undefined && patch.lanIp !== prev.access.lanIp) await wbLog(patch.lanIp ? '已更新本机局域网 IP：' + patch.lanIp : '已清除本机局域网 IP', 'info')
-    if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
+    if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网健康检查已' + (patch.lan ? '开启' : '关闭'), 'info')
     await reply({ type: 'access', saved: 'access.save', data: wbAccessInfo(await wbReadSettings()) })
     // Re-plan the fixed-address proxy: binding only the LAN interface while LAN access is on,
     // stopping it and returning to 127.0.0.1 only when LAN access is off.
@@ -431,27 +399,16 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'prefs.save') {
     const input = msg.prefs && typeof msg.prefs === 'object' ? msg.prefs : {}
     const patch = {}
-    const scopes = { checkin: ['autoCheckin', 'autoTravel', 'checkinTime'], models: ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'], general: ['notify'], live: ['liveLimit'] }
-    const allowed = scopes[msg.scope]
-    if ((!allowed || allowed.includes('liveLimit')) && input.liveLimit !== undefined) {
+    if (!wbCliOnlyKeys(input, ['registerProviders', 'liveLimit']) || (msg.scope && !['models', 'live'].includes(msg.scope))) {
+      return await reply({ type: 'error', message: 'CodeBuddy 不支持此项旧设置。' })
+    }
+    if ((!msg.scope || msg.scope === 'live') && input.liveLimit !== undefined) {
       const n = typeof input.liveLimit === 'number' ? input.liveLimit : Number(String(input.liveLimit).trim())
       if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
       patch.liveLimit = wbLiveLimitOf(n)
     }
-    for (const key of ['autoCheckin', 'autoTravel', 'notify', 'registerProviders']) {
-    if ((!allowed || allowed.includes('loginWarmupMinutes')) && input.loginWarmupMinutes !== undefined) {
-      const minutes = Number(String(input.loginWarmupMinutes).trim())
-      if (!Number.isFinite(minutes) || minutes < 0 || minutes > WB_LOGIN_WARMUP_MAX_MINUTES || Math.floor(minutes) !== minutes) return await reply({ type: 'error', message: '登录预热需为 0–' + WB_LOGIN_WARMUP_MAX_MINUTES + ' 之间的整数分钟' })
-      patch.loginWarmupMinutes = minutes
-    }
-      if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
-    }
-    if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }
-    if ((!allowed || allowed.includes('checkinTime')) && input.checkinTime !== undefined) {
-      const text = String(input.checkinTime || '').trim()
-      if (!/^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(text)) return await reply({ type: 'error', message: '最多两个北京时间（HH:MM），例如 09:05,18:00' })
-      patch.checkinTime = text
-    }
+    if ((!msg.scope || msg.scope === 'models') && typeof input.registerProviders === 'boolean') patch.registerProviders = input.registerProviders
+    if (!Object.keys(patch).length) return await reply({ type: 'error', message: '没有可保存的设置。' })
     await wbSavePrefs(patch)
     if (patch.liveLimit !== undefined) await wbLiveApplyLimit(patch.liveLimit)
     await wbEnsureProviders(false)

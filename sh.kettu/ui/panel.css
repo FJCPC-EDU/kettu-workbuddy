@@ -2668,7 +2668,19 @@ main {
   }
 
   .tabs {
-    padding: 0 var(--s-5);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s-2);
+    height: auto;
+    padding: var(--s-2) var(--s-5);
+    overflow: visible;
+  }
+
+  .tab {
+    justify-content: center;
+    padding: 0 var(--s-1);
+    gap: var(--s-2);
+    min-width: 0;
   }
 
   main {
@@ -3298,4 +3310,8 @@ main {
   .access-ep-url {
     flex-basis: 100%;
   }
+}
+
+@media (max-width: 365px) {
+  .tab .count { display: none; }
 }

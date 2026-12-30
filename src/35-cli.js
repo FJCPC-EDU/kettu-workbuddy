@@ -63,11 +63,11 @@ function wbCliMatches(binding, a) {
   return wbCliSameAccount(binding, a) && !binding.revoked && typeof binding.revision === 'string' && /^[0-9a-f]{32}$/.test(binding.revision)
 }
 
-// Only local China and unqualified provider URLs. A LAN key, blank address,
+// The access check has already verified any user-key prefix. A LAN key, blank address,
 // or unverified forwarded address never grants access to a CLI login.
 function wbCliLocal(event, directOnly = false) {
   const local = ip => typeof ip === 'string' && /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1)$/i.test(ip)
-  if (!/^\/v1\/(?:cn\/)?(?:chat\/completions|models)\/?$/.test(event.path) || !local(event.from)) return false
+  if (!/^\/v1\/(?:cn\/)?(?:chat\/completions|models|messages|responses)\/?$/.test(event.path) || !local(event.from)) return false
   const proxied = Object.keys(event.headers || {}).some(k => /^(?:x-wb-relay-secret|x-real-ip|x-forwarded-for|forwarded)$/i.test(k))
   return !proxied || (!directOnly && wbLoopReverseActive() && local(wbReverseRealFrom(event)))
 }
@@ -178,6 +178,8 @@ async function wbCliRevoke(id, remove = false) {
 // Validate the complete request before opening a verified CLI turn.
 function wbCliText(body, model, plan = {}) {
   if (typeof body.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw wbCliError('model')
+  if ((body.conversation_id != null && (typeof body.conversation_id !== 'string' || !body.conversation_id.trim())) ||
+      (body.user != null && typeof body.user !== 'string')) throw wbCliError('options')
   if (body.temperature != null || body.top_p != null) throw wbCliError('sampling')
   if (!wbCliOnlyKeys(body, ['model', 'messages', 'conversation_id', 'user', 'stream', 'stream_options', 'n', 'tools', 'tool_choice',
         'parallel_tool_calls', 'response_format', 'max_tokens', 'max_completion_tokens', 'reasoning_effort', 'reasoning',
@@ -243,7 +245,7 @@ function wbCliStream(key, binding, model, id, streaming, includeUsage, live, pla
           data += 'data: [DONE]\n\n'
           if (wbTextOverLimit(data, WB_FORWARD_MAX_UPSTREAM)) throw wbCliError('size')
           complete = true
-          return { data, done: true, usage, credits: part.credits }
+          return { data, done: true, usage, credits: part.credits, created: part.usage?.cache_creation_input_tokens }
         }
         const first = !bytes
         if (first) wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
@@ -277,8 +279,7 @@ async function wbCliChat(event, body, control, target) {
   let job
   try {
     wbLiveUpdate(control.live, { localCLI: true }, account)
-    const plan = {}
-    const payload = wbCliText(body, model, plan)
+    const { plan, payload } = control
     if (target.siteId !== 'workbuddy' || !wbCliMatches(binding, account)) throw wbCliError('changed')
     await wbCliVerify(binding, model)
     const key = await wbRandomHex(32), messageId = await wbRandomHex(32)
@@ -289,15 +290,13 @@ async function wbCliChat(event, body, control, target) {
       try { await wbNativeStart() } catch (e) { throw wbCliError('unavailable') }
       wbForwardCheck(control)
     }
-    // The released text-only companions reject any cliOpen data. If this
-    // process has already identified one, fail before starting a CLI child.
-    const legacy = !wbNative.net.restored && /^0\.5\.1[6-9]$/.test(wbNative.net.version)
-    if (legacy && (plan.open.rich || plan.open.maxTokens || plan.open.effort)) throw wbCliError('legacy')
-    const options = legacy ? {} : { data: JSON.stringify(plan.open) }
-    const streaming = body.stream !== false
+    // Require the versioned transport even for plain text. Older binaries
+    // cannot enforce the same CLI settings isolation for every process.
+    const options = { data: JSON.stringify(plan.open) }
+    const streaming = body.stream === true
     control.cliJob = job = wbCliStream(key, binding, model, messageId, streaming, body.stream_options?.include_usage, control.live, plan)
     const opened = await wbCliCall('cliOpen', { key, site: account.site, uid: account.uid, model, ...wbCliProfile(binding), ...options }, 20000)
-    if (!legacy && opened.content !== true) throw wbCliError('legacy')
+    if (opened.content !== true) throw wbCliError('legacy')
     job.check()
     wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) }, account)
     const parts = wbForwardSplitParts(payload)
@@ -326,7 +325,8 @@ async function wbCliChat(event, body, control, target) {
     wbForwardCheck(control)
     wbCliStatus.set(binding.revision, 'verified')
     wbLiveUpdate(control.live, { status: 200 }, account)
-    const responses = control.responses ? wbResponsesOutput(model, messageId, streaming, new Map()) : null
+    const responses = control.format === 'responses' ? wbResponsesOutput(model, messageId, streaming, new Map())
+      : control.format === 'messages' ? wbMessagesOutput(model, messageId, streaming) : null
     return wbForwardRespond(event, { more: streaming, cli: job, first }, account, messageId, wbSite(account.site), model, control.live, responses)
   } catch (e) {
     if (job) job.close()

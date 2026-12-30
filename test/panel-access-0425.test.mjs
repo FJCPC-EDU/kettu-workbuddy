@@ -59,6 +59,8 @@ function accessInfo(key, extra) {
   const ep = (id, method, path, url, zh, en) => ({ id, method, path, path: '/workbuddy' + path, url, zh, en })
   const rows = (rootUrl) => [
     ep('chat', 'POST', '/v1/chat/completions', rootUrl ? rootUrl + '/workbuddy/v1/chat/completions' : '', '聊天（OpenAI 兼容）', 'Chat (OpenAI compatible)'),
+    ep('messages','POST','/v1/messages',rootUrl + '/workbuddy/v1/messages','消息','Messages'),
+    ep('responses','POST','/v1/responses',rootUrl + '/workbuddy/v1/responses','回复','Responses'),
     ep('models', 'GET', '/v1/models', rootUrl ? rootUrl + '/workbuddy/v1/models' : '', '模型列表', 'Model list'),
     ep('images', 'POST', '/v1/images/generations', rootUrl ? rootUrl + '/workbuddy/v1/images/generations' : '', '图片生成', 'Image generation'),
     ep('videos', 'POST', '/v1/videos', rootUrl ? rootUrl + '/workbuddy/v1/videos' : '', '视频提交（异步）', 'Video submit (async)'),
@@ -96,7 +98,7 @@ function snapshot(extra) {
       creditUsage: { day: new Date(now + 8 * 3600e3).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, byAccount: {}, byKind: {} },
       usage: { day: new Date(now + 8 * 3600e3).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] },
       mcp: { name: 'workbuddy-media', registered: true, error: '' },
-      access: { running: true, enabled: false, hasKey: true, keyTail: 'cdef', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '', lanOrigin: '', listenerName: 'WorkBuddy models' },
+      access: { running: true, enabled: false, hasKey: true, keyTail: 'cdef', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '', lanOrigin: '', listenerName: 'CodeBuddy models' },
       accounts: [],
       logins: [], job: null, log: [],
       providers: {
@@ -115,20 +117,17 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
+  doc.getElementById('tab-settings').click()
   // Snapshot mismatch triggers access.get; the reply carries the full key + addresses.
   assert.ok(host.requests('access.get').length >= 1, 'settings asks for the full LAN access info')
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
   const settings = doc.getElementById('panel-settings')
   const text = domTextOf(settings)
-  for (const piece of ['局域网访问', '允许局域网设备访问', 'Allow from your local network', '访问密钥', 'Authorization: Bearer', 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', '/workbuddy/v1/images/generations', '/workbuddy/v1/videos', '/workbuddy/v1/audio/speech', '/workbuddy/v1/embeddings', '/workbuddy/mcp', '57675', '本机局域网 IP', '保存 IP']) {
-    assert.ok(text.includes(piece), 'settings shows ' + piece + ': ' + text.slice(0, 260))
+  for (const piece of ['局域网健康检查', '/health', '访问密钥', 'Authorization: Bearer', 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', '/workbuddy/v1/chat/completions', '/workbuddy/v1/messages','/workbuddy/v1/responses','57675','本机局域网 IP','保存 IP']) {
+    assert.ok(text.includes(piece),'settings shows '+piece)
   }
-  // No placeholder anywhere before a LAN IP is entered; the LAN tab waits for a real IP.
-  assert.ok(!text.includes('<LAN-IP>'), 'no <LAN-IP> placeholder in the block')
-  const lanTab = buttonWith(settings, '局域网 IP')
-  assert.ok(lanTab && lanTab.disabled, 'LAN host tab is disabled until a real LAN IP is saved')
-  // Enter the real LAN IP: addresses and table show it (no placeholder).
+  assert.doesNotMatch(text, /<LAN-IP>|images\/generations|videos|audio\/speech|embeddings|\/mcp/)
   const ipInput = settings.querySelector('.access-lanip-input')
   assert.ok(ipInput, 'LAN IP input rendered')
   ipInput.value = '192.168.50.8'
@@ -139,10 +138,8 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   host.emit({ type: 'access', saved: 'access.save', requestId: 1, data: accessInfo('wk-0123456789abcdef0123456789abcdef', { lanIp: '192.168.50.8' }) })
   clock.advance(80)
   const withIp = domTextOf(doc.getElementById('panel-settings'))
-  assert.ok(withIp.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1'), 'LAN base URL shows the real IP')
-  assert.ok(!withIp.includes('<LAN-IP>'), 'still no placeholder after saving the IP')
-  const lanEnabled = buttonWith(doc.getElementById('panel-settings'), '局域网 IP 192.168.50.8')
-  assert.ok(lanEnabled && !lanEnabled.disabled)
+  assert.doesNotMatch(withIp,/192\.168\.50\.8:57675|<LAN-IP>/)
+  assert.equal(settings.querySelector('.access-lanip-input').value,'192.168.50.8')
   // Invalid IPs are refused locally (toast, nothing sent).
   host.clearPosted()
   const badIp = doc.getElementById('panel-settings').querySelector('.access-lanip-input')
@@ -153,13 +150,14 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   assert.ok(domTextOf(doc.getElementById('toast')).includes('局域网 IPv4'))
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
-  // The key input is prefilled, masked by default, and reveals on "show".
+  // Key remains absent from the input until the explicit reveal.
   const input = settings.querySelector('.access-key-input')
   assert.ok(input)
-  assert.equal(input.value, 'wk-0123456789abcdef0123456789abcdef')
+  assert.equal(input.value, '')
   assert.equal(input.getAttribute('type'), 'password')
   buttonWith(settings, '显示密钥').click()
   assert.equal(doc.getElementById('panel-settings').querySelector('.access-key-input').getAttribute('type'), 'text')
+  assert.equal(settings.querySelector('.access-key-input').value, accessInfo().key)
   // The snapshot alone (without the access reply) never shows the full key or the listener secret.
   const snapOnly = JSON.stringify(snapshot().data.access)
   assert.ok(!snapOnly.includes('wk-0123456789abcdef0123456789abcdef'))
@@ -170,6 +168,7 @@ test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, h
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
+  doc.getElementById('tab-settings').click()
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
   host.clearPosted()
@@ -210,60 +209,37 @@ test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, h
   host.emit({ type: 'access', data: accessInfo('new-key-12345678') })
   clock.advance(80)
   const copies = byClass(doc.getElementById('panel-settings'), 'access-copy')
-  assert.ok(copies.length >= 8)
+  assert.equal(copies.length,6)
+  assert.equal(copies.filter(b=>b.getAttribute('data-copy').startsWith('endpoint:')).length,4)
   const authCopy = copies.find((b) => b.getAttribute('data-copy') === 'auth:loopback')
   authCopy.click()
   assert.deepEqual(host.requests('access.copy'), [{ type: 'access.copy', kind: 'auth', host: 'loopback', id: '' }])
-  // With a real LAN IP saved: switch to the LAN host and endpoint URLs show the real IP.
+  const copy = copies.find(b=>b.getAttribute('data-copy')==='endpoint:messages:loopback')
   host.clearPosted()
-  host.emit({ type: 'access', data: accessInfo('new-key-12345678', { lanIp: '192.168.50.8' }) })
+  copy.click()
+  assert.deepEqual(host.requests('access.copy'),[{type:'access.copy',kind:'endpoint',host:'loopback',id:'messages'}])
+  host.emit({ type:'access', data:accessInfo('fixture-key',{lanIp:'192.168.50.8'}) })
   clock.advance(80)
-  buttonWith(doc.getElementById('panel-settings'), '局域网 IP 192.168.50.8').click()
-  const lanText = domTextOf(doc.getElementById('panel-settings'))
-  assert.ok(lanText.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1/images/generations'), lanText.slice(0, 300))
-  assert.ok(!lanText.includes('<LAN-IP>'), 'LAN view has no placeholder')
-  const lanCopy = byClass(doc.getElementById('panel-settings'), 'access-copy').find((b) => (b.getAttribute('data-copy') || '').endsWith(':lan') && (b.getAttribute('data-copy') || '').startsWith('endpoint:'))
-  assert.ok(lanCopy, 'endpoint copy buttons carry the LAN host')
-  lanCopy.click()
-  assert.deepEqual(host.requests('access.copy'), [{ type: 'access.copy', kind: 'endpoint', host: 'lan', id: lanCopy.getAttribute('data-copy').split(':')[1] }])
-  // English locale strings render too.
   host.setLocale('en')
+  clock.advance(80)
   const en = domTextOf(doc.getElementById('panel-settings'))
-  for (const piece of ['LAN access', 'Access key (editable)', 'Save key', 'Regenerate', 'Loopback OpenAI-compatible base URL', 'LAN OpenAI-compatible base URL']) assert.ok(en.includes(piece), 'en settings shows ' + piece)
+  for (const piece of ['LAN health check','Access key (editable)','Save key','Regenerate','Loopback OpenAI-compatible base URL']) assert.ok(en.includes(piece),piece)
+  assert.doesNotMatch(en,/192\.168\.50\.8:57675|images\/generations/)
 })
 
-test('0.4.25 provider/media: non-chat cards show the /v1/models ids + type tags and the fetch-models hint; media switch state is shown', () => {
-  const { doc, clock, host } = bootPanel()
-  host.emit(snapshot())
+for (const mediaCatalog of [true,false]) test('old media rows stay hidden, mediaCatalog=' + mediaCatalog,()=>{
+  const {doc,clock,host}=bootPanel()
+  const snap=snapshot()
+  snap.data.settings.mediaCatalog=mediaCatalog
+  host.emit(snap)
   clock.advance(80)
-  const provider = doc.getElementById('panel-provider')
-  const text = domTextOf(provider)
-  assert.ok(text.includes('workbuddy:hunyuan-image-alpha'), 'media model id in /v1/models form')
-  assert.ok(text.includes('workbuddy:kling-video-v3'))
-  assert.ok(text.includes('workbuddy:workbuddy-tts'))
-  assert.ok(text.includes('workbuddy:bge-m3'))
-  assert.ok(text.includes('包含在 /v1/models 与「获取模型」结果中'))
-  assert.ok(text.includes('获取模型'), 'provider card mentions fetch models')
-  const cards = byClass(provider, 'nonchat-card')
-  assert.equal(cards.length, 2)
-  assert.ok(byClass(cards[0], 'nc-model-id').some((n) => domTextOf(n) === 'workbuddy:hunyuan-image-alpha'))
-  assert.ok(byClass(cards[0], 'nc-pill').some((n) => n.getAttribute('data-type') === 'image'))
-  assert.ok(byClass(cards[0], 'nc-pill').some((n) => n.getAttribute('data-type') === 'video'))
-  assert.ok(byClass(cards[0], 'nc-pill').some((n) => n.getAttribute('data-type') === 'tts'))
-  // Media listing off: card says not listed.
-  const off = snapshot()
-  off.data.settings.mediaCatalog = false
-  host.emit(off)
-  clock.advance(80)
-  const offText = domTextOf(doc.getElementById('panel-provider'))
-  assert.ok(offText.includes('未包含在 /v1/models'))
-  // English.
-  host.emit(snapshot())
-  clock.advance(80)
-  host.emit({ type: 'access', data: accessInfo() })
-  clock.advance(80)
-  host.setLocale('en')
-  const en = domTextOf(doc.getElementById('panel-provider'))
-  assert.ok(en.includes('Listed by /v1/models and "fetch models"'))
-  assert.ok(en.includes('fetch models / test connection'))
+  doc.getElementById('tab-provider').click()
+  for(const locale of ['en','zh-CN']) {
+    host.setLocale(locale)
+    clock.advance(80)
+    const panel=doc.getElementById('panel-provider')
+    assert.equal(byClass(panel,'nonchat-card').length,0)
+    assert.doesNotMatch(domTextOf(panel), /hunyuan-image|kling-video|workbuddy-tts|bge-m3|fetch models \/ test connection/)
+    assert.match(domTextOf(panel),/CodeBuddy/)
+  }
 })

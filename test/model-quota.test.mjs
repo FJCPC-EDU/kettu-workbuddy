@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
+import { loadCodeBuddy, makeAccount, cliDelivered, cliEnd, cliSnapshot } from './helpers.mjs'
 import { createFakeDocument } from './ui-dom.mjs'
 
 // Deterministic Beijing morning, far from the midnight boundary.
@@ -9,7 +9,7 @@ const NOW = Date.parse('2026-12-26T10:00:00+08:00')
 const HOUR = 3600000
 const DAY = 24 * HOUR
 const NEXT_MIDNIGHT = Math.floor((NOW + 8 * HOUR) / DAY) * DAY - 8 * HOUR + DAY
-const sse = (usage) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage }) + '\n\ndata: [DONE]\n\n'
+
 
 function account(id, name, uid, site = 'workbuddy') {
   return makeAccount({
@@ -28,42 +28,24 @@ function account(id, name, uid, site = 'workbuddy') {
 const cnAccounts = () => [account('wb_a0', '主号', 'u-0'), account('wb_a1', '辅号', 'u-1')]
 const aiAccounts = () => [account('wb_i0', '国际主号', 'i-0', 'workbuddy-ai'), account('wb_i1', '国际辅号', 'i-1', 'workbuddy-ai')]
 
-function upstream(handler) {
-  const handles = new Map()
-  let seq = 0
-  return {
-    open: async (url, init) => {
-      const result = await handler(url, init)
-      const handle = 'h' + (++seq)
-      handles.set(handle, result.body === undefined ? sse({ prompt_tokens: 10, completion_tokens: 2 }) : result.body)
-      return { status: result.status || 200, headers: result.headers || {}, handle }
-    },
-    read: async (handle) => {
-      const text = handles.get(handle) || ''
-      handles.delete(handle)
-      return { data: text, done: true }
-    },
-  }
+async function boot(opts = {}) {
+  const p = loadCodeBuddy({ now: opts.now ?? NOW, accounts: opts.accounts || cnAccounts(), storage: opts.storage,
+    prefs: { routing: { mode: 'order', ...opts.routing } }, cli: { answer: opts.answer || (() => [{ text:'OK' }, cliEnd(10,2)]) },
+    instrument: code => code + '\nexports.classify = wbRouteRefusal; exports.block = wbRouteBlock;' })
+  await p.settle()
+  return p
 }
 
-async function boot(options = {}) {
-  const opts = options || {}
-  const up = upstream(opts.handler || (() => ({ status: 200 })))
-  const plugin = loadPlugin({
-    now: opts.now === undefined ? NOW : opts.now,
-    storage: { ...storageWithAccounts(opts.accounts || cnAccounts()), ...(opts.storage || {}) },
-    prefs: { registerProviders: false, routing: { mode: 'order', ...(opts.routing || {}) } },
-    fetch: opts.fetch || (async () => apiResponse({})),
-    open: up.open,
-    read: up.read,
-  })
-  await plugin.settle()
-  return plugin
+async function send(p, event) {
+  const [answer] = await p.emit('network.request',event)
+  if (answer.more) await cliDelivered(p, event.id)
+  assert.deepEqual(p.requests, [])
+  return [answer]
 }
 
 function request(id, model, path) {
   return {
-    id: 'mq-' + id,
+    id: 'mq-' + id, from: '127.0.0.1',
     method: 'POST',
     path: path || '/v1/cn/chat/completions',
     body: JSON.stringify({ model: model || 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'quota-' + id }] }),
@@ -86,67 +68,52 @@ function usageRow(acc, model, usage, extra = {}) {
   }, extra)
 }
 
-const openedUid = (p) => p.requests.filter((r) => r.open).map((r) => r.init.headers['X-User-Id'])
+const openedUid = p => p.nativeSent.filter(f => f.type === 'cliOpen').map(f => f.uid)
 
-test('6004 rests only that account and model; sibling models and other accounts keep routing', async () => {
+test('CLI quota refusal rests only that account and model and never replays', async () => {
   const hits = []
-  const p = await boot({
-    handler: (url, init) => {
-      const uid = init.headers['X-User-Id']
-      const body = JSON.parse(init.body || '{}')
-      hits.push({ uid: uid, model: body.model })
-      if (uid === 'u-0' && body.model === 'deepseek-v4.1-flash') {
-        return { status: 429, body: JSON.stringify({ code: 6004, msg: 'WorkBuddy: 您的使用量已超出频率限制，将在 2026-12-26 18:00:00 UTC+8 重置，您也可以切换其他模型继续使用。' }) }
-      }
-      return { status: 200 }
-    },
-  })
-  const until = Date.parse('2026-12-26T18:00:00+08:00')
-  // First call: a0 refused with 6004, the same request safely rotates to a1.
-  assert.equal((await p.emit('network.request', request('first')))[0].status, 200)
-  assert.deepEqual(hits.map((h) => h.uid), ['u-0', 'u-1'])
+  const p = await boot({ answer: ({uid, model}) => {
+    hits.push({uid,model})
+    return uid === 'u-0' && model === 'deepseek-v4.1-flash' ? [{code:'quota'}] : [{text:'OK'},cliEnd()]
+  } })
+  const until = NEXT_MIDNIGHT
+  assert.equal((await send(p, request('first')))[0].status, 429)
+  assert.deepEqual(hits.map(h => h.uid), ['u-0'])
+  await p.waitFor(() => p.store.get('routing-state')?.blocks?.['wb_a0|deepseek-v4.1-flash'])
   const state = p.store.get('routing-state')
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].reason, 'model-quota')
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].until, until)
-  assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].resetSource, 'upstream')
+  assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].resetSource, 'window')
   assert.equal(state.blocks['wb_a0|*'], undefined, 'the account itself is never blocked')
   assert.equal(state.blocks['wb_a1|deepseek-v4.1-flash'], undefined)
   assert.equal(state.quotaResets['wb_a0|deepseek-v4.1-flash'], until, 'upstream reset anchor is persisted')
 
   // Same model again: only a1 is tried.
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('same')))[0].status, 200)
+  assert.equal((await send(p, request('same')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-1', model: 'deepseek-v4.1-flash' }])
 
   // The paid alias shares the same quota window, so a0 is rested for it too.
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('alias', 'deepseek-v4.1-flash-sg')))[0].status, 200)
+  assert.equal((await send(p, request('alias', 'deepseek-v4.1-flash-sg')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-1', model: 'deepseek-v4.1-flash-sg' }])
 
   // Another model on the same account still routes to a0.
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('sibling', 'glm-5.3')))[0].status, 200)
+  assert.equal((await send(p, request('sibling', 'glm-5.3')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-0', model: 'glm-5.3' }])
 })
 
 test('6004 reset parsing: English, Chinese unicode escapes, nested JSON fields and unknown fallback', async () => {
-  async function untilOf(body, headers) {
-    const p = await boot({
-      accounts: [account('wb_a0', '主号', 'u-0')],
-      handler: () => ({ status: 429, headers: headers || {}, body: JSON.stringify(body) }),
-    })
-    await p.emit('network.request', request('parse'))
-    return p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'].until
-  }
+  const p = await boot()
+  const untilOf = (body, headers) => p.exports.classify(429, headers || {}, JSON.stringify(body)).until
   const at = (hhmm) => Date.parse('2026-12-26T' + hhmm + ':00+08:00')
   assert.equal(await untilOf({ code: 6004, msg: "usage exceeds frequency limit, but don't worry, your usage will reset at 2026-12-26 18:00:00 UTC+8, alternatively, you can switch to the other models to continue using it." }), at('18:00'))
   assert.equal(await untilOf({ code: 6004, message: 'WorkBuddy: 您的使用量已超出频率限制，将在 2026-12-26 19:30:00 UTC+8 重置' }), at('19:30'))
   // Chinese wording arrives as JSON \\uXXXX escapes in some captures.
   {
     const body = '{"code":6004,"msg":"\\u5c06\\u5728 2026-12-26 20:15:00 UTC+8 \\u91cd\\u7f6e"}'
-    const p = await boot({ accounts: [account('wb_a0', '主号', 'u-0')], handler: () => ({ status: 429, body: body }) })
-    await p.emit('network.request', request('escaped'))
-    assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'].until, at('20:15'))
+    assert.equal(p.exports.classify(429, {}, body).until, at('20:15'))
   }
   assert.equal(await untilOf({ error: { code: 6004, message: 'quota', extra: { resetAt: Math.floor(at('21:00') / 1000) } } }), at('21:00'))
   assert.equal(await untilOf({ data: { code: 6004, reset_at: at('22:00') } }), at('22:00'))
@@ -157,30 +124,25 @@ test('6004 reset parsing: English, Chinese unicode escapes, nested JSON fields a
 
 test('6004 upstream reset survives restart, keeps the model rested, and restores routing when it passes', async () => {
   const until = NOW + 2 * HOUR
-  let refused = true
-  const p = await boot({
-    handler: (url, init) => refused && init.headers['X-User-Id'] === 'u-0' ? { status: 429, body: JSON.stringify({ code: 6004, msg: 'usage will reset at 2026-12-26 12:00:00 UTC+8' }) } : { status: 200 },
-  })
-  // Only a0 fails 6004; the request rotates to a1.
-  const first = await p.emit('network.request', request('before'))
-  assert.equal(first[0].status, 200)
+  const p = await boot()
+  const refused = p.exports.classify(429, {}, JSON.stringify({code:6004, msg:'usage will reset at 2026-12-26 12:00:00 UTC+8'}))
+  await p.exports.block(cnAccounts()[0], 'deepseek-v4.1-flash', refused)
   assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'].until, until)
-  refused = false
   const saved = Object.fromEntries(p.store)
 
   const q = await boot({ storage: saved, now: NOW + HOUR })
-  const atBefore = q.requests.filter((r) => r.open).length
-  assert.equal((await q.emit('network.request', request('restart')))[0].status, 200)
+  const atBefore = openedUid(q).length
+  assert.equal((await send(q, request('restart')))[0].status, 200)
   assert.equal(openedUid(q)[atBefore], 'u-1', 'restart before reset still rests a0 for this model')
   // Sibling model and account-level routing are unaffected.
-  const sibling = (await q.emit('network.request', request('restart-sibling', 'glm-5.3')))[0]
+  const sibling = (await send(q, request('restart-sibling', 'glm-5.3')))[0]
   assert.equal(sibling.status, 200)
   assert.equal(openedUid(q).at(-1), 'u-0')
 
   // Auto recovery at the persisted reset instant.
   q.clock.now = until + 1
-  const atAfter = q.requests.filter((r) => r.open).length
-  assert.equal((await q.emit('network.request', request('after-reset')))[0].status, 200)
+  const atAfter = openedUid(q).length
+  assert.equal((await send(q, request('after-reset')))[0].status, 200)
   assert.equal(openedUid(q)[atAfter], 'u-0', 'the block expired and a0 routes this model again')
   assert.equal(q.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'], undefined, 'expired block is cleared from storage')
 })
@@ -192,13 +154,10 @@ test('95% daily reserve soft-excludes only that account × model and restores af
   const p = await boot({
     accounts: [a0, a1],
     storage: { 'forward-live': rows },
-    handler: (url, init) => {
-      hits.push({ uid: init.headers['X-User-Id'], model: JSON.parse(init.body || '{}').model })
-      return { status: 200 }
-    },
+    answer: ({uid,model}) => { hits.push({uid,model}); return [{text:'OK'},cliEnd()] },
   })
   const dayStart = NEXT_MIDNIGHT - DAY
-  assert.equal((await p.emit('network.request', request('threshold')))[0].status, 200)
+  assert.equal((await send(p, request('threshold')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-1', model: 'deepseek-v4.1-flash' }], 'a0 is skipped before reaching upstream at 95%')
   const block = p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash']
   assert.equal(block.reason, 'model-quota-reserve')
@@ -209,18 +168,18 @@ test('95% daily reserve soft-excludes only that account × model and restores af
 
   // Same account, different model: still routed to a0.
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('sibling', 'glm-5.3')))[0].status, 200)
+  assert.equal((await send(p, request('sibling', 'glm-5.3')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-0', model: 'glm-5.3' }])
 
   // Alias shares the reserve.
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('alias', 'deepseek-v4.1-flash-sg')))[0].status, 200)
+  assert.equal((await send(p, request('alias', 'deepseek-v4.1-flash-sg')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-1', model: 'deepseek-v4.1-flash-sg' }])
 
   // Next Beijing day: the expired reserve block is dropped, old-day rows no longer count.
   p.clock.now = NEXT_MIDNIGHT + 1000
   hits.length = 0
-  assert.equal((await p.emit('network.request', request('next-day')))[0].status, 200)
+  assert.equal((await send(p, request('next-day')))[0].status, 200)
   assert.deepEqual(hits, [{ uid: 'u-0', model: 'deepseek-v4.1-flash' }])
   assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'], undefined)
 })
@@ -229,18 +188,18 @@ test('the 95% reserve block survives restart and auto-restores after the window 
   const [a0, a1] = cnAccounts()
   const rows = [usageRow(a0, 'deepseek-v4.1-flash', { prompt_tokens: 190000000, completion_tokens: 0, total_tokens: 190000000 })]
   const p = await boot({ accounts: [a0, a1], storage: { 'forward-live': rows } })
-  assert.equal((await p.emit('network.request', request('soft-before')))[0].status, 200)
+  assert.equal((await send(p, request('soft-before')))[0].status, 200)
   assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'].reason, 'model-quota-reserve')
   const saved = Object.fromEntries(p.store)
 
   const q = await boot({ storage: saved, now: NOW + HOUR })
-  let before = q.requests.filter((r) => r.open).length
-  assert.equal((await q.emit('network.request', request('soft-restart')))[0].status, 200)
+  let before = openedUid(q).length
+  assert.equal((await send(q, request('soft-restart')))[0].status, 200)
   assert.equal(openedUid(q)[before], 'u-1', 'persisted reserve keeps routing the model to a1 after restart')
 
   q.clock.now = NEXT_MIDNIGHT + 1000
-  before = q.requests.filter((r) => r.open).length
-  assert.equal((await q.emit('network.request', request('soft-next-day')))[0].status, 200)
+  before = openedUid(q).length
+  assert.equal((await send(q, request('soft-next-day')))[0].status, 200)
   assert.equal(openedUid(q)[before], 'u-0', 'after the Beijing day reset the reserve expires and a0 is routed again')
   assert.equal(q.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'], undefined)
 })
@@ -250,7 +209,7 @@ test('below 95% stays routable and prompt_tokens (which already includes cached_
   // 189.9M counted = prompt 189M + completion 0.9M; adding cached_tokens again would wrongly reach 95%.
   const rows = [usageRow(a0, 'deepseek-v4.1-flash', { prompt_tokens: 189000000, completion_tokens: 900000, total_tokens: 189900000, cached_tokens: 180000000 })]
   const p = await boot({ accounts: [a0, a1], storage: { 'forward-live': rows } })
-  assert.equal((await p.emit('network.request', request('below')))[0].status, 200)
+  assert.equal((await send(p, request('below')))[0].status, 200)
   assert.equal(openedUid(p).at(-1), 'u-0')
   assert.equal((p.store.get('routing-state') || {}).blocks?.['wb_a0|deepseek-v4.1-flash'], undefined)
 })
@@ -258,26 +217,17 @@ test('below 95% stays routable and prompt_tokens (which already includes cached_
 test('AI build windows: deepseek 5e7/24h and kimi-k3.2-flash 25e6/5h reserve and reset', async () => {
   const [i0, i1] = aiAccounts()
   const kimiRows = [usageRow(i0, 'kimi-k3.2-flash', { prompt_tokens: 23750000, completion_tokens: 0, total_tokens: 23750000 })]
-  const hits = []
-  const p = await boot({
-    accounts: [i0, i1],
-    storage: { 'forward-live': kimiRows },
-    handler: (url, init) => {
-      hits.push({ uid: init.headers['X-User-Id'], model: JSON.parse(init.body || '{}').model })
-      return { status: 200 }
-    },
-  })
-  // 10:00 Beijing falls in the 10:00–15:00 fixed 5h slot.
+  const p = await boot({ accounts: [i0,i1], storage: { 'forward-live': kimiRows } })
   const slotEnd = Date.parse('2026-12-26T15:00:00+08:00')
-  assert.equal((await p.emit('network.request', request('kimi', 'kimi-k3.2-flash', '/v1/intl/chat/completions')))[0].status, 200)
-  assert.deepEqual(hits, [{ uid: 'i-1', model: 'kimi-k3.2-flash' }])
-  const block = p.store.get('routing-state').blocks['wb_i0|kimi-k3.2-flash']
-  assert.equal(block.reason, 'model-quota-reserve')
-  assert.equal(block.until, slotEnd)
+  const [limit] = (await cliSnapshot(p)).accounts[0].modelLimits
+  assert.equal(limit.quota, 25000000)
+  assert.equal(limit.percent,95)
+  assert.equal(limit.resetAt,slotEnd)
+  assert.equal((await send(p, request('kimi','kimi-k3.2-flash','/v1/intl/chat/completions')))[0].status,409)
   p.clock.now = slotEnd + 1000
-  hits.length = 0
-  assert.equal((await p.emit('network.request', request('kimi-2', 'kimi-k3.2-flash', '/v1/intl/chat/completions')))[0].status, 200)
-  assert.deepEqual(hits, [{ uid: 'i-0', model: 'kimi-k3.2-flash' }])
+  assert.deepEqual((await cliSnapshot(p)).accounts[0].modelLimits, [])
+  assert.equal((await send(p, request('kimi2','kimi-k3.2-flash','/v1/intl/chat/completions')))[0].status,409)
+  assert.deepEqual(openedUid(p), [])
 })
 
 test('an elapsed upstream 6004 reset starts the usage window at the reset instant', async () => {
@@ -294,12 +244,12 @@ test('an elapsed upstream 6004 reset starts the usage window at the reset instan
     },
   }
   const p = await boot({ accounts: [a0, a1], storage, now: resetAt - 10 * 60000 })
-  assert.equal((await p.emit('network.request', request('still-rested')))[0].status, 200)
+  assert.equal((await send(p, request('still-rested')))[0].status, 200)
   assert.equal(openedUid(p).at(-1), 'u-1', 'upstream block holds until its reset')
 
   p.clock.now = resetAt + 1000
-  const before = p.requests.filter((r) => r.open).length
-  assert.equal((await p.emit('network.request', request('reset-past')))[0].status, 200)
+  const before = openedUid(p).length
+  assert.equal((await send(p, request('reset-past')))[0].status, 200)
   assert.equal(openedUid(p)[before], 'u-0', 'rows from before the upstream reset no longer trigger the reserve')
   assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'], undefined)
 })
@@ -381,34 +331,18 @@ test('account snapshot exposes limited-model rows: numbers only, estimated/local
   assert.equal(l2.calls, 3)
 })
 
-test('product config ModelRateLimitCap lines pair a paid alias into the same quota window', async () => {
-  const configFetch = async (url) => {
-    if (String(url).includes('/v3/config')) {
-      return apiResponse({
-        agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-paid', 'glm-5.3'] }],
-        models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek' }, { id: 'deepseek-v4.1-flash-paid', name: 'DeepSeek Paid' }],
-        productFeaturesConfig: { ModelRateLimitCap: { lines: [{ allowPaidSwitch: true, displayName: 'DeepSeek', freeId: 'deepseek-v4.1-flash', paidId: 'deepseek-v4.1-flash-paid' }] } },
-      })
-    }
-    return apiResponse({})
-  }
+test('previously recorded model aliases still pair a paid model into the same quota window', async () => {
+  const ids = ['deepseek-v4.1-flash','deepseek-v4.1-flash-paid']
   const hits = []
-  const p = await boot({
-    fetch: configFetch,
-    handler: (url, init) => {
-      const uid = init.headers['X-User-Id']
-      const model = JSON.parse(init.body || '{}').model
-      hits.push({ uid: uid, model: model })
-      if (uid === 'u-0' && model === 'deepseek-v4.1-flash-paid') return { status: 429, body: JSON.stringify({ code: 6004, msg: 'usage will reset at 2026-12-26 18:00:00 UTC+8' }) }
-      return { status: 200 }
-    },
-  })
-  assert.equal((await p.emit('network.request', request('paid', 'deepseek-v4.1-flash-paid')))[0].status, 200)
+  const p = await boot({ storage: { 'routing-state': {capAliases: {workbuddy: Object.fromEntries(ids.map(id=>[id,ids]))}} },
+    answer: ({uid,model}) => { hits.push({uid,model}); return uid === 'u-0' ? [{code:'quota'}] : [{text:'OK'},cliEnd()] } })
+  assert.equal((await send(p,request('paid', ids[1])))[0].status,429)
+  await p.waitFor(() => p.store.get('routing-state').blocks)
   const state = p.store.get('routing-state')
   assert.deepEqual(state.capAliases.workbuddy['deepseek-v4.1-flash-paid'], ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-paid'])
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].reason, 'model-quota', 'alias 6004 is stored under the canonical window model')
   const before = hits.length
-  assert.equal((await p.emit('network.request', request('base', 'deepseek-v4.1-flash')))[0].status, 200)
+  assert.equal((await send(p, request('base', 'deepseek-v4.1-flash')))[0].status, 200)
   assert.deepEqual(hits.slice(before), [{ uid: 'u-1', model: 'deepseek-v4.1-flash' }], 'the base model shares the alias block')
 })
 
@@ -426,7 +360,7 @@ function panelHelpers(lang) {
     cut('const STR = {', '\nconst ICONS = {'),
     'let currentLang = ' + JSON.stringify(lang) + '; const lang = () => currentLang;',
     cut('function t(key, vars) {', 'function icon(name, size) {'),
-    cut('function pad2(n) {', 'function fmtDate(ms) {'),
+    cut('function pad2(n) {', 'let toastTimer ='),
     cut('function trimNum(n) {', 'function modelSelSet(p) {'),
     cut('function renderModelLimits(a) {', 'function renderAccountCard(a) {'),
     '; return { renderModelLimits: renderModelLimits, setLang: (l) => { currentLang = l } }',

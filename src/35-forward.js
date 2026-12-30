@@ -1,41 +1,14 @@
-// kettu-workbuddy — the WorkBuddy request pipeline, ported from
+// kettu-workbuddy — the CodeBuddy request pipeline, ported from
 // magpie-community/plugins packages/workbuddy/index.mjs (MIT).
-// Every request the client sends through the local relay is shaped exactly the
-// way WorkBuddy's own desktop CLI sends it: headers, stable
-// conversation/turn IDs, channel compatibility and tool schema
-// fitting, and streamed or aggregated replies.
+// Only the local CodeBuddy CLI handles prompts.
 
 'use strict'
 
-const WB_FORWARD_LISTENER_NAME = 'WorkBuddy models'
 const WB_FORWARD_MAX_BODY = 4 * 1024 * 1024
 const WB_FORWARD_PART = 64 * 1024
 const WB_FORWARD_DEADLINE = 25000
 const WB_FORWARD_MAX_UPSTREAM = 8 * 1024 * 1024
-const WB_DEFAULT_SYSTEM = 'You are a helpful assistant.'
-const WB_INSTRUCTIONS = ['<instructions>\n', '\n</instructions>']
-const WB_CALL_TEXT = ' '
-const WB_OPENAI_SDK = '7.39.0'
-const WB_SDK_NODE = 'v22.21.1'
-const WB_SDK_OS = 'Windows'
-const WB_SDK_ARCH = 'x64'
-
-// WorkBuddy's refused "unapproved channel" lines (FLAGGED in the official plugin), rewritten
-// in one pass (one QuickJS regex scan instead of five over a multi-megabyte conversation).
-const WB_FLAGGED = /You are Claude Code, Anthropic['’]s official CLI for Claude|Main branch \(you will usually use this for PRs\)|(?<!the )Codex CLI is an open source project led by OpenAI\.|You are an AI agent, powered by DeepSeek Harness\.?|Web GUI whose URL the runtime context names\.\s+When the user refers/gi
 const WB_REFUSED = /unapproved channel|illegal api invocation/i
-const WB_BAD_SIGNATURE = /thinking_signature_invalid|invalid\s+`?signature`?\s+in\s+`?thinking|block is bound to a differen/i
-const WB_AFTER_TOOLS_REFUSED = /must end with a user message|["']code["']\s*:\s*["']?11153(?![\d.])/i
-const WB_OFFLINE_TEXT = /model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?/i
-const WB_FILTER_SAYS = ["Sorry, I can't respond to this question."]
-
-const WB_TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']
-const WB_SUB_ONE = ['items', 'additionalItems', 'unevaluatedItems', 'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'additionalProperties', 'unevaluatedProperties']
-const WB_SUB_LIST = ['anyOf', 'oneOf', 'allOf', 'prefixItems']
-const WB_SUB_MAP = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']
-const WB_BOOL_OK = ['additionalProperties', 'unevaluatedProperties']
-const WB_NAME_OK = /^[A-Za-z0-9_-]+$/
-const WB_NUL_ESCAPE = /\\\\|\\0(?![0-9])/g
 
 let wbForwardHandle = null
 let wbForwardUrl = ''
@@ -107,12 +80,27 @@ async function wbForwardPreferredOrigin() {
   return 'http://127.0.0.1:' + (port || WB_RELAY_DEFAULT_PORT)
 }
 
+// Kettu binds the random path and port to the exact listener name. Keep that
+// internal key only for installations that already issued pre-0.5.20 URLs.
+let wbListenerKeyTask
+function wbListenerKey() {
+  if (!wbListenerKeyTask) wbListenerKeyTask = (async () => {
+    let legacy = await wbStoreGet('legacy-listener', null, true)
+    if (legacy === null) {
+      legacy = !!await wbStoreGet('boot-version', '', true)
+      if (!await wbStoreSet('legacy-listener', legacy)) throw wbCliError('store')
+    }
+    return legacy === true ? 'WorkBuddy models' : WB_FORWARD_LISTENER_NAME
+  })().catch(e => { wbListenerKeyTask = null; throw e })
+  return wbListenerKeyTask
+}
+
 async function wbForwardListenFixed(port, attempts) {
   let lastError = null
   const total = Math.max(1, Number(attempts) || 1)
   for (let i = 0; i < total; i++) {
     try {
-      return await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME, port: port })
+      return await kettu.call('network.listen', { name: await wbListenerKey(), port: port })
     } catch (e) {
       lastError = e
       if (!wbForwardPortBusy(e) || i >= total - 1) throw e
@@ -147,9 +135,6 @@ async function wbForwardAfterAddressChange(previousUrl) {
     console.error('provider re-register: ' + (e && e.message))
   }
   try {
-    if (typeof wbMcpEnsureRegistered === 'function') await wbMcpEnsureRegistered()
-  } catch (e) {}
-  try {
     if (typeof wbReverseSync === 'function') await wbReverseSync()
   } catch (e) {}
 }
@@ -160,12 +145,9 @@ function wbForwardStart() {
     try {
       const started = !!(wbForwardHandle && wbForwardUrl)
       const loopActive = wbForwardLoopActive()
-      let preferred = wbForwardPreferred || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
-      if (started) {
-        preferred = await wbForwardPreferredOrigin()
-        if (!wbForwardDegraded && (!wbForwardLoopProxy || loopActive) && preferred === wbForwardPreferred) {
-          return { url: wbForwardUrl, handle: wbForwardHandle }
-        }
+      const preferred = await wbForwardPreferredOrigin()
+      if (started && !wbForwardDegraded && (!wbForwardLoopProxy || loopActive) && preferred === wbForwardPreferred) {
+        return { url: wbForwardUrl, handle: wbForwardHandle }
       }
       const previousUrl = wbForwardUrl
       const previousPreferred = wbForwardPreferred
@@ -218,13 +200,13 @@ function wbForwardStart() {
       }
 
       if (!wbForwardListenerUrl) {
-        const random = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME })
+        const random = await kettu.call('network.listen', { name: await wbListenerKey() })
         if (!random || !String(random.url || '')) throw wbErr('network.listen 没有返回地址')
         wbForwardHandle = random.handle || ''
         wbForwardListenerUrl = String(random.url)
       } else if (mayRetry) {
         try {
-          const random = await kettu.call('network.listen', { name: WB_FORWARD_LISTENER_NAME })
+          const random = await kettu.call('network.listen', { name: await wbListenerKey() })
           if (random && String(random.url || '')) {
             wbForwardHandle = random.handle || ''
             wbForwardListenerUrl = String(random.url)
@@ -316,50 +298,9 @@ function wbTextOverLimit(text, max) {
 
 function wbErrorResponse(status, message, extra) {
   const body = JSON.stringify({
-    error: Object.assign({ message: String(message || 'WorkBuddy forwarder error'), type: status === 401 ? 'authentication_error' : 'invalid_request_error', code: status }, extra || {}),
+    error: Object.assign({ message: String(message || 'CodeBuddy forwarder error'), type: status === 401 ? 'authentication_error' : 'invalid_request_error', code: status }, extra || {}),
   })
   return { status: status, headers: { 'content-type': 'application/json' }, body: body }
-}
-
-function wbUpstreamError(status, headers, text, account) {
-  const parsed = wbJsonParse(text || '')
-  const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-  const why = env.msg || env.message || (env.error && env.error.message) || wbScrubText(text, account) || 'HTTP ' + status
-  const now = Date.now()
-  // Keep the upstream reset instant (top-level, error/data/extra, or 6004 wall-clock text)
-  // on the rewritten error body so routing still parses it after the message is scrubbed.
-  const reset = env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt || wbRoutePickReset(env, now) || wbRouteResetFromText(text || '', now)
-  return {
-    status: status >= 400 && status <= 599 ? status : 502,
-    headers: { 'content-type': 'application/json', ...(wbRouteHeader(headers, 'www-authenticate') ? { 'www-authenticate': wbRouteHeader(headers, 'www-authenticate') } : {}), ...(wbRouteHeader(headers, 'retry-after') ? { 'retry-after': wbRouteHeader(headers, 'retry-after') } : {}) },
-    body: JSON.stringify({
-      error: {
-        message: wbScrubText(why, account),
-        type: status === 401 ? 'authentication_error' : 'upstream_error',
-        code: wbResponseCode(env) || (env.code !== undefined ? env.code : status),
-        ...(reset ? { reset_at: reset } : {}),
-        ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
-      },
-    }),
-  }
-}
-
-async function wbForwardReadAll(handle, maxBytes) {
-  const parts = []
-  let size = 0
-  for (;;) {
-    const part = await kettu.call('network.read', handle)
-    if (part && part.data) {
-      size += part.data.length
-      if (size > (maxBytes || WB_FORWARD_MAX_UPSTREAM)) {
-        await kettu.call('network.close', handle).catch(() => {})
-        throw wbErr('WorkBuddy 的回答过大')
-      }
-      parts.push(part.data)
-    }
-    if (!part || part.done) break
-  }
-  return parts.join('')
 }
 
 async function wbForwardPick(body, path) {
@@ -415,8 +356,20 @@ function wbSignatureParts(content) {
 
 async function wbIdFor(kind, key, salt) {
   const pieces = typeof key === 'string' ? [key] : key
-  const digest = await kettu.call('crypto.sha256', { data: salt + '|' + kind + '|' + pieces.join('') })
-  return String(digest && digest.hex ? digest.hex : '').slice(0, 32) || (await wbRandomHex(32))
+  // crypto.sha256 and each native call accept at most one MiB. Hash long
+  // anchors in bounded chunks without changing existing short session IDs.
+  const hash = async data => {
+    const result = await kettu.call('crypto.sha256', { data })
+    if (!/^[0-9a-f]{64}$/.test(result?.hex)) throw wbCliError('store')
+    return result.hex
+  }
+  let value = salt + '|' + kind + '|' + pieces.join('')
+  if (wbTextOverLimit(JSON.stringify(value), 1000000)) {
+    const digests = []
+    for (const part of wbForwardSplitParts(value)) digests.push(await hash(part))
+    value = salt + '|chunks|' + kind + '|' + digests.join('')
+  }
+  return (await hash(value)).slice(0, 32)
 }
 
 function wbHasBlock(m, type) {
@@ -457,712 +410,6 @@ function wbConversationParts(chat, session) {
   return []
 }
 
-function wbScopeOf(account) {
-  return String(account && account.uid || '') + '|' + String(account && account.enterpriseId || '') + '|'
-}
-
-async function wbAttendChat(headers, chat, session, who, salt) {
-  const conv = wbConversationParts(chat, session)
-  const turn = wbTurnParts(chat)
-  const turnBase = turn.length ? await wbIdFor('turn', conv.concat(['|'], turn), salt) : ''
-  const convBase = conv.length ? await wbIdFor('conversation', conv, salt) : ''
-  const msg = await wbRandomHex(32)
-  headers['X-Conversation-Message-ID'] = msg
-  headers['X-Request-ID'] = msg
-  const own = async (kind, base) => (who ? await wbIdFor(kind, ['account:' + who, '|', base], salt) : base)
-  if (!headers['X-Conversation-Request-ID']) headers['X-Conversation-Request-ID'] = turnBase ? await own('turn', turnBase) : msg
-  if (convBase && !headers['X-Conversation-ID']) headers['X-Conversation-ID'] = await own('conversation', convBase)
-  return { message: msg, turn: headers['X-Conversation-Request-ID'], conv: headers['X-Conversation-ID'] || '' }
-}
-
-// ---- headers (sign + chatHeaders) -------------------------------------------
-
-function wbCustomModel(model) {
-  return typeof model === 'string' && /^custom(-local)?:/.test(model)
-}
-
-async function wbForwardChatHeaders(site, account, ids, model) {
-  if (wbIdentityOf(account) !== 'desktop') return await wbBuildIdentityHeaders(site, account, ids, model)
-  const headers = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-    Authorization: 'Bearer ' + account.access,
-    'X-User-Id': account.uid || '',
-    'X-Domain': wbHostOf(site.endpoint),
-    'X-Product': 'SaaS',
-    'X-IDE-Type': 'WorkBuddy',
-    'User-Agent': wbCliAgent(site),
-    'X-Requested-With': 'XMLHttpRequest',
-    'X-Agent-Intent': 'craft',
-    'X-Agent-Purpose': 'conversation',
-    'X-IDE-Name': 'WorkBuddy',
-    'X-IDE-Version': site.app,
-  }
-  if (account.enterpriseId) {
-    headers['X-Enterprise-Id'] = account.enterpriseId
-    headers['X-Tenant-Id'] = account.enterpriseId
-  }
-  if (wbCustomModel(model)) {
-    delete headers['X-Private-Data']
-    delete headers['X-Agent-Intent']
-  } else headers['X-Private-Data'] = 'true'
-  headers['X-Agent-Type'] = 'main'
-  headers['X-Agent-Runtime'] = 'local-agent' // site.runtime on both builds
-  headers['X-Stainless-Retry-Count'] = '0'
-  headers['X-Stainless-Timeout'] = '1200'
-  headers['X-Stainless-Lang'] = 'js'
-  headers['X-Stainless-Package-Version'] = WB_OPENAI_SDK
-  headers['X-Stainless-OS'] = WB_SDK_OS
-  headers['X-Stainless-Arch'] = WB_SDK_ARCH
-  headers['X-Stainless-Runtime'] = 'node'
-  headers['X-Stainless-Runtime-Version'] = WB_SDK_NODE
-  headers['X-Conversation-ID'] = ids.conv
-  headers['X-Conversation-Request-ID'] = ids.turn
-  headers['X-Root-Request-ID'] = ids.turn
-  headers['X-Conversation-Message-ID'] = ids.message
-  headers['X-Request-ID'] = ids.message
-  // Desktop chat compat (hub wb_identity.py desktop_chat_compat): client trio, agent core, link
-  // headers and baggage matching the built-in CLI child process that sends chat requests.
-  headers['X-Agent-Core'] = 'agent-cli'
-  Object.assign(headers, wbClientHeaders(site), await wbIdentityTrace(false))
-  headers.baggage = 'buddyId=,buddyName=,codebuddy.session_id=' + ids.conv + ',codebuddy.conversation_request_id=' + ids.turn
-  await wbAttachDeviceToken(headers, site, account)
-  return headers
-}
-
-// ---- body shaping: systemOn / normalizeParts / unflag / asReasoning / callText ----
-
-function wbUnflaggedText(match) {
-  const head = match.charAt(0).toLowerCase()
-  if (head === 'm') return 'Main branch (usually the base for PRs)'
-  if (head === 'c') return 'The Codex CLI is an open source project led by OpenAI.'
-  if (head === 'w') return 'Web GUI whose URL the runtime context names. The interface, when the user refers'
-  if (match.slice(0, 12).toLowerCase() === 'you are clau') return "You are Claude Code, Anthropic's CLI for Claude"
-  return 'You are an AI agent, powered by DeepSeek Harness.'
-}
-function wbUnflagged(text) {
-  return text.replace(WB_FLAGGED, wbUnflaggedText)
-}
-
-function wbUnflag(messages) {
-  let changed = false
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (typeof m.content === 'string') {
-      const t = wbUnflagged(m.content)
-      if (t === m.content) continue
-      changed = true
-      if (t.trim() || m.role !== 'system') m.content = t
-      else messages.splice(i, 1)
-    } else if (Array.isArray(m.content)) {
-      const parts = []
-      let here = false
-      for (const p of m.content) {
-        const t = p && typeof p.text === 'string' ? wbUnflagged(p.text) : null
-        if (t === null || t === p.text) {
-          parts.push(p)
-          continue
-        }
-        here = true
-        if (t.trim()) parts.push(Object.assign({}, p, { text: t }))
-      }
-      if (!here) continue
-      changed = true
-      if (parts.length || m.role !== 'system') m.content = parts
-      else messages.splice(i, 1)
-    }
-  }
-  return changed
-}
-
-function wbBase64ByteLength(b64) {
-  const s = String(b64 || '').replace(/^data:[^,]*,/, '').replace(/=+$/, '')
-  return Math.floor(s.length * 3 / 4)
-}
-
-function wbFormatByteSize(bytes) {
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
-}
-
-function wbIsTextFile(mime, name) {
-  const n = String(name || '').toLowerCase()
-  return /^text\//.test(String(mime || '')) || /\.(txt|md|markdown|json|jsonl|ndjson|yaml|yml|toml|xml|html|htm|css|csv|tsv|ini|cfg|conf|env|log|sql|sh|bash|zsh|fish|ps1|bat|cmd|py|js|mjs|cjs|ts|mts|cts|tsx|jsx|go|rs|java|kt|kts|c|h|cc|cpp|cxx|hpp|cs|rb|php|swift|scala|lua|r|pl|ex|exs|erl|hs|ml|clj|dart|zig|nim|vue|svelte|proto|graphql|gql|tf|hcl|diff|patch|gitignore|dockerfile|makefile)$/.test(n) || ['makefile', 'dockerfile', 'readme', 'license'].indexOf(n.split('/').pop()) >= 0
-}
-
-function wbNormalizePart(p) {
-  if (typeof p === 'string') return { type: 'text', text: p }
-  if (!p || typeof p !== 'object') return null
-  if (p.type === 'text' || p.type === 'image_url') return p
-  if (p.type === 'input_text' || p.type === 'output_text') return { type: 'text', text: typeof p.text === 'string' ? p.text : '' }
-  if (p.type === 'input_image') {
-    const urlObj = p.image_url && typeof p.image_url === 'object' ? p.image_url : null
-    const url = typeof p.image_url === 'string' && p.image_url ? p.image_url : urlObj && typeof urlObj.url === 'string' && urlObj.url ? urlObj.url : typeof p.url === 'string' && p.url ? p.url : ''
-    const detail = (urlObj && urlObj.detail) || p.detail
-    if (!url) return { type: 'text', text: '[attachment: image' + (p.file_id ? ', file_id=' + p.file_id : '') + ']' }
-    return { type: 'image_url', image_url: { url: url, ...(detail ? { detail: detail } : {}) } }
-  }
-  if (p.type === 'file' || p.type === 'input_file' || p.type === 'document') {
-    const file = p.file && typeof p.file === 'object' ? p.file : p
-    const name = String(file.filename || file.name || '')
-    const mime = String(file.media_type || file.mime_type || file.type || '')
-    const meta = []
-    if (name) meta.push(name)
-    if (mime) meta.push(mime)
-    const raw = typeof file.file_data === 'string' ? file.file_data : typeof file.data === 'string' && /^data:/.test(file.data) ? file.data : ''
-    if (raw && wbIsTextFile(mime, name)) {
-      const b64 = raw.indexOf(',') >= 0 ? raw.slice(raw.indexOf(',') + 1) : raw
-      const decoded = kettu.call('encoding.base64Decode', { data: b64, output: 'utf8' }).then((r) => (r && r.text) || '').catch(() => '')
-      // Synchronous shape: decode in a pre-pass for text files (see wbNormalizePartsAsync).
-      meta.push(wbFormatByteSize(wbBase64ByteLength(b64)))
-      return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-    }
-    if (raw) meta.push(wbFormatByteSize(wbBase64ByteLength(raw)))
-    if (file.file_id) meta.push('file_id=' + file.file_id)
-    if (file.url) meta.push(String(file.url))
-    if (!meta.length) meta.push(String(p.type || 'file'))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  if (p.type === 'input_audio' || p.type === 'audio') {
-    const a = p.input_audio && typeof p.input_audio === 'object' ? p.input_audio : p.audio && typeof p.audio === 'object' ? p.audio : p
-    const meta = ['audio']
-    if (typeof a.format === 'string' && a.format.trim()) meta.push(a.format.trim())
-    if (typeof a.data === 'string' && a.data) meta.push(wbFormatByteSize(wbBase64ByteLength(a.data)))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  return { type: 'text', text: '[unsupported content: ' + (typeof p.type === 'string' && p.type ? p.type : 'unknown') + ']' }
-}
-
-async function wbNormalizeParts(messages) {
-  let changed = false
-  for (const m of messages) {
-    if (!m || !Array.isArray(m.content)) continue
-    let here = false
-    for (const p of m.content) {
-      if (!p || typeof p !== 'object' || (p.type !== 'text' && p.type !== 'image_url')) {
-        here = true
-        break
-      }
-    }
-    if (!here) continue
-    const out = []
-    for (const p of m.content) {
-      const n = await wbNormalizePartAsync(p)
-      if (n) out.push(n)
-    }
-    m.content = out.length ? out : [{ type: 'text', text: '' }]
-    changed = true
-  }
-  return changed
-}
-
-async function wbNormalizePartAsync(p) {
-  if (typeof p === 'string') return { type: 'text', text: p }
-  if (!p || typeof p !== 'object') return null
-  if (p.type === 'text' || p.type === 'image_url') return p
-  if (p.type === 'input_text' || p.type === 'output_text') return { type: 'text', text: typeof p.text === 'string' ? p.text : '' }
-  if (p.type === 'input_image') {
-    const urlObj = p.image_url && typeof p.image_url === 'object' ? p.image_url : null
-    const url = typeof p.image_url === 'string' && p.image_url ? p.image_url : urlObj && typeof urlObj.url === 'string' && urlObj.url ? urlObj.url : typeof p.url === 'string' && p.url ? p.url : ''
-    const detail = (urlObj && urlObj.detail) || p.detail
-    if (!url) return { type: 'text', text: '[attachment: image' + (p.file_id ? ', file_id=' + p.file_id : '') + ']' }
-    return { type: 'image_url', image_url: { url: url, ...(detail ? { detail: detail } : {}) } }
-  }
-  if (p.type === 'file' || p.type === 'input_file' || p.type === 'document') {
-    const file = p.file && typeof p.file === 'object' ? p.file : p
-    const name = String(file.filename || file.name || '')
-    const mime = String(file.media_type || file.mime_type || file.type || '')
-    const meta = []
-    if (name) meta.push(name)
-    if (mime) meta.push(mime)
-    const raw = typeof file.file_data === 'string' ? file.file_data : typeof file.data === 'string' && /^data:/.test(file.data) ? file.data : ''
-    if (raw && wbIsTextFile(mime, name)) {
-      const b64 = raw.indexOf(',') >= 0 ? raw.slice(raw.indexOf(',') + 1) : raw
-      meta.push(wbFormatByteSize(wbBase64ByteLength(b64)))
-      try {
-        const decoded = await kettu.call('encoding.base64Decode', { data: b64, output: 'utf8' })
-        const text = decoded && decoded.text !== undefined ? decoded.text : ''
-        return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']\n' + text.slice(0, 65536) }
-      } catch (e) {
-        return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-      }
-    }
-    if (raw) meta.push(wbFormatByteSize(wbBase64ByteLength(raw)))
-    if (file.file_id) meta.push('file_id=' + file.file_id)
-    if (file.url) meta.push(String(file.url))
-    if (!meta.length) meta.push(String(p.type || 'file'))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  if (p.type === 'input_audio' || p.type === 'audio') {
-    const a = p.input_audio && typeof p.input_audio === 'object' ? p.input_audio : p.audio && typeof p.audio === 'object' ? p.audio : p
-    const meta = ['audio']
-    if (typeof a.format === 'string' && a.format.trim()) meta.push(a.format.trim())
-    if (typeof a.data === 'string' && a.data) meta.push(wbFormatByteSize(wbBase64ByteLength(a.data)))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  return { type: 'text', text: '[unsupported content: ' + (typeof p.type === 'string' && p.type ? p.type : 'unknown') + ']' }
-}
-
-function wbReasoningOf(m) {
-  if (typeof m.reasoning_content === 'string' && m.reasoning_content) return m.reasoning_content
-  if (Array.isArray(m.reasoning_details)) {
-    const text = m.reasoning_details.map((d) => (d && typeof d.text === 'string' ? d.text : d && typeof d.summary === 'string' ? d.summary : '')).join('')
-    if (text) return text
-  }
-  return ''
-}
-
-function wbAsReasoning(messages) {
-  let changed = false
-  for (const m of messages) {
-    if (!m || m.role !== 'assistant' || (m.reasoning_content === undefined && m.reasoning_details === undefined)) continue
-    const text = wbReasoningOf(m)
-    if (text && !(typeof m.reasoning === 'string' && m.reasoning)) m.reasoning = text
-    delete m.reasoning_content
-    delete m.reasoning_details
-    changed = true
-  }
-  return changed
-}
-
-function wbCallTextModel(id) {
-  return /^kimi-k3\.1-pro(?:-|$)/i.test(String(id === undefined ? '' : id))
-}
-
-function wbEmptyContent(c) {
-  if (c === null || c === undefined || c === '') return true
-  return Array.isArray(c) && c.every((p) => p && p.type === 'text' && !p.text)
-}
-
-function wbCallText(b) {
-  if (!wbCallTextModel(b.model)) return false
-  let changed = false
-  for (const m of b.messages || []) {
-    if (!m || m.role !== 'assistant' || !Array.isArray(m.tool_calls) || !m.tool_calls.length || !wbEmptyContent(m.content)) continue
-    m.content = WB_CALL_TEXT
-    changed = true
-  }
-  return changed
-}
-
-async function wbSystemOn(b) {
-  if (!Array.isArray(b.messages) || !b.messages.length) return false
-  let changed = await wbNormalizeParts(b.messages)
-  if (wbUnflag(b.messages)) changed = true
-  if (b.max_completion_tokens !== undefined) {
-    if (b.max_tokens === undefined) b.max_tokens = b.max_completion_tokens
-    delete b.max_completion_tokens
-    changed = true
-  }
-  for (const m of b.messages) {
-    if (m && m.role === 'developer') {
-      m.role = 'system'
-      changed = true
-    }
-  }
-  if (wbAsReasoning(b.messages)) changed = true
-  if (wbCallText(b)) changed = true
-  if (b.messages[0] && b.messages[0].role === 'system') return changed
-  b.messages.unshift({ role: 'system', content: WB_DEFAULT_SYSTEM })
-  return true
-}
-
-function wbTextOf(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).filter(Boolean).join('\n')
-}
-
-function wbSystemKey(chat) {
-  const msgs = chat && chat.messages
-  if (!Array.isArray(msgs)) return ''
-  const key = msgs.filter((m) => m && m.role === 'system').map((m) => wbTextOf(m.content)).join('\n')
-  return key.trim() === WB_DEFAULT_SYSTEM ? '' : key
-}
-
-function wbSystemAsUserOn(b) {
-  const msgs = b && b.messages
-  if (!Array.isArray(msgs)) return false
-  let i = 0
-  const lead = []
-  for (; i < msgs.length && msgs[i] && msgs[i].role === 'system'; i++) lead.push(wbTextOf(msgs[i].content))
-  const said = lead.join('\n\n').trim()
-  const rest = msgs.slice(i).map((m) => (m && m.role === 'system' ? Object.assign({}, m, { role: 'user' }) : m))
-  const moved = said && said !== WB_DEFAULT_SYSTEM
-  if (!moved && rest.every((m, k) => m === msgs[i + k])) return false
-  if (moved) {
-    const text = WB_INSTRUCTIONS[0] + said + WB_INSTRUCTIONS[1]
-    const u = rest.findIndex((m) => m && m.role === 'user')
-    if (u < 0) rest.unshift({ role: 'user', content: text })
-    else if (typeof rest[u].content === 'string') rest[u] = Object.assign({}, rest[u], { content: text + '\n\n' + rest[u].content })
-    else if (Array.isArray(rest[u].content)) rest[u] = Object.assign({}, rest[u], { content: [{ type: 'text', text: text }].concat(rest[u].content) })
-    else rest[u] = Object.assign({}, rest[u], { content: text })
-  }
-  b.messages = [{ role: 'system', content: WB_DEFAULT_SYSTEM }].concat(rest)
-  return true
-}
-
-function wbCommaPausedOn(body, roles) {
-  let changed = false
-  for (const m of body.messages || []) {
-    if (!m || (m.role !== 'system' && m.role !== 'assistant')) continue
-    if (typeof m.content === 'string') {
-      const t = wbUnflagged(m.content)
-      if (t !== m.content) {
-        m.content = t
-        changed = true
-        roles.add(m.role)
-      }
-    }
-  }
-  return changed
-}
-
-function wbReplyAfterToolsOn(body) {
-  const msgs = body && body.messages
-  if (!Array.isArray(msgs)) return false
-  for (let i = msgs.length - 2; i >= 0; i--) {
-    const m = msgs[i]
-    if (!m) continue
-    if (m.role === 'tool' || (m.role === 'user' && wbHasBlock(m, 'tool_result'))) {
-      msgs.splice(i + 1, 0, { role: 'assistant', content: '' })
-      return true
-    }
-  }
-  return false
-}
-
-// ---- tool schema fitting (fitSchema / fitShape / objectRoot / typeUnions / fitTools) ----
-
-function wbFitSchema(s, depth) {
-  if (!s || typeof s !== 'object' || depth > 64) return false
-  let changed = false
-  if (Array.isArray(s)) {
-    for (const v of s) if (wbFitSchema(v, depth + 1)) changed = true
-    return changed
-  }
-  if (typeof s.pattern === 'string' && s.pattern.indexOf('\\0') >= 0) {
-    const p = s.pattern.replace(WB_NUL_ESCAPE, (m) => (m === '\\\\' ? m : '\\u0000'))
-    if (p !== s.pattern) {
-      s.pattern = p
-      changed = true
-    }
-  }
-  if (s.pattern === '^[^\\uD800-\\uDFFF]*$') {
-    delete s.pattern
-    changed = true
-  }
-  if (Array.isArray(s.items)) {
-    const list = s.items.filter((v) => v && typeof v === 'object')
-    s.items = list.length === 0 ? {} : list.length === 1 ? list[0] : { anyOf: list }
-    delete s.additionalItems
-    changed = true
-  }
-  for (const v of Object.values(s)) if (wbFitSchema(v, depth + 1)) changed = true
-  return changed
-}
-
-function wbValueType(v) {
-  if (v === null) return 'null'
-  if (Array.isArray(v)) return 'array'
-  if (typeof v === 'number') return Number.isInteger(v) ? 'integer' : 'number'
-  return typeof v
-}
-
-function wbFitEnum(s) {
-  if (!Object.prototype.hasOwnProperty.call(s, 'enum')) return false
-  if (!Array.isArray(s.enum) || s.enum.length === 0) {
-    delete s.enum
-    return true
-  }
-  const listed = Array.isArray(s.type) ? s.type : typeof s.type === 'string' ? [s.type] : []
-  if (listed.filter((t) => t !== 'null').length === 1) return false
-  const byType = new Map()
-  for (const v of s.enum) {
-    const t = wbValueType(v)
-    if (!byType.has(t)) byType.set(t, [])
-    byType.get(t).push(v)
-  }
-  if (byType.has('integer') && byType.has('number')) {
-    byType.get('number').push.apply(byType.get('number'), byType.get('integer'))
-    byType.delete('integer')
-  }
-  const hasNull = byType.delete('null')
-  if (byType.size <= 1) {
-    const t = byType.size ? [...byType.keys()][0] : undefined
-    const want = t === undefined ? 'null' : hasNull ? [t, 'null'] : t
-    if (JSON.stringify(want) === JSON.stringify(s.type)) return false
-    s.type = want
-    return true
-  }
-  const split = [...byType].map(([t, vs]) => ({ type: t, enum: vs }))
-  if (hasNull) split.push({ type: 'null' })
-  delete s.enum
-  delete s.type
-  if (Array.isArray(s.anyOf)) s.allOf = (Array.isArray(s.allOf) ? s.allOf : []).concat([{ anyOf: split }])
-  else s.anyOf = split
-  return true
-}
-
-function wbSubSchema(v, key) {
-  if (typeof v !== 'boolean') return v
-  if (WB_BOOL_OK.indexOf(key) >= 0) return v
-  return v ? {} : { not: {} }
-}
-
-function wbFitShape(s, depth) {
-  if (!s || typeof s !== 'object' || Array.isArray(s) || depth > 64) return false
-  let changed = false
-  if (Object.prototype.hasOwnProperty.call(s, 'type')) {
-    const list = (Array.isArray(s.type) ? s.type : [s.type]).map((t) => (typeof t === 'string' ? t.toLowerCase() : t)).filter((t) => WB_TYPES.indexOf(t) >= 0)
-    const uniq = [...new Set(list)]
-    const want = uniq.length === 0 ? undefined : uniq.length === 1 ? uniq[0] : uniq
-    // Same comparison as JSON.stringify(want) !== JSON.stringify(s.type) without building
-    // two strings for every schema node (tool schemas can hold thousands of them).
-    const cur = s.type
-    const same =
-      want === undefined
-        ? cur === undefined
-        : typeof want === 'string'
-          ? cur === want
-          : Array.isArray(cur) && cur.length === want.length && want.every((t, i) => cur[i] === t)
-    if (!same) {
-      if (want === undefined) delete s.type
-      else s.type = want
-      changed = true
-    }
-  }
-  if (Object.prototype.hasOwnProperty.call(s, 'required') && !Array.isArray(s.required)) {
-    delete s.required
-    changed = true
-  } else if (Array.isArray(s.required) && s.required.some((k) => typeof k !== 'string')) {
-    s.required = s.required.filter((k) => typeof k === 'string')
-    changed = true
-  }
-  if (wbFitEnum(s)) changed = true
-  for (const k of WB_SUB_ONE) {
-    if (!Object.prototype.hasOwnProperty.call(s, k)) continue
-    const v = wbSubSchema(s[k], k)
-    if (v !== s[k]) {
-      s[k] = v
-      changed = true
-    }
-    if (wbFitShape(v, depth + 1)) changed = true
-  }
-  for (const k of WB_SUB_LIST) {
-    if (!Array.isArray(s[k])) continue
-    s[k].forEach((v0, i) => {
-      const v = wbSubSchema(v0, k)
-      if (v !== v0) {
-        s[k][i] = v
-        changed = true
-      }
-      if (wbFitShape(v, depth + 1)) changed = true
-    })
-  }
-  for (const k of WB_SUB_MAP) {
-    const m = s[k]
-    if (!m || typeof m !== 'object' || Array.isArray(m)) continue
-    for (const name of Object.keys(m)) {
-      const v0 = m[name]
-      const v = wbSubSchema(v0, k)
-      if (v !== v0) {
-        m[name] = v
-        changed = true
-      }
-      if (wbFitShape(v, depth + 1)) changed = true
-    }
-  }
-  return changed
-}
-
-function wbLocalRef(root, s) {
-  const ref = s && s.$ref
-  if (typeof ref !== 'string' || ref.indexOf('#/') !== 0) return s
-  let at = root
-  for (const raw of ref.slice(2).split('/')) {
-    const k = raw.replace(/~1/g, '/').replace(/~0/g, '~')
-    at = at && typeof at === 'object' ? at[k] : undefined
-  }
-  return at && typeof at === 'object' && !Array.isArray(at) ? at : s
-}
-
-function wbObjectRoot(ps, root, depth) {
-  const d = depth === undefined ? 0 : depth
-  const r = root === undefined ? ps : root
-  const unions = ['allOf', 'anyOf', 'oneOf'].filter((k) => Array.isArray(ps[k]))
-  if (ps.type === 'object' && !unions.length) return false
-  const props = ps.properties && typeof ps.properties === 'object' && !Array.isArray(ps.properties) ? ps.properties : {}
-  const required = Array.isArray(ps.required) ? [...ps.required] : []
-  for (const b0 of ps.allOf || []) {
-    const b = wbLocalRef(r, b0)
-    if (!b || typeof b !== 'object') continue
-    if (d < 8 && ['allOf', 'anyOf', 'oneOf'].some((k) => Array.isArray(b[k]))) wbObjectRoot(b, r, d + 1)
-    for (const [k, v] of Object.entries(b.properties || {})) if (!(k in props)) props[k] = v
-    if (Array.isArray(b.required)) required.push.apply(required, b.required)
-  }
-  const branches = []
-  for (const key of ['anyOf', 'oneOf']) {
-    for (const b0 of ps[key] || []) {
-      const b = wbLocalRef(r, b0)
-      if (!b || typeof b !== 'object') continue
-      if (d < 8 && ['allOf', 'anyOf', 'oneOf'].some((k) => Array.isArray(b[k]))) wbObjectRoot(b, r, d + 1)
-      if (b.type !== 'object' && !b.properties) continue
-      branches.push(b)
-    }
-  }
-  const from = new Map()
-  for (const b of branches) {
-    for (const [k, v] of Object.entries(b.properties || {})) {
-      if (k in props) continue
-      const seen = from.get(k) || []
-      if (!seen.some((x) => JSON.stringify(x) === JSON.stringify(v))) seen.push(v)
-      from.set(k, seen)
-    }
-  }
-  for (const [k, list] of from) props[k] = list.length === 1 ? list[0] : { anyOf: list }
-  if (branches.length) {
-    for (const k of Object.keys(branches[0].properties || {})) {
-      if (branches.every((b) => Array.isArray(b.required) && b.required.indexOf(k) >= 0)) required.push(k)
-    }
-  }
-  for (const k of unions) delete ps[k]
-  ps.type = 'object'
-  ps.properties = props
-  const req = [...new Set(required)].filter((k) => typeof k === 'string' && k in props)
-  if (req.length) ps.required = req
-  else delete ps.required
-  return true
-}
-
-function wbObjectBranch(root, b, seen) {
-  const s = seen || []
-  if (!b || typeof b !== 'object' || Array.isArray(b)) return false
-  if (Object.prototype.hasOwnProperty.call(b, 'type')) return b.type === 'object'
-  if (typeof b.$ref !== 'string' || s.indexOf(b.$ref) >= 0 || s.length > 16) return false
-  const t = wbLocalRef(root, b)
-  return t !== b && wbObjectBranch(root, t, s.concat([b.$ref]))
-}
-
-function wbTypeUnions(s, root, depth) {
-  const d = depth === undefined ? 0 : depth
-  const r = root === undefined ? s : root
-  if (!s || typeof s !== 'object' || Array.isArray(s) || d > 64) return false
-  let changed = false
-  if (!Object.prototype.hasOwnProperty.call(s, 'type') && Array.isArray(s.oneOf) && s.oneOf.length && s.oneOf.every((b) => wbObjectBranch(r, b))) {
-    s.type = 'object'
-    changed = true
-  }
-  for (const k of WB_SUB_ONE) if (wbTypeUnions(s[k], r, d + 1)) changed = true
-  for (const k of WB_SUB_LIST) for (const v of Array.isArray(s[k]) ? s[k] : []) if (wbTypeUnions(v, r, d + 1)) changed = true
-  for (const k of WB_SUB_MAP) {
-    const m = s[k]
-    if (!m || typeof m !== 'object' || Array.isArray(m)) continue
-    for (const v of Object.values(m)) if (wbTypeUnions(v, r, d + 1)) changed = true
-  }
-  return changed
-}
-
-function wbSafeName(name, taken) {
-  const base = String(name || 'tool').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'tool'
-  let candidate = base
-  let i = 1
-  while (taken.has(candidate)) candidate = base + '_' + i++
-  taken.add(candidate)
-  return candidate
-}
-
-function wbFitTools(b) {
-  const names = new Map()
-  if (!Array.isArray(b.tools) || !b.tools.length) return { changed: false, names: names }
-  let changed = false
-  const taken = new Set()
-  for (const t of b.tools) {
-    const n = t && t.function && t.function.name
-    if (typeof n === 'string' && WB_NAME_OK.test(n)) taken.add(n)
-  }
-  const theirs = new Map()
-  for (const t of b.tools) {
-    const fn = t && (t.type === 'function' || t.function) ? t.function : null
-    if (!fn || typeof fn !== 'object') continue
-    if (typeof fn.name === 'string' && !WB_NAME_OK.test(fn.name)) {
-      const safe = wbSafeName(fn.name, taken)
-      names.set(safe, fn.name)
-      theirs.set(fn.name, safe)
-      fn.name = safe
-      changed = true
-    }
-    if (fn.parameters !== undefined) {
-      if (!fn.parameters || typeof fn.parameters !== 'object' || Array.isArray(fn.parameters)) {
-        fn.parameters = { type: 'object', properties: {} }
-        changed = true
-      } else {
-        if (wbFitSchema(fn.parameters)) changed = true
-        if (wbFitShape(fn.parameters)) changed = true
-        if (wbTypeUnions(fn.parameters)) changed = true
-        if (wbObjectRoot(fn.parameters)) changed = true
-      }
-    }
-  }
-  if (theirs.size && Array.isArray(b.messages)) {
-    for (const m of b.messages) {
-      if (!m || typeof m !== 'object') continue
-      for (const c of Array.isArray(m.tool_calls) ? m.tool_calls : []) {
-        if (c && c.function && theirs.has(c.function.name)) c.function.name = theirs.get(c.function.name)
-      }
-      if (m.role === 'tool' && theirs.has(m.name)) m.name = theirs.get(m.name)
-    }
-  }
-  const choice = b.tool_choice && b.tool_choice.function
-  if (choice && theirs.has(choice.name)) choice.name = theirs.get(choice.name)
-  return { changed: changed, names: names }
-}
-
-function wbFitToolChoice(body) {
-  if (body.tool_choice && typeof body.tool_choice === 'object' && !Array.isArray(body.tool_choice) && body.tool_choice.function) {
-    body.tool_choice = 'auto'
-    return true
-  }
-  return false
-}
-
-// ---- default reasoning effort ----
-
-function wbNamesEffort(chat) {
-  return !!(chat && typeof chat === 'object' && (chat.reasoning_effort !== undefined || (chat.reasoning && typeof chat.reasoning === 'object' && chat.reasoning.effort)))
-}
-
-// A chat whose output budget is 1024 tokens or less gets no default effort: short asks
-// (titles, classifications) would otherwise spend the whole budget on reasoning (magpie SMALL_BUDGET).
-const WB_SMALL_BUDGET = 1024
-
-function wbWithDefaultEffort(chat, catalog) {
-  if (!catalog || !Array.isArray(catalog) || !chat || typeof chat.model !== 'string') return false
-  if (wbNamesEffort(chat)) return false
-  const limit = chat.max_tokens !== undefined ? chat.max_tokens : chat.max_completion_tokens
-  if (typeof limit === 'number' && limit > 0 && limit <= WB_SMALL_BUDGET) return false
-  const item = catalog.find((m) => m && m.id === chat.model)
-  if (!item || !item.reasoning || !item.defaultEffort) return false
-  chat.reasoning_effort = item.defaultEffort
-  return true
-}
-
-/** Display name of a model from the account's real catalogue; the id when it is not there. */
-function wbFilterSaid(text) {
-  return WB_FILTER_SAYS.some((line) => text.indexOf(line) >= 0)
-}
-
-function wbUnsaid(text) {
-  if (!wbFilterSaid(text)) return text
-  const out = []
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (!WB_FILTER_SAYS.some((said) => trimmed === said || trimmed === '\n' + said + '\n' || trimmed === said + '\n')) out.push(line)
-  }
-  return out.join('\n')
-}
-
 function wbInputCache(usage) {
   if (!usage || typeof usage !== 'object') return undefined
   const values = [(usage.prompt_tokens_details || {}).cached_tokens, usage.prompt_cache_hit_tokens, usage.cache_read_input_tokens, usage.cached_tokens, (usage.input_tokens_details || {}).cached_tokens, usage.cacheReadInputTokens].filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
@@ -1175,12 +422,12 @@ function wbSseLines(state, data, done, maxRest) {
   const cut = text.lastIndexOf('\n')
   if (cut < 0) {
     state.rest += text
-    if (maxRest && state.rest.length > maxRest) throw wbErr('WorkBuddy 流事件过大')
+    if (maxRest && state.rest.length > maxRest) throw wbErr('CodeBuddy 流事件过大')
     return []
   }
   const block = state.rest ? state.rest + text.slice(0, cut + 1) : text.slice(0, cut + 1)
   state.rest = text.slice(cut + 1)
-  if (maxRest && state.rest.length > maxRest) throw wbErr('WorkBuddy 流事件过大')
+  if (maxRest && state.rest.length > maxRest) throw wbErr('CodeBuddy 流事件过大')
   const lines = block.split(/\r?\n/)
   lines.pop()
   return lines
@@ -1215,11 +462,11 @@ function wbJoinChunk(state, chunk) {
 }
 
 function wbJoinFinish(state, model, ids) {
-  const message = { role: 'assistant', content: ids?.localCLI ? state.content : wbUnsaid(state.content) }
+  const message = { role: 'assistant', content: state.content }
   if (state.reasoning) message.reasoning_content = state.reasoning
   if (state.toolCalls.size) {
     message.tool_calls = [...state.toolCalls.values()]
-    if (ids?.localCLI && !state.content) message.content = null
+    if (!state.content) message.content = null
   }
   return {
     id: 'chatcmpl-' + String(ids && ids.messageId ? ids.messageId : ''),
@@ -1254,7 +501,7 @@ function wbForwardSse(state, data, done, onChunk) {
     if (!raw) continue
     if (raw === '[DONE]') { state.terminal = true; continue }
     const parsed = wbJsonParse(raw)
-    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') throw wbErr('WorkBuddy 返回无效的流事件')
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') throw wbErr('CodeBuddy 返回无效的流事件')
     const chunk = parsed.value
     if (chunk.usage) {
       state.usage = state.usage || {}
@@ -1271,7 +518,7 @@ function wbForwardSse(state, data, done, onChunk) {
     }
     if (chunk.error || (typeof chunk.code === 'number' && chunk.code !== 0)) {
       state.refusal = wbRouteRefusal(Number(chunk.status || (chunk.error || {}).status) || 502, {}, JSON.stringify(chunk))
-      throw wbErr('WorkBuddy 返回流内错误')
+      throw wbErr('CodeBuddy 返回流内错误')
     }
     if (state.join) wbJoinChunk(state.join, chunk)
     if (onChunk) onChunk(chunk)
@@ -1280,7 +527,7 @@ function wbForwardSse(state, data, done, onChunk) {
       if (choice.finish_reason) state.terminal = true
     }
   }
-  if (done && (!state.choices || !state.terminal)) throw wbErr('WorkBuddy 回答未完成（upstream EOF）')
+  if (done && (!state.choices || !state.terminal)) throw wbErr('CodeBuddy 回答未完成（upstream EOF）')
 }
 
 // Split text into host-safe parts (<= 64 KB) without cutting a surrogate pair.
@@ -1333,15 +580,11 @@ function wbForwardHandleGone(message) {
 function wbForwardRespond(event, answer, account, messageId, site, model, live, responses) {
   const streaming = answer.more
   const cli = answer.cli
-  const close = async () => {
-    if (cli) cli.close()
-    else await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
-  }
+  const close = () => cli.close()
   // Both modes start their answer before reading the body. Aggregating a slow
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
     let size = 0, success = false, disconnected = false, ended = false, terminalWritten = false, heartbeat, failure = ''
-    let firstByte = false
     const state = { rest: '', choices: false, terminal: false, join: streaming || responses ? null : wbJoinState() }
     // Terminal bytes are held back instead of written the moment they arrive, so
     // the final write and network.finish can be issued back to back (see
@@ -1373,27 +616,21 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
     heartbeat = setTimeout(ping, 10000)
     try {
       for (;;) {
-        const part = cli ? await (answer.first || cli.read()) : await kettu.call('network.read', answer.upstreamHandle)
-        if (cli) {
-          answer.first = null
-          cli.check() // The grant may have been revoked before the pump started.
-        }
+        const part = await (answer.first || cli.read())
+        answer.first = null
+        cli.check() // A grant may have been revoked after the first read.
         if (disconnected) throw wbErr('调用方已断开连接')
         const data = part && part.data || ''
         const done = !!(part && part.done)
-        if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
-        if (!cli && !firstByte && data) {
-          firstByte = true
-          // First upstream bytes: tFirstByteMs is elapsed ms from the live row's startedAt.
-          wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
-        }
+        if (!part) throw wbErr('CodeBuddy 返回无效的读取结果')
         if (!streaming || responses) {
           size += wbForwardBytes(data)
-          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
+          if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('CodeBuddy 的回答过大')
         }
         let frames = ''
         wbForwardSse(state, data, done, responses ? (packet) => { frames += responses.chunk(packet) } : null)
-        if (cli && done) {
+        if (done) {
+          state.created = part.created
           if (part.usage) state.usage = part.usage
           if (Number.isFinite(part.credits) && part.credits >= 0) state.credits = part.credits
         }
@@ -1416,25 +653,23 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         if (done) break
       }
       if (responses || !streaming) {
-        tail += responses ? responses.end(state.usage) : JSON.stringify(wbJoinFinish(state.join, model, { messageId, localCLI: !!cli }))
+        tail += responses ? responses.end(state.usage, state.created) : JSON.stringify(wbJoinFinish(state.join, model, { messageId }))
         terminalWritten = true
       }
       success = true
     } catch (e) {
       // Diagnostics contain a stage and scrubbed error, never request contents.
-      if (cli) {
-        e = wbCliError(e.cliCode)
-        state.refusal = wbCliRefusal(e.cliCode)
-        if (!disconnected && e.cliCode !== 'cancelled') wbCliStatus.set(cli.binding.revision, e.cliCode)
-      }
+      e = wbCliError(e.cliCode)
+      state.refusal = wbCliRefusal(e.cliCode)
+      if (!disconnected && e.cliCode !== 'cancelled') wbCliStatus.set(cli.binding.revision, e.cliCode)
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
       failure = wbForwardStats.lastError
       await close()
       // No error event once the caller is gone or the terminator already arrived.
       if (!disconnected && (responses || !state.terminal)) {
-        const message = 'WorkBuddy 回答中断：' + wbScrubText(e.message, account)
-        const error = cli ? wbCliFailure(e).body : wbErrorResponse(502, message, { type: 'upstream_error' }).body
-        tail = responses ? (streaming ? responses.error(message) : error) : tail + (streaming ? 'data: ' + error + '\n\n' : error)
+        const message = 'CodeBuddy 回答中断：' + wbScrubText(e.message, account)
+        const error = JSON.stringify(responses && live.kind === 'messages' ? wbMessagesError(e.status, message) : JSON.parse(wbCliFailure(e).body))
+        tail = responses ? (streaming ? responses.error(message, e.status) : error) : (streaming ? 'data: ' + error + '\n\n' : error)
       }
       await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
     } finally {
@@ -1450,10 +685,10 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         // though the upstream read finished. A failed finish after delivery (the host
         // already forgot the handle) must not turn a delivered answer into a failure.
         if (result.writeError) {
-          if (success) { success = false; failure = cli ? 'CLI response write failed' : 'response: ' + wbScrubText(result.writeError.message || String(result.writeError), account) }
+          if (success) { success = false; failure = 'CLI response write failed' }
         } else if (result.finishError && success && !wbForwardHandleGone(result.finishError.message || String(result.finishError))) {
           success = false
-          failure = cli ? 'CLI response finish failed' : 'caller: ' + wbScrubText(result.finishError.message || String(result.finishError), account)
+          failure = 'CLI response finish failed'
         }
       }
       const facts = { usage: state.usage || {}, cacheObserved: true, site: site && site.id ? site.id : (site && site.site ? site.site : undefined) }
@@ -1470,7 +705,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         if (credits !== undefined) Object.assign(facts, { credits: credits, creditSource: 'balance-delta' })
       }
       // End the record even if response/error logging failed.
-      if (cli) cli.close()
+      cli.close()
       wbLiveEnd(live, 200, success ? '' : failure || 'Response interrupted', success ? 'complete' : 'response', account, facts)
       wbRouteSpeed(account, model, live, facts.usage, success).catch(() => {})
       if (success) wbForwardStats.finished++
@@ -1480,8 +715,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
   }
   // network.write waits for this handler to return.
   const start = () => pump().catch(() => console.error('forward response cleanup failed'))
-  if (cli) setTimeout(start, 0)
-  else start()
+  setTimeout(start, 0)
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
 }
 
@@ -1495,44 +729,10 @@ function wbForwardCheck(control) {
   if (control && control.cancelled) throw wbErr('转发请求已超时', { status: 504 })
 }
 
-async function wbForwardOpen(url, headers, payload, control) {
-  wbForwardCheck(control)
-  let res, uploading
-  try {
-    // network.open has a single-call JSON limit; a large tool history must be
-    // uploaded in parts rather than falling back to the smaller network.fetch.
-    // payload.length is a lower bound of its JSON-escaped length, so a multi-megabyte
-    // body skips the whole-string stringify and byte count.
-    if (payload.length > 900000 || JSON.stringify(payload).length > 900000 || wbForwardBytes(payload) > 900000) {
-      const opened = await kettu.call('network.start', url, { method: 'POST', headers: headers })
-      uploading = opened.handle
-      if (control) control.handle = uploading
-      wbForwardCheck(control)
-      await wbForwardWrite(uploading, payload)
-      wbForwardCheck(control)
-      res = await kettu.call('network.finish', uploading, { timeoutMs: 58000 })
-    } else res = await kettu.call('network.open', url, { method: 'POST', headers: headers, body: payload, timeoutMs: 58000 })
-    if (!res || !res.handle) throw wbErr('WorkBuddy 没有返回响应句柄')
-    if (control) control.handle = res.handle
-    if (control && control.cancelled) {
-      await kettu.call('network.close', res.handle).catch(() => {})
-      wbForwardCheck(control)
-    }
-    // tOpenMs: elapsed ms from startedAt when upstream headers arrived.
-    if (control && control.live) wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) })
-    return res
-  } catch (e) {
-    // Record how long the failed connection waited before throwing.
-    if (control && control.live) wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) })
-    if (uploading) await kettu.call('network.close', uploading).catch(() => {})
-    throw e
-  }
-}
-
 // ---- main chat pipeline -----------------------------------------------------
 
 async function wbForwardChat(event, body, control) {
-  if (!control.cliLocal || control.responses) return wbCliFailure(wbCliError('required'))
+  if (!control.cliLocal) return wbCliFailure(wbCliError('required'))
   if (!body || !Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
   let picked
   try { picked = await wbForwardPick(body, event.path || '') }
@@ -1541,12 +741,15 @@ async function wbForwardChat(event, body, control) {
   if (picked.siteId === 'workbuddy-ai') return wbCliFailure(wbCliError('required'))
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
-  wbForwardStats.lastModel = picked.model
   const { live } = control
   const fail = code => {
     wbForwardCountFailure(live)
     return wbCliFailure(wbCliError(code))
   }
+  control.plan = {}
+  try { control.payload = wbCliText(body, picked.model, control.plan) }
+  catch (e) { return fail(e.cliCode || 'invalid') }
+  wbForwardStats.lastModel = picked.model
   wbLiveUpdate(live, { cliOnly: true, stage: 'route' })
   const session = typeof body.conversation_id === 'string' ? body.conversation_id : ''
   const parts = wbTurnParts(body)
@@ -1574,7 +777,7 @@ async function wbForwardChat(event, body, control) {
   }
   const at = Date.now()
   wbLiveUpdate(live, { requestedModel: body.model, accountName: account.name, uidTail: wbTail(account.uid, 6),
-    messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false,
+    messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream === true,
     maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, context }, account)
   // A prompt is sent exactly once, through the selected verified CLI login.
   const answer = await wbCliChat(event, body, control, target)
@@ -1588,34 +791,12 @@ async function wbForwardChat(event, body, control) {
   return answer
 }
 
-function wbDropUnsignedThinking(chat) {
-  const msgs = chat && chat.messages
-  if (!Array.isArray(msgs)) return null
-  let dropped = 0
-  for (const m of msgs) {
-    if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue
-    const kept = m.content.filter((p) => !(p && p.type === 'thinking' && !p.signature))
-    if (kept.length === m.content.length) continue
-    dropped++
-    m.content = kept.length ? kept : [{ type: 'text', text: '' }]
-  }
-  return dropped ? JSON.stringify(chat) : null
-}
-
-/** OpenAI `/v1/models` entry for one catalogue row (chat) or media / fixed-service model. */
 function wbModelListRow(id, name, kind, extra) {
   const row = { id: id, object: 'model', created: 0, owned_by: 'workbuddy', type: kind || 'chat', capabilities: [kind || 'chat'] }
   if (name) row.display_name = name
   if (extra && extra.contextWindow > 0) row.context_window = extra.contextWindow
   if (extra && extra.maxOutputTokens > 0) row.max_output_tokens = extra.maxOutputTokens
   return row
-}
-
-/** Media kind of a catalogue media row: 'image' (text-to-image / image-to-image) or 'video'. */
-function wbMediaKindOf(row) {
-  const tags = Array.isArray(row && row.tags) ? row.tags : []
-  if (tags.indexOf('text-to-video') >= 0 || tags.indexOf('image-to-video') >= 0) return 'video'
-  return 'image'
 }
 
 // Keep the historical scoped and prefixed IDs. Only the official CLI supplies
@@ -1645,7 +826,8 @@ async function wbForwardRequest(event) {
   const reqEvent = path === rawPath ? event : Object.assign({}, event, { path: path })
   // Legacy CLI-only headers remain optional and cannot select a login.
   const cliHeaders = Object.keys(event.headers || {}).filter(k => k.toLowerCase() === 'x-workbuddy-cli-only')
-  const chatPath = /^\/v1\/(cn\/|intl\/)?chat\/completions\/?$/.test(path)
+  const chatPath = /^\/v1\/(?:cn\/|intl\/)?(chat\/completions|responses|messages)\/?$/.exec(path)
+  const format = chatPath?.[1] === 'chat/completions' ? 'chat' : chatPath?.[1]
   if (cliHeaders.length && (cliHeaders.length !== 1 || event.headers[cliHeaders[0]] !== '1' || !chatPath)) return wbCliFailure(wbCliError('required'))
   if (path === '/health' || path === '/health/' || path === '/v1/health') {
     const accounts = await wbListAccounts()
@@ -1655,33 +837,48 @@ async function wbForwardRequest(event) {
   if (path === '/v1/models' || path === '/v1/models/' || modelSite) {
     if (method !== 'GET') return wbErrorResponse(405, modelSite ? 'Use GET for /v1/' + modelSite[1] + '/models' : 'Use GET for /v1/models')
     const wanted = modelSite ? (modelSite[1] === 'intl' ? 'workbuddy-ai' : 'workbuddy') : (reqEvent.query?.site === 'workbuddy-ai' ? 'workbuddy-ai' : reqEvent.query?.site === 'workbuddy' ? 'workbuddy' : '')
-    if (rawPath !== path || !wbCliLocal(reqEvent)) return wbCliFailure(wbCliError('required'))
+    if (!wbCliLocal(reqEvent)) return wbCliFailure(wbCliError('required'))
     try {
       return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(await wbForwardModels(wanted)) }
     } catch (e) {
       return wbCliFailure(wbCliError(e.cliCode || 'store'))
     }
   }
-  if (!chatPath) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
-  if (rawPath !== path || !wbCliLocal(reqEvent, cliHeaders.length > 0)) return wbCliFailure(wbCliError('required'))
+  if (/^\/(?:mcp|v1\/(?:cn\/|intl\/)?(?:media|audio|images|videos|embeddings))(?:\/|$)/.test(path)) {
+    return wbErrorResponse(410, 'CodeBuddy CLI does not provide this media service. No task was submitted.', { code: 'service_unavailable' })
+  }
+  if (!chatPath) return wbErrorResponse(404, 'Use POST /v1/chat/completions, /v1/responses, /v1/messages or GET /v1/models')
+  if (!wbCliLocal(reqEvent, cliHeaders.length > 0)) return wbCliFailure(wbCliError('required'))
   event = reqEvent
-  if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/chat/completions')
+  if (method !== 'POST') return wbErrorResponse(405, 'Use POST for ' + path)
   const live = wbLiveStart(reqEvent)
-  const rejected = (status, reason) => {
-    wbLiveEnd(live, status, reason, 'prepare')
-    return wbErrorResponse(status, reason)
+  wbLiveUpdate(live, { kind: format })
+  const errorFormat = answer => {
+    if (format !== 'messages') return answer
+    const message = wbJsonParse(answer.body).value?.error?.message || 'CodeBuddy request failed'
+    return { ...answer, body: JSON.stringify(wbMessagesError(answer.status, message)) }
   }
-  let text
-  try {
-    text = await wbListenerBody(event)
-  } catch (e) {
-    return rejected(e.status || 400, e.message || String(e))
+  const control = { cancelled: false, live, cliLocal: true, format }
+  const run = async () => {
+    let text
+    try { text = await wbListenerBody(event) }
+    catch (e) { return wbErrorResponse(e.status || 400, e.status === 413 ? e.message : 'Unable to read request body') }
+    if (control.cancelled) return wbCliFailure(wbCliError('timeout'))
+    const parsed = wbJsonParse(text)
+    if (!parsed.ok || !wbCliObject(parsed.value)) return wbErrorResponse(400, 'Send a JSON object')
+    let body = parsed.value
+    if (typeof body.model === 'string' && /^(?:workbuddy(?:-ai)?:)?[a-z0-9][a-z0-9._-]{0,127}$/i.test(body.model)) {
+      wbLiveUpdate(live, { requestedModel: body.model })
+    }
+    try {
+      if (format === 'messages') body = wbMessagesToChat(body)
+      if (format === 'responses') body = wbResponsesToChat(body)
+    } catch (e) {
+      if (e.cliCode) return wbCliFailure(wbCliError(e.cliCode))
+      return wbErrorResponse(400, e.status === 400 ? e.message : 'Invalid content')
+    }
+    return wbForwardChat(event, body, control)
   }
-  if (!text.trim()) return rejected(400, 'Send a JSON body')
-  const parsed = wbJsonParse(text)
-  if (!parsed.ok) return rejected(400, 'Invalid JSON body')
-  wbLiveUpdate(live, { requestedModel: String(parsed.value && parsed.value.model || '') })
-  const control = { cancelled: false, handle: '', live, cliLocal: true }
   let timer
   // Leave five seconds for the plugin-host's answer to cross back to the
   // listener. Late opens are explicitly closed once their headers arrive.
@@ -1692,30 +889,31 @@ async function wbForwardRequest(event) {
       if (control.releaseCliHeaders) { control.releaseCliHeaders(); return }
       control.cancelled = true
       if (control.cliJob) control.cliJob.close()
-      if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
+      if (event.bodyHandle && !control.plan) kettu.call('network.close', event.bodyHandle).catch(() => {})
       wbForwardCountFailure(control.live)
-      wbForwardStats.lastError = 'headers: WorkBuddy 响应头等待超时'
-      resolve(wbErrorResponse(504, 'WorkBuddy 响应头等待超时', { stage: 'headers' }))
+      wbForwardStats.lastError = 'headers: CodeBuddy 响应头等待超时'
+      resolve(wbErrorResponse(504, 'CodeBuddy 响应头等待超时', { stage: 'headers' }))
     }, WB_FORWARD_DEADLINE)
   })
   try {
-    const answer = await Promise.race([wbForwardChat(event, parsed.value, control), deadline])
+    const answer = await Promise.race([run(), deadline])
     if (!answer.more) {
       const parsedError = wbJsonParse(answer.body || '')
       const err = parsedError.ok && parsedError.value && parsedError.value.error
       wbLiveEnd(control.live, answer.status, err && err.message || 'Request failed', control.cancelled ? 'headers' : control.live.stage)
     }
-    return answer
+    return answer.more ? answer : errorFormat(answer)
   } catch (e) {
     wbForwardCountFailure(control.live)
-    wbLiveEnd(control.live, e.status || 502, e.message, control.live.stage)
-    throw e
+    const error = wbCliError(e.cliCode || 'failed')
+    wbLiveEnd(control.live, error.status, error.message, control.live.stage)
+    return errorFormat(wbCliFailure(error))
   } finally {
     clearTimeout(timer)
   }
 }
 
-function wbForwardPublic() {
+function wbForwardPublic(accounts = []) {
   const full = String(wbForwardUrl || '')
   const m = /^https?:\/\/([^/]+)(\/.*)$/.exec(full)
   const host = m ? m[1] : ''
@@ -1724,6 +922,10 @@ function wbForwardPublic() {
     address: host ? 'http://' + host : '',
     port: Number(host.split(':').pop()) || 0,
     defaultOrigin: 'http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT,
-    stats: Object.assign({}, wbForwardStats),
+    stats: { ...wbForwardStats,
+      lastAccount: wbLiveRedact(wbForwardStats.lastAccount, accounts),
+      lastModel: wbLiveRedact(wbForwardStats.lastModel, accounts),
+      lastError: wbLiveRedact(wbForwardStats.lastError, accounts),
+    },
   }
 }

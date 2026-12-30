@@ -1,12 +1,5 @@
-// kettu-workbuddy — registers WorkBuddy as a Kettu model provider through the
-// local relay (providers.register).
-// Install time: the provider is registered straight away with a placeholder
-// model so Kettu already lists WorkBuddy. After a sign-in the real model
-// catalogue is written (only the models the user ticked in the panel). All
-// options live in plugin storage (`prefs`), edited from the WorkBuddy panel;
-// the hidden default `relay_origin` setting lets Kettu allow the loopback
-// provider URL without asking the user to edit any address.
-
+// Existing Kettu registrations keep their IDs and listener URLs. Only a
+// model catalogue from a verified CLI login can populate the model picker.
 'use strict'
 
 const WB_PROVIDER_STATE_KEY = 'providers'
@@ -15,29 +8,12 @@ const WB_PREFS_KEY = 'prefs'
 // retried on the same schedule, never once per background wake.
 const WB_CATALOG_TTL_MS = 60 * 60 * 1000
 
-/** Opt-in post-login warm-up (hub `login_warmup_minutes`), 0 keeps it off. */
-function wbLoginWarmupMinutesOf(value) {
-  const n = Number(value)
-  return Number.isFinite(n) && n > 0 ? Math.min(WB_LOGIN_WARMUP_MAX_MINUTES, Math.floor(n)) : 0
-}
-
-async function wbLoginWarmupMs() {
-  const prefs = await wbLoadPrefs()
-  return wbLoginWarmupMinutesOf(prefs.loginWarmupMinutes) * 60000
-}
-
 const WB_PREFS_DEFAULT = {
-  autoCheckin: true,
-  autoTravel: true,
-  checkinTime: '09:05',
-  notify: true,
   registerProviders: true,
   statusbarPin: true,
-  loginWarmupMinutes: 0,
   liveLimit: 200,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
-  media: { models: true },
   // LAN access (0.4.25): `lan` is the user's switch; `key` is the editable OpenAI-compatible
   // relay key (default generated once, see wbEnsureAccessKey).
   access: { lan: false, key: '' },
@@ -47,19 +23,12 @@ function wbNormalizePrefs(saved) {
   const src = saved && typeof saved === 'object' ? saved : {}
   const prefs = Object.assign({}, WB_PREFS_DEFAULT, {
     models: Object.assign({}, WB_PREFS_DEFAULT.models),
-    media: Object.assign({}, WB_PREFS_DEFAULT.media),
     access: wbAccessPrefs(src.access),
   })
-  prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
-  prefs.loginWarmupMinutes = wbLoginWarmupMinutesOf(src.loginWarmupMinutes === undefined ? WB_PREFS_DEFAULT.loginWarmupMinutes : src.loginWarmupMinutes)
   // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
   prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
-  prefs.media = { models: !(src.media && src.media.models === false) }
-  if (typeof src.checkinTime === 'string') prefs.checkinTime = wbParseTimes(src.checkinTime).join(',') || WB_PREFS_DEFAULT.checkinTime
-  // The auto-added MCP server URL depends on the listener (which is up before providers sync),
-  // so its state is tracked in memory only (wbMcpReg), never in prefs or the provider state.
   const models = src.models && typeof src.models === 'object' ? src.models : {}
   for (const siteId of WB_SITE_IDS) {
     const picked = models[siteId]
@@ -81,7 +50,7 @@ let wbAccessKeyTask = null
 function wbEnsureAccessKey() {
   if (wbAccessKeyTask) return wbAccessKeyTask
   wbAccessKeyTask = (async () => {
-    const saved = await wbStoreGet(WB_PREFS_KEY, null)
+    const saved = await wbStoreGet(WB_PREFS_KEY, null, true)
     const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
     const current = wbAccessPrefs(raw.access)
     if (current.key) {
@@ -90,8 +59,8 @@ function wbEnsureAccessKey() {
     }
     const key = await wbAccessKeyGenerate()
     // Keep the stored prefs object as it is apart from the new access key (no default rewrite).
-    raw.access = Object.assign({}, current, { key: key })
-    await wbStoreSet(WB_PREFS_KEY, raw)
+    raw.access = Object.assign({}, raw.access, current, { key })
+    if (!await wbStoreSet(WB_PREFS_KEY, raw)) throw wbCliError('store')
     wbAccessKeyCache = key
     return key
   })().catch((e) => {
@@ -108,12 +77,28 @@ function wbSavePrefs(patch) {
   return task
 }
 async function wbSavePrefsInner(patch) {
-  const current = await wbLoadPrefs()
+  const raw = await wbStoreGet(WB_PREFS_KEY, {}, true)
+  const current = wbNormalizePrefs(raw)
   const resolved = typeof patch === 'function' ? patch(current) : patch
   const next = wbNormalizePrefs(Object.assign({}, current, resolved || {}, {
     models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
-  if (!await wbStoreSet(WB_PREFS_KEY, next)) throw wbErr('无法保存设置，请重试')
+  // Change only the requested fields. Never normalize retired preferences
+  // back into storage, even on the first edit after an upgrade.
+  const saved = { ...raw }
+  for (const key of Object.keys(resolved || {})) {
+    saved[key] = ['models', 'access'].includes(key) ? { ...raw[key], ...next[key] } : next[key]
+  }
+  if (resolved?.routing) {
+    const accounts = { ...raw.routing?.accounts }
+    for (const [id, row] of Object.entries(next.routing.accounts)) {
+      const previous = { ...accounts[id] }
+      for (const k of ['autoDisabled', 'autoDisabledAt', 'autoDisabledReason']) delete previous[k]
+      accounts[id] = { ...previous, ...row }
+    }
+    saved.routing = { ...raw.routing, ...next.routing, accounts }
+  }
+  if (!await wbStoreSet(WB_PREFS_KEY, saved)) throw wbErr('无法保存设置，请重试')
   wbAccessKeyCache = next.access.key || ''
   return next
 }
@@ -125,12 +110,8 @@ async function wbSaveAccess(patch) {
   return next
 }
 
-/** The plugin's preferences, read from its own storage (edited in the WorkBuddy panel). */
-async function wbReadSettings() {
-  const prefs = await wbLoadPrefs()
-  return Object.assign({}, prefs, {
-    checkinTimes: wbParseTimes(prefs.checkinTime),
-  })
+function wbReadSettings() {
+  return wbLoadPrefs()
 }
 
 /** The relay base URL for a build, or '' when the listener is not up. */
@@ -289,7 +270,7 @@ async function wbSyncProviders(opts) {
         try {
           await kettu.call('providers.unregister', site.providerId)
         } catch (e) {
-          console.error('providers.unregister ' + site.providerId + ': ' + (e && e.message))
+          console.error('Provider removal failed')
         }
       }
       result[siteId] = {
@@ -425,7 +406,7 @@ let wbCodeBuddyRecovered = false
 function wbEnsureProviders(refreshCatalog, refreshSite) {
   const task = wbProviderQueue.then(async () => {
     if (!wbCodeBuddyRecovered) {
-      await wbAccountWrite(wbCodeBuddyRecover).catch(() => {})
+      await wbAccountWrite(wbCodeBuddyRecover)
       wbCodeBuddyRecovered = true
     }
     const settings = await wbReadSettings()
@@ -472,7 +453,7 @@ function wbProviderPublic(state, settings, now) {
       keyOnly: !!record.keyOnly,
       media: [],
       services: [],
-      siteTitle: site.ai ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版',
+      siteTitle: site.nameZh,
       siteTitleZh: site.nameZh,
     }
   }

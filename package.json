@@ -1,9 +1,9 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "private": true,
   "type": "module",
-  "description": "Kettu plugin for WorkBuddy accounts, usage, and model and media relay",
+  "description": "Local CodeBuddy CLI sign-in, chat, caller tools and usage for Kettu",
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:native": "node scripts/build-native.mjs",

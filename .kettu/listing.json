@@ -1,15 +1,14 @@
 {
   "language": "zh-CN",
-  "name": "WorkBuddy",
-  "description": "多账号独立授权与并行聊天、额度用量、模型和媒体转发",
-  "category": "automation",
+  "name": "CodeBuddy",
+  "description": "本机 CodeBuddy 登录、多账号聊天、图片输入与工具调用",
+  "category": "integration",
   "tags": [
-    "workbuddy",
-    "models",
+    "codebuddy",
+    "provider",
+    "multi-account",
     "relay",
-    "media",
-    "usage",
-    "check-in"
+    "usage"
   ],
   "icon": "assets/icon.png",
   "screenshots": [
@@ -17,29 +16,29 @@
     ".kettu/screenshots/live-mobile.png",
     ".kettu/screenshots/accounts.png",
     ".kettu/screenshots/models.png",
-    ".kettu/screenshots/checkin.png",
+    ".kettu/screenshots/usage.png",
     ".kettu/screenshots/settings.png",
     ".kettu/screenshots/dark.png",
     ".kettu/screenshots/mobile.png"
   ],
   "examples": {
-    "zh-CN": [
-      "查看 WorkBuddy 账号的积分余额和路由状态。",
-      "检查 WorkBuddy 模型供应商是否已经注册。"
-    ],
     "en": [
-      "Show WorkBuddy credit balances and routing status.",
-      "Check whether the WorkBuddy providers are registered."
+      "Show CodeBuddy sign-in and routing status.",
+      "Check the local provider and today’s CodeBuddy usage."
+    ],
+    "zh-CN": [
+      "查看 CodeBuddy 登录和路由状态。",
+      "检查本机模型供应商和今天的用量。"
     ]
   },
   "locales": {
     "en": {
-      "name": "WorkBuddy",
-      "description": "WorkBuddy multi-account chat, usage, model and media relay"
+      "name": "CodeBuddy",
+      "description": "Local CodeBuddy chat, multiple accounts, images and tools"
     },
     "zh-CN": {
-      "name": "WorkBuddy",
-      "description": "多账号独立授权与并行聊天、额度用量、模型和媒体转发"
+      "name": "CodeBuddy",
+      "description": "本机 CodeBuddy 登录、多账号聊天、图片输入与工具调用"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

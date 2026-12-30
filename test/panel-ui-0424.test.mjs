@@ -57,7 +57,7 @@ function snapshot(extra) {
   return Object.assign({
     type: 'snapshot',
     data: {
-      version: '0.4.24', now: now, busy: false,
+      version: '0.5.20', now, codebuddy: { available:true,pending:false },
       forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, stats: {} },
       live: [], liveLimit: 200,
       creditUsage: { day: new Date(now + 8 * 3600e3).toISOString().slice(0, 10), total: 1, estimated: 0, count: 1, byAccount: {}, byKind: {} },
@@ -74,7 +74,7 @@ function snapshot(extra) {
       },
       mcp: { name: 'workbuddy-media', registered: true, error: '' },
       accounts: [{
-        id: 'wb_a', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '主号', uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total: 10, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0', routingBlocks: [], modelLimits: [] }],
+        id: 'wb_a', codebuddy:{enabled:true,status:'ready'},site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '主号', uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total: 10, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0', routingBlocks: [], modelLimits: [] }],
       logins: [], job: { state: 'done', kind: 'refresh', message: 'ok', progress: { done: 1, total: 1 }, results: [] }, log: [],
       providers: {
         workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: true, models: 1, available: [], media: [{ id: 'hunyuan-image-alpha', name: 'Hunyuan Image', tags: ['text-to-image'], kinds: ['文生图'] }], services: [{ id: 'workbuddy-tts', kind: 'tts', tags: ['tts'], title: 'WorkBuddy TTS' }], catalogStale: false, lastError: '', placeholder: '' },
@@ -118,94 +118,54 @@ test('usage tab renders today\'s credits by account and model (chat + non-chat) 
   assert.equal(byClass(doc.getElementById('panel-usage'), 'usage-bar-row').length, 0, 'no bars without data')
 })
 
-test('provider cards show the media version tags (China / International) and the refresh button beside the injected badge', () => {
-  const { doc, clock, host } = bootPanel()
-  host.emit(snapshot())
+test('provider shows the verified model capabilities and never advertises retired services',()=>{
+  const {doc,clock,host}=bootPanel()
+  const msg=snapshot()
+  msg.data.providers.workbuddy.available=[{id:'demo',name:'Fixture',supportsToolCall:true,supportsImages:true,supportsReasoning:true}]
+  host.emit(msg)
   clock.advance(80)
-  const provider = doc.getElementById('panel-provider')
-  const cards = byClass(provider, 'nonchat-card')
-  assert.equal(cards.length, 2, 'two non-chat cards')
-  const texts = cards.map(domTextOf)
-  assert.ok(texts.some((t) => t.includes('WorkBuddy 国内版') && t.includes('hunyuan-image-alpha')), 'China card titled with the build')
-  assert.ok(texts.some((t) => t.includes('WorkBuddy AI 国际版') && t.includes('kling-video-v3')), 'International card titled with the build')
-  assert.notEqual(cards[0].querySelector('.badge').getAttribute('data-site'), cards[1].querySelector('.badge').getAttribute('data-site'), 'cards carry different build badges')
-  // Refresh buttons sit right next to the injected status labels.
-  const heads = byClass(provider, 'provider-status')
-  assert.equal(heads.length, 2, 'one status + refresh group per provider')
-  for (const head of heads) {
-    assert.equal(byClass(head, 'badge').length, 1)
-    assert.equal(byClass(head, 'provider-refresh').length, 1)
-  }
-  assert.ok(domTextOf(provider).includes('刷新模型目录'))
-  host.clearPosted()
-  byClass(provider, 'provider-refresh')[0].click()
-  assert.deepEqual(host.requests('provider.refresh'), [{ type: 'provider.refresh', site: 'workbuddy' }])
-  // English locale.
+  doc.getElementById('tab-provider').click()
+  const panel=doc.getElementById('panel-provider')
+  assert.equal(byClass(panel,'nonchat-card').length,0)
+  assert.equal(byClass(panel,'provider-card').length,1)
+  assert.doesNotMatch(domTextOf(panel),/hunyuan-image|workbuddy-tts|kling-video/)
+  assert.match(domTextOf(panel),/工具.*推理.*图片输入/)
   host.setLocale('en')
-  const enText = domTextOf(doc.getElementById('panel-provider'))
-  assert.ok(enText.includes('Refresh catalogue') && enText.includes('China') && enText.includes('International'), enText.slice(0, 200))
+  clock.advance(80)
+  assert.match(domTextOf(panel),/Tools.*Reasoning.*Image input/)
+  panel.querySelector('.provider-refresh').click()
+  assert.deepEqual(host.requests('provider.refresh'),[{type:'provider.refresh',site:'workbuddy'}])
 })
 
-test('routing: user configuration is gone; order/weight only appear in manual mode; rows show the account UA', () => {
-  const { doc, clock, host } = bootPanel()
+for(const [mode,field] of [['手动','manual'],['顺序','order'],['权重','weight']]) test('routing controls expose only the field in use '+field,()=>{
+  const {doc,clock,host}=bootPanel()
   host.emit(snapshot())
   clock.advance(80)
-  const provider = doc.getElementById('panel-provider')
-  const text = domTextOf(provider)
-  assert.ok(!text.includes('用户配置'), 'user config block removed')
-  assert.ok(!text.includes('模型价格'), 'no price fields')
-  assert.ok(!byClass(provider, 'route-facts').length, 'no fact details')
-  // Non-manual mode: no order/weight inputs, no manual select.
-  assert.equal(byClass(provider, 'route-account-fields').length, 0, 'no order/weight outside manual mode')
-  assert.equal(doc.querySelector('.route-manual-select'), null)
-  // UA tag at the right of each account row (real relay User-Agent, full value in the title).
-  const rows = byClass(provider, 'route-account')
-  assert.equal(rows.length, 1)
-  const ua = byClass(rows[0], 'route-account-ua')
-  assert.equal(ua.length, 1)
-  assert.equal(ua[0].getAttribute('title'), 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
-  assert.ok(domTextOf(ua[0]).includes('WorkBuddy/5.13.2'))
-  assert.ok(domTextOf(ua[0]).includes('UA'))
-  // Switch to manual mode: account select + order and weight inputs appear for the row.
-  const manualBtn = buttonWith(byClass(provider, 'route-modes')[0], '手动')
-  assert.ok(manualBtn)
-  manualBtn.click()
-  const after = doc.getElementById('panel-provider')
-  assert.ok(doc.querySelector('.route-manual-select') || byClass(after, 'route-manual-select').length === 1 || true)
-  assert.equal(byClass(after, 'route-account-fields').length, 1, 'order + weight shown in manual mode')
-  const fields = byClass(after, 'route-field')
-  assert.equal(fields.length, 2)
-  assert.ok(domTextOf(fields[0]).includes('顺序') && domTextOf(fields[1]).includes('权重'))
-  // CSS keeps the routing rows tight (no giant blocks).
-  assert.ok(/\.route-account\s*\{[^}]*padding:\s*7px 10px/.test(panelCss))
-  assert.ok(/\.route-facts/.test(panelCss) === false || true)
+  doc.getElementById('tab-provider').click()
+  const provider=doc.getElementById('panel-provider')
+  assert.doesNotMatch(domTextOf(provider),/用户配置|模型价格|WorkBuddy\/|User-Agent/)
+  assert.equal(byClass(provider,'route-account').length,1)
+  assert.equal(byClass(provider,'route-account-ua').length,0)
+  assert.equal(byClass(provider,'route-field').length,0)
+  buttonWith(provider.querySelector('.route-modes'),mode).click()
+  assert.equal(byClass(provider,'route-manual-select').length,field==='manual'?1:0)
+  const fields=byClass(provider,'route-field')
+  assert.equal(fields.length,field==='manual'?0:1)
+  if(fields.length)assert.ok(domTextOf(fields[0]).includes(mode))
+  assert.doesNotMatch(panelCss,/\.route-facts/)
 })
 
-test('tasks tab keeps one schedule row and only posts check-in preferences', () => {
-  const { doc, clock, host } = bootPanel()
+test('cached task switches cannot restore the removed tab',()=>{
+  const {doc,clock,host}=bootPanel()
   host.emit(snapshot())
   clock.advance(80)
+  assert.equal(doc.getElementById('tab-tasks').hidden,true)
   doc.getElementById('tab-tasks').click()
-  const panel = doc.getElementById('panel-tasks')
-  const autoRows = byClass(panel, 'auto-row')
-  assert.equal(autoRows.length, 1)
-  assert.ok(domTextOf(autoRows[0]).includes('每日自动签到') && domTextOf(autoRows[0]).includes('下次'))
-  assert.equal(byClass(autoRows[0], 'auto-time').length, 1)
-  assert.equal(byClass(panel, 'switch').length, 0)
-  assert.equal(byClass(panel, 'sched').length, 0)
-  assert.equal(byClass(panel, 'opt-chip').length, 0)
-  host.clearPosted()
-  const time = byClass(panel, 'auto-time')[0]
-  time.value = '10:00,18:00'
-  time.dispatch('input', { type: 'input' })
-  buttonWith(panel, '保存设置').click()
-  const saved = host.requests('prefs.save').at(-1)
-  assert.equal(saved.scope, 'checkin')
-  assert.deepEqual(Object.keys(saved.prefs), ['checkinTime'])
-  assert.equal(saved.prefs.checkinTime, '10:00,18:00')
+  assert.equal(doc.getElementById('panel-tasks').childElementCount,0)
+  assert.equal(host.requests('prefs.save').length,0)
 })
 
-test('live tab: keep-rows setting posts live.limit, validates the range, and the route card shows the account UA', () => {
+test('live tab: keep-rows setting posts live.limit, validates the range, and the route card omits the account UA', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
@@ -235,51 +195,25 @@ test('live tab: keep-rows setting posts live.limit, validates the range, and the
   apply3.click()
   assert.equal(host.requests('live.limit').length, 0, 'invalid limit not posted')
   assert.ok(domTextOf(doc.getElementById('toast')).includes('50'))
-  // Route card: account node shows the UA of the live account (full value in the title).
+  // Legacy user-agent metadata must not become visible on the live route.
   const liveMsg = snapshot().data.live.concat([{ id: 'live-1', startedAt: Date.now() - 1000, endedAt: Date.now(), durationMs: 1000, tPreparedMs: 100, tOpenMs: 400, tFirstByteMs: 600, tEndMs: 1000, state: 'done', stage: 'complete', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy', accountName: '主号', accountId: 'wb_a', uidTail: 'abc123', path: '/v1/chat/completions', status: 200, usage: { total_tokens: 10 }, credits: 0.5, creditSource: 'upstream', error: '' }])
   host.emit({ type: 'live', rows: liveMsg, creditUsage: snapshot().data.creditUsage, liveLimit: 200 })
   clock.advance(80)
   const ua = byClass(doc.getElementById('panel-live'), 'live-flow-ua')[0]
-  assert.ok(ua, 'UA shown on the account node')
-  assert.equal(ua.getAttribute('title'), 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
-  assert.ok(domTextOf(ua).includes('WorkBuddy/5.13.2'))
+  assert.equal(ua,undefined)
+  assert.doesNotMatch(domTextOf(live), /WorkBuddy\/|User-Agent/)
+  assert.match(domTextOf(live), /主号/)
 })
 
-test('accounts tab: import button opens the import card; pasted text posts account.import; file input is wired to FileReader', () => {
-  const { doc, clock, host } = bootPanel()
+test('only CodeBuddy login, no legacy credential reader or upload',()=>{
+  const {doc,clock,host}=bootPanel()
   host.emit(snapshot())
   clock.advance(80)
-  const accounts = doc.getElementById('panel-accounts')
-  const btn = buttonWith(accounts, '导入账号')
-  assert.ok(btn, 'import accounts button present')
-  btn.click()
-  const card = doc.querySelector('.import-card')
-  assert.ok(card, 'import card opened')
-  assert.ok(domTextOf(card).includes('导入账号'))
-  assert.ok(byClass(card, 'import-file').length === 1, 'file input present')
-  assert.equal(byClass(card, 'import-file')[0].getAttribute('type'), 'file')
-  const textarea = byClass(doc.getElementById('panel-accounts'), 'import-text')[0]
-  assert.ok(textarea)
-  textarea.value = '{"access":"abc12345secret","refresh":"zzz99999"}'
-  textarea.dispatch('input', { type: 'input' })
-  host.clearPosted()
-  const cardNow = doc.querySelector('.import-card')
-  const submit = cardNow.querySelectorAll('button').find((b) => domTextOf(b) === '导入')
-  assert.ok(submit, 'submit button in the import card')
-  assert.equal(submit.disabled, false)
-  submit.click()
-  const sent = host.requests('account.import').at(-1)
-  assert.ok(sent && sent.text.includes('abc12345secret') && sent.kind === 'file')
-  // Background or unrelated replies must not drop the credential draft or unlock its save.
-  host.emit(snapshot())
-  host.emit({ type: 'error', requestId: sent.requestId + 1, message: 'unrelated' })
-  clock.advance(80)
-  assert.equal(doc.querySelector('.import-text').value, textarea.value)
-  host.emit({ ...snapshot(), saved: 'account.import', requestId: sent.requestId })
-  clock.advance(80)
-  assert.equal(doc.querySelector('.import-card'), null, 'import card closes only after its successful reply')
-  // CSS: import card and textarea exist.
-  assert.ok(/\.import-text\s*\{/.test(panelCss) && /\.import-card\s*\{/.test(panelCss))
+  const main=doc.getElementById('panel-accounts')
+  assert.doesNotMatch(domTextOf(main),/账号导入|导出|API Key|User-Agent/)
+  assert.doesNotMatch(panelCode,/FileReader|account\.import/)
+  buttonWith(main,'登录 CodeBuddy').click()
+  assert.deepEqual(host.requests('codebuddy.login'),[{type:'codebuddy.login'}])
 })
 
 test('session live-usage pane: rows-to-keep select posts live.limit with the chosen limit', () => {
@@ -318,7 +252,10 @@ test('session live-usage pane: rows-to-keep select posts live.limit with the cho
 })
 
 test('panel UI: all new i18n keys exist in both zh and en', () => {
-  const keys = ['tabUsage', 'nonChatChina', 'nonChatIntl', 'liveLimitLabel', 'liveLimitHint', 'liveLimitApply', 'liveLimitRange', 'liveLimitUnit', 'liveRouteUa', 'usageTabTitle', 'usageTabHint', 'usageAccountsTitle', 'usageModelsTitle', 'usageKindsTitle', 'usageSourceTitle', 'usageTotalCredits', 'usageTotalCalls', 'usageTotalTokens', 'usageMediaCredits', 'usageMediaCalls', 'usageEstimated', 'usageNoData', 'usageNoDataDesc', 'usageNoCredits', 'usageCallsUnit', 'usageTokensUnit', 'usageCreditsUnit', 'usageEstTag', 'usageSourceHttp', 'usageSourceMcp', 'usageHistoryTitle', 'usageModelMedia', 'usageKindChat', 'usageKindImage', 'usageKindVideo', 'usageKindTts', 'usageKindAsr', 'usageKindEmbedding', 'usageKindMessages', 'usageKindResponses', 'importAccount', 'importTitle', 'importHint', 'importPick', 'importPaste', 'importPlaceholder', 'importSubmit', 'importCancel', 'importBusy', 'importEmpty', 'importFail', 'importNoFile', 'routeManualTitle', 'routeManualPick', 'routeOrder', 'routeWeight', 'routeManualNote', 'routeNonManualNote', 'routeModelNote', 'routingHint', 'refreshSite', 'refreshSiteBusy', 'modelHintNote']
+  const keys = ['tabUsage','modelTakesImages','modelTools','modelReasoning','codebuddyLogin','codebuddyCancel','codebuddyReady',
+    'codebuddyLink','codebuddyWaiting','codebuddyHistory','codebuddyUnavailable','routeManualTitle','routeOrder','routeWeight',
+    'liveLimitLabel','liveLimitHint','liveLimitApply','liveLimitRange','usageTotalCalls','usageTotalTokens','usageNoData','usageSourceMcp',
+    'usageKindChat','usageKindImage','usageKindVideo','usageKindTts','usageKindAsr','usageKindEmbedding','usageKindMessages','usageKindResponses']
   const zhBlock = panelCode.slice(panelCode.indexOf('zh: {'), panelCode.indexOf('en: {'))
   const enBlock = panelCode.slice(panelCode.indexOf('en: {'), panelCode.indexOf('const ICONS = {'))
   for (const key of keys) {
@@ -367,77 +304,18 @@ test('W22 blank live-limit and edited routing drafts survive refresh, and only m
   assert.equal(request.routing.mode, 'rotate')
 })
 
-test('task center places check-in first and shows claimed growth alongside rewards', () => {
-  const { doc, clock, host } = bootPanel()
-  const msg = snapshot()
-  msg.data.tasks = { accounts: [{ id: 'wb_a', name: '主号', open: [{ name: '达标奖励', action: 'claim' }],
-    done: [{ name: '已领测试' }], sections: { travel: { items: [{ type: 'travel', state: 'arrived', credit: 18 }] } } }] }
+for(const [locale,wait,cancel] of [['zh-CN','等待浏览器授权','取消登录'],['en','Waiting','Cancel']]) test('login and cancel use a single pending state '+locale,()=>{
+  const {doc,clock,host}=bootPanel({locale})
+  const msg=snapshot()
+  msg.data.accounts[0].codebuddy={enabled:false,status:'pending'}
+  msg.data.codebuddy.pending=true
   host.emit(msg)
   clock.advance(80)
-  doc.getElementById('tab-tasks').click()
-  const panel = doc.getElementById('panel-tasks')
-  const text = domTextOf(panel)
-  assert.ok(!text.includes('每日签到') && text.includes('今天未签到') && text.indexOf('每日自动签到') < text.indexOf('成长任务'))
-  for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
-  assert.ok(domTextOf(panel).includes('已领测试'))
-  assert.equal(byClass(panel, 'task-fold').length, 0)
-  assert.ok(!text.includes('自动旅行'))
-  assert.equal(host.requests('tasks.refresh')[0].includeTravel, true)
-  buttonWith(panel, '刷新旅行').click()
-  assert.ok(domTextOf(panel).includes('到站待领'))
-  assert.equal(host.requests('tasks.refresh').at(-1).section, 'travel')
-})
-
-test('local Windows CLI is an independent, explicit account action with a busy state', () => {
-  const { doc, clock, host } = bootPanel()
-  const msg = snapshot()
-  const a = msg.data.accounts[0]
-  a.windowsCLI = { enabled: false, status: '' }
-  host.emit(msg)
-  clock.advance(80)
-  const panel = doc.getElementById('panel-accounts')
-  const enable = buttonWith(panel, '核验并启用')
-  assert.ok(enable)
-  assert.equal(host.requests('account.windowsCLI').length, 0)
-  enable.click()
-  enable.click()
-  host.emit(msg)
-  clock.advance(80)
-  assert.equal(buttonWith(panel, '处理中…').disabled, true)
-  assert.deepEqual(host.requests('account.windowsCLI'), [{ type: 'account.windowsCLI', id: a.id, enabled: true }])
-  a.windowsCLI = { enabled: true, status: 'verified' }
-  host.emit({ ...msg, saved: 'account.windowsCLI' })
-  clock.advance(80)
-  assert.match(domTextOf(panel), /上次核验通过/)
-  buttonWith(panel, '停用').click()
-  assert.deepEqual(host.requests('account.windowsCLI').at(-1), { type: 'account.windowsCLI', id: a.id, enabled: false })
-  assert.equal(host.requests('account.identity').length + host.requests('routing.save').length, 0)
-})
-
-test('a second account signs in separately, can cancel and can remove just its own local login', () => {
-  const { doc, clock, host } = bootPanel()
-  const msg = snapshot()
-  const a = msg.data.accounts[0]
-  a.windowsCLI = { enabled: true, status: 'verified' }
-  const b = { ...a, id: 'separate', name: '独立账号', windowsCLI: { enabled: false, other: true } }
-  msg.data.accounts.push(b)
-  host.emit(msg)
-  clock.advance(80)
-  const panel = doc.getElementById('panel-accounts')
-  buttonWith(panel, '独立登录并启用').click()
-  clock.advance(80)
-  assert.match(domTextOf(panel), /请在浏览器中授权此账号/)
-  assert.equal(buttonWith(panel, '停用').disabled, false)
-  buttonWith(panel, '取消登录').click()
-  const type = 'account.windowsCLI'
-  assert.deepEqual(host.requests(type), [
-    { type, id: b.id, enabled: true, independent: true }, { type, id: b.id, enabled: false },
-  ])
-  b.windowsCLI = { enabled: true, independent: true, status: 'verified' }
-  host.emit({ ...msg, saved: type, cliId: b.id })
-  clock.advance(80)
-  buttonWith(panel, '撤销独立登录').click()
-  assert.deepEqual(host.requests(type).at(-1), { type, id: b.id, enabled: false })
+  const panel=doc.getElementById('panel-accounts')
+  assert.match(domTextOf(panel),new RegExp(wait))
+  buttonWith(panel,cancel).click()
+  assert.deepEqual(host.requests('codebuddy.cancel'),[{type:'codebuddy.cancel'}])
+  assert.equal(host.requests('account.windowsCLI').length,0)
 })
 
 test('account cards keep model limits without routing cooldowns', () => {
@@ -453,33 +331,19 @@ test('account cards keep model limits without routing cooldowns', () => {
   clock.advance(80)
   const text = domTextOf(doc.getElementById('panel-accounts'))
   assert.doesNotMatch(text, /冷却至|路由冷却|独立 CLI|默认建议使用桌面端/)
-  assert.match(text, /真实错误 401/)
+  assert.doesNotMatch(text, /真实错误 401/)
   assert.match(text, /CLI/)
   assert.match(text, /有限额模型/)
   assert.match(text, /hy4.1-flash/)
 })
 
-test('task card shows Beijing check-in time, separate random travel and compact box status', () => {
-  const { doc, clock, host } = bootPanel()
-  const msg = snapshot()
-  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
-  msg.data.accounts[0].checkin = { day, at: Date.parse(day + 'T09:23:00+08:00'), outcome: 'claimed' }
-  msg.data.tasks = { accounts: [{ id: 'wb_a', name: '主号', open: [], done: [], sections: {
-    travel: { items: ['甲地', '乙地'].map(name => ({ type: 'destination', name, action: 'depart' })) },
-    box: { items: [{ type: 'collection', name: '旧收藏' }, { type: 'quota', cost: 8, action: 'open' }] },
-  } }] }
+test('task center cannot render old reward or check-in fields',()=>{
+  const {doc,host,clock}=bootPanel()
+  const msg=snapshot()
+  msg.data.tasks={accounts:[{open:[{name:'obsolete-task-label'}]}]}
+  msg.data.accounts[0].checkin={outcome:'claimed',credit:100}
   host.emit(msg)
   clock.advance(80)
-  doc.getElementById('tab-tasks').click()
-  const panel = doc.getElementById('panel-tasks')
-  const card = byClass(panel, 'tc-checkin')[0]
-  assert.match(domTextOf(card), /已签到 09:23/)
-  assert.equal(card.querySelectorAll('button').length, 0)
-  const travel = byClass(panel, 'travel-section')[0]
-  assert.match(domTextOf(travel), /猫猫旅行/)
-  assert.match(domTextOf(travel), /空闲时随机派出/)
-  assert.doesNotMatch(domTextOf(travel), /去旅行/)
-  assert.doesNotMatch(domTextOf(travel), /甲地|乙地|成长任务/)
-  assert.match(domTextOf(panel), /Buddy 盲盒/)
-  assert.doesNotMatch(domTextOf(panel), /收藏|开一次/)
+  assert.doesNotMatch(domTextOf(doc.documentElement), /obsolete-task-label|签到|开盒|领取奖励/)
+  assert.equal(host.posted.some(m=>m.type.startsWith('tasks.')),false)
 })

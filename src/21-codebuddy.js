@@ -208,7 +208,7 @@ async function wbCodeBuddyLogin(job) {
     if (job.id) {
       const { accounts } = await wbCliAccountRows()
       const target = accounts.find(a => a.id === job.id)
-      if (!wbCliEligible(target)) throw wbCliError('mismatch')
+      if (!wbCliEligible(target) || accounts.some(a => a.id !== target.id && a.site === target.site && a.uid === target.uid)) throw wbCliError('mismatch')
       job.expected = wbCodeBuddyBinding(target)
     }
     if (!await wbCodeBuddyAvailable()) throw wbCliError('unavailable')

@@ -41,6 +41,7 @@ async function fixture(answer, { legacy, companion, ...overrides } = {}) {
         const { id, type, key, data } = frame
         const reply = result => emit({ type: 'reply', ok: true, id, result })
         if (type === 'info') return reply({ os: 'windows', arch: 'amd64' })
+        if (type === 'cliAvailable') return reply({ ready: true })
         if (!type.startsWith('cli')) return reply({})
         if (companion) {
           assert.ok(['cliOpen', 'cliPart', 'cliSend', 'cliRead', 'cliCancel'].includes(type))

@@ -63,6 +63,7 @@ async function fixture({ accounts = [], storage = {}, profiles = new Map(), curr
         const ok = result => reply({ ready: true, scoped: !!profile, ...result })
         const error = code => reply({ code, raw: 'private-fixture' })
         if (type === 'info') return reply({ os: 'windows', arch: 'amd64' })
+        if (['cliCheck', 'cliLogin', 'cliCatalog'].includes(type)) assert.equal(frame.data, undefined)
         if (type === 'cliAvailable') return reply({ ready: true })
         if (type === 'cliCheck') return cli.current ? ok({ uid: cli.current }) : error('login')
         if (type === 'cliLogin') {
@@ -84,8 +85,9 @@ async function fixture({ accounts = [], storage = {}, profiles = new Map(), curr
           if (!actual || uid !== actual) return error(actual ? 'mismatch' : 'login')
           if (type === 'cliCatalog') return ok(await cli.catalog(frame))
           if (cli.open) await cli.open(frame)
+          assert.equal(JSON.parse(frame.data).v, 1)
           active.set(key, { uid })
-          return ok()
+          return ok({ content: true })
         }
         if (!type.startsWith('cli')) return reply({})
         const turn = active.get(key)
@@ -330,15 +332,15 @@ test('failed re-login never replaces a working private login, and recovery after
   safe(q)
 })
 
-test('the local route refuses nonlocal, proxy, keyed and retired model paths without any direct fallback', async () => {
+test('the local route refuses nonlocal, proxy, unverified and retired model paths without any direct fallback', async () => {
   const p = await fixture(legacyPair())
   const key = p.store.get('prefs').access.key
   for (const event of [
     { from: '' }, { from: '192.168.0.23', headers: { Authorization: 'Bearer ' + key } },
     { headers: { 'X-Forwarded-For': '127.0.0.1' } }, { headers: { 'x-workbuddy-cli-only': 'other' } },
-    { path: '/workbuddy/v1/cn/chat/completions', headers: { 'X-API-Key': key } },
-    { path: '/u/v1/chat/completions', headers: { 'X-API-Key': key } },
-    { path: '/v1/intl/chat/completions' }, { path: '/v1/messages' }, { path: '/v1/responses' },
+    { path: '/workbuddy/v1/cn/chat/completions', from: '192.168.0.23', headers: { 'X-API-Key': key } },
+    { path: '/u/v1/chat/completions', headers: { 'X-API-Key': key + 'x' } },
+    { path: '/v1/intl/chat/completions' }, { path: '/v1/messages', from: '192.168.0.23', headers: { 'X-API-Key': key } }, { path: '/v1/responses' },
     { path: '/v1/images/generations' }, { path: '/mcp' },
   ]) assert.ok((await send(p, 'reject', {}, event)).status >= 400)
   assert.equal((await send(p, 'intl', { model: 'workbuddy-ai:' + model }, { path: '/v1/chat/completions' })).status, 409)
@@ -406,6 +408,7 @@ test('immediate retry after cancellation owns every later panel message, even du
     await p.waitFor(() => attempts === 1)
     const cancel = await p.sendFromPanel({ type: 'codebuddy.cancel' }, m => m.type === 'snapshot' && m.saved === 'codebuddy.cancel')
     assert.equal(cancel.data.codebuddy.pending, false)
+    assert.deepEqual(p.posted.at(-1).to, { view:'panel' })
     await start()
     await p.waitFor(() => attempts === 2)
     const index = p.posted.length
@@ -426,6 +429,7 @@ test('immediate retry after cancellation owns every later panel message, even du
     await p.waitFor(() => replies().some(r => r[0] === 'snapshot'))
     assert.deepEqual(replies(), [[when === 'failure' ? 'error' : 'toast', when === 'failure' ? 'codebuddy.login' : undefined, undefined],
       ['snapshot', 'codebuddy.login', false]])
+    assert.deepEqual(p.posted.at(-1).to, { view:'panel' })
     if (when !== 'pending') await late()
     assert.deepEqual(grants(p).map(g => g.uid), when === 'failure' ? [] : [second])
     safe(p)

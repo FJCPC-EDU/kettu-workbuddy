@@ -16,6 +16,8 @@ const STR = {
     codebuddyUnavailable: '本机官方 CodeBuddy CLI 暂不可用。请检查安装后刷新。',
     codebuddyLoginError: 'CodeBuddy 登录失败，请重试。', codebuddyCancelError: '取消登录失败，请重试。',
     codebuddyReady: '可用', codebuddySignedIn: '已登录', codebuddyRequired: '待登录', codebuddyError: '登录失败',
+    codebuddyHistory: '仅保留历史', codebuddyHistoryHint: '本机 CLI 仅支持国内个人账号。该账号的历史数据已保留。',
+    modelTools: '工具', modelReasoning: '推理',
     codebuddyLink: '历史记录已保留。请登录对应的 CodeBuddy 账号继续使用。',
     codebuddyRequests: '模型请求由本机官方 CodeBuddy CLI 处理。图片输入取决于模型和账号权限。工具调用由调用方执行并回传结果。',
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '鉴权失败', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
@@ -29,14 +31,14 @@ const STR = {
     liveTimingTitle: '时间花在哪里', liveTimingDetail: '阶段明细', liveTimingPrepare: '准备 / 路由', liveTimingOpen: '上游连接', liveTimingFirstByte: '首字节', liveTimingStream: '流式输出', liveTimingTotal: '完成（总耗时）', liveTimingMissing: '该记录没有阶段耗时（旧版本记录）', liveTimingFailed: '失败', liveTimingWaiting: '进行中',
     liveContextTitle: '上下文窗口', liveCtxSystem: '系统提示词', liveCtxTools: '工具定义', liveCtxToolResults: '工具结果', liveCtxConversation: '对话内容', liveCtxEstimated: '估算', liveCtxEmpty: '暂无上下文统计', liveCtxTotal: '估算总量', liveCtxUpstream: '上游 prompt_tokens', liveCtxMeta: '{messages} 条消息 · {tools} 个工具', liveCtxPrivacy: '仅记录各分类估算 token 数与条数，不保存对话正文。',
     pinComposer: '固定到输入框下方',
-    pinComposerHint: '在输入框下方显示积分和用量',
+    pinComposerHint: '在输入框下方显示账号数与今日消耗',
     tabProvider: '模型',
     tabLog: '记录',
     headlineNone: '未添加账号',
     headline: '{alive}/{total} 个账号可用',
     statAccounts: '账号',
     statAlive: '可用',
-    statCredits: '上次记录的总余额',
+    statTokens: '今日 Tokens',
     statUsedToday: '今日已用积分（合计）', statUsedTodayEst: '含估算 {n}', statUsedTodayCount: '{n} 次',
     bootLoading: '正在加载…',
     routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重',
@@ -123,9 +125,9 @@ const STR = {
     relayStopped: '本机转发尚未启动',
     failReason: '原因：{reason}',
     tabSettings: '设置',
-    secAccess: '局域网访问',
-    accessEnable: '允许局域网设备访问（偏好开关）',
-    accessEnableDesc: '默认关闭。打开后伴随程序在本机局域网 IPv4 的固定端口上提供无随机段的固定地址（仍需用户密钥），离线时也可用宿主开关控制是否放行局域网：建议同时打开本开关和 Kettu 插件页「它自己能做什么 / What it may do on its own」中的「允许局域网访问 / Allow from your local network」（宿主开关仅控制 Kettu 监听器自身绑定 0.0.0.0，脚本读不到它）。',
+    secAccess: '局域网健康检查',
+    accessEnable: '允许查询监听状态',
+    accessEnableDesc: '默认关闭。开启后局域网设备只能查询 /health，不能调用模型或使用本机登录。',
     accessKeySavedToast: '已更新局域网访问设置',
     balanceReserveBadge: '预留 20 积分 · 已暂停路由',
     balanceReserveHint: '余额低于 20 积分，后续请求不再路由到这个账号；充值或余额回到 20 以上后自动恢复。',
@@ -135,27 +137,22 @@ const STR = {
     accessHostSave: '保存 IP',
     accessHostInvalid: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）',
     accessHostSaved: '已保存本机局域网 IP',
-    accessHostMissing: '还没有读到本机局域网 IP：点「重新探测」让原生伴随程序自动读取，或在下面手动填写（局域网地址与复制内容会直接显示真实 IP）。',
-    accessHostMissingShort: '未检测到局域网 IP',
-    accessHostNoLan: '点「重新探测」自动读取局域网 IP，或在上方手动填写后显示局域网地址与接口',
-    accessPathNote: '路径固定为 /workbuddy（例如 /workbuddy/v1/models）。局域网访问开启后，原生伴随程序在本机固定端口上提供不带随机段的地址 http://<局域网IP>:<端口>/workbuddy/v1/...（仍需用户密钥）；下面的 /<监听器路径>/workbuddy/... 地址仍然可用，前面的随机串是 Kettu 监听器强制校验的密钥路径，不写入日志或快照。',
-    accessAuthNote: '固定路径 /workbuddy/v1/... 每次都要带 Authorization: Bearer <密钥>（也支持 X-API-Key）；旧的 /u/v1/...、/u/<密钥>/v1/... 仍可用。',
+    accessPathNote: '本机模型接口保留 /workbuddy 路径。图片仅支持内联输入。',
+    accessAuthNote: '每次请求都要带 Authorization: Bearer <密钥> 或 X-API-Key。',
     accessDetect: '重新探测',
     accessDetected: '自动读取',
     accessManual: '手动覆盖',
     accessNativeLabel: '原生伴随程序',
     accessNativeOn: '运行中（版本 {v}）',
-    accessNativeOff: '不可用：沿用旧版方式（可手动填写局域网 IP）',
+    accessNativeOff: '未运行，无法使用 CodeBuddy CLI。',
     accessNativeHost: '主机 {h}',
     accessLanIpsLabel: '本机局域网 IPv4（点击切换）',
-    accessFixedBase: '固定地址（无随机段）',
-    accessFixedLabel: '固定地址',
-    accessFixedOff: '局域网访问开启且伴随程序运行后可用：http://<局域网IP>:<端口>/workbuddy/v1/...（不带随机段）',
+    accessFixedBase: '健康检查地址',
+    accessFixedOff: '局域网健康检查未开启',
     accessFixedError: '固定地址代理出错：{e}',
-    accessHostFixed: '固定地址',
-    accessHostHint: '原生伴随程序会自动读取这台电脑的局域网 IPv4（可点「重新探测」刷新、点上方列表切换网卡）；这里填写会覆盖自动结果（留空 = 恢复自动）。',
+    accessHostHint: '仅用于健康检查。选择网卡或填写局域网 IPv4，留空恢复自动识别。',
     accessKeyLabel: '访问密钥（可修改）',
-    accessKeyDesc: '外部客户端用 Authorization: Bearer <密钥> 调用；密钥保存在本插件设置中，修改或重新生成后旧密钥立即失效（401），地址保持不变。',
+    accessKeyDesc: '本机客户端可在此查看或更换密钥。更换后旧密钥立即失效，地址保持不变。',
     accessKeyPh: '至少 8 位，字母 / 数字 / . _ -',
     accessKeySave: '保存密钥',
     accessKeyRegenerate: '重新生成',
@@ -163,20 +160,17 @@ const STR = {
     accessKeyInvalid: '密钥需为 8–64 位，只能包含字母、数字和 . _ -',
     accessKeyShow: '显示密钥',
     accessKeyHide: '隐藏密钥',
-    accessKeyHint: '完整密钥只需在本页查看与复制；在 Kettu 设置 → 模型供应商等客户端里填写下面任一 Base URL，并带上 Authorization 请求头。',
+    accessKeyHint: '在本机客户端填写回环地址和访问密钥。请勿分享地址中的随机路径。',
     accessPortLabel: '端口',
     accessPortDesc: '沿用现有本机监听端口。',
     accessLoopbackBase: '本机 OpenAI 兼容地址（Base URL）',
-    accessLanBase: '局域网 OpenAI 兼容地址（Base URL）',
     accessAuthHeader: '认证请求头',
     accessCopy: '复制',
     accessCopied: '已复制到剪贴板',
-    accessHostLoopback: '本机 127.0.0.1',
-    accessHostLan: '局域网 IP',
     accessEndpoint: '接口',
     accessEndpointPath: '路径 / 地址',
     accessEndpointMethod: '方法',
-    accessEndpointsTitle: '模型接口',
+    accessEndpointsTitle: '本机模型接口',
     accessNotRunning: '本机转发监听尚未启动，地址会在启动后显示。',
     accessKeyMissing: '还没有生成密钥，点击「重新生成」创建。',
     setRegisterProviders: '在 Kettu 中启用模型供应商',
@@ -203,6 +197,8 @@ const STR = {
     codebuddyUnavailable: 'The official CodeBuddy CLI is unavailable on this computer. Check the installation and refresh.',
     codebuddyLoginError: 'CodeBuddy sign-in failed. Try again.', codebuddyCancelError: 'Could not cancel sign-in. Try again.',
     codebuddyReady: 'Ready', codebuddySignedIn: 'Signed in', codebuddyRequired: 'Sign-in required', codebuddyError: 'Sign-in failed',
+    codebuddyHistory: 'History only', codebuddyHistoryHint: 'The local CLI supports personal accounts in China. Your history is preserved.',
+    modelTools: 'Tools', modelReasoning: 'Reasoning',
     codebuddyLink: 'Your history is saved. Sign in to the matching CodeBuddy account to continue.',
     codebuddyRequests: 'The official CodeBuddy CLI on this computer handles model requests. Image input depends on the model and your account permissions. The calling client runs tools and returns the results.',
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Authentication failed', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
@@ -216,14 +212,14 @@ const STR = {
     liveTimingTitle: 'Where the time went', liveTimingDetail: 'Stage breakdown', liveTimingPrepare: 'Prepare / route', liveTimingOpen: 'Upstream connect', liveTimingFirstByte: 'First byte', liveTimingStream: 'Streaming', liveTimingTotal: 'Completed (total)', liveTimingMissing: 'No stage timings for this record (older version)', liveTimingFailed: 'failed', liveTimingWaiting: 'in progress',
     liveContextTitle: 'Context window', liveCtxSystem: 'System prompt', liveCtxTools: 'Tool definitions', liveCtxToolResults: 'Tool results', liveCtxConversation: 'Conversation', liveCtxEstimated: 'Estimated', liveCtxEmpty: 'No context statistics', liveCtxTotal: 'Estimated total', liveCtxUpstream: 'Upstream prompt_tokens', liveCtxMeta: '{messages} messages · {tools} tools', liveCtxPrivacy: 'Only estimated token counts per category are stored; message text is never saved.',
     pinComposer: 'Pin under composer',
-    pinComposerHint: 'Show credits and usage under the composer',
+    pinComposerHint: 'Show account count and usage today under the composer',
     tabProvider: 'Models',
     tabLog: 'Log',
     headlineNone: 'No account yet',
     headline: '{alive}/{total} accounts ready',
     statAccounts: 'Accounts',
     statAlive: 'Ready',
-    statCredits: 'Last known balance',
+    statTokens: 'Tokens today',
     statUsedToday: 'Credits used today', statUsedTodayEst: 'incl. est. {n}', statUsedTodayCount: '{n} req',
     bootLoading: 'Loading…',
     routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight',
@@ -310,39 +306,34 @@ const STR = {
     relayStopped: 'Loopback relay is not running',
     failReason: 'Reason: {reason}',
     tabSettings: 'Settings',
-    secAccess: 'LAN access',
-    accessEnable: 'Allow devices on the local network (preference switch)',
-    accessEnableDesc: 'Off by default. When on, the native companion serves the fixed port on this computer\'s LAN IPv4 without the random segment (the user key is still required). For LAN devices, we also recommend turning on "Allow from your local network" on this plugin\'s page (what Kettu\'s own listener binds; the plugin can neither read nor change that host switch).',
+    secAccess: 'LAN health check',
+    accessEnable: 'Share listener status',
+    accessEnableDesc: 'Off by default. LAN devices can only check /health. Models and sign-ins stay local.',
     accessKeySavedToast: 'LAN access settings updated',
     balanceReserveBadge: 'Reserved 20 credits · routing paused',
     balanceReserveHint: 'Balance is below 20 credits, so later requests are no longer routed here; it resumes automatically once the balance is 20 or more.',
     accessHostSavedToast: 'LAN IP saved',
-    accessHostHint: 'The native companion detects this computer\'s LAN IPv4 automatically (click "Detect again" to refresh, or click an adapter above); typing here overrides the detected address (empty restores auto-detection).',
+    accessHostHint: 'For health checks only. Select an adapter or enter a private IPv4. Clear the field to detect it automatically.',
     accessDetect: 'Detect again',
     accessDetected: 'Detected automatically',
     accessManual: 'Manual override',
     accessNativeLabel: 'Native companion',
     accessNativeOn: 'Running (version {v})',
-    accessNativeOff: 'Unavailable: using the older behaviour (type a LAN IP manually)',
+    accessNativeOff: 'The companion is offline. CodeBuddy CLI is unavailable.',
     accessNativeHost: 'Host {h}',
     accessLanIpsLabel: 'This computer\'s LAN IPv4 (click to switch)',
-    accessFixedBase: 'Fixed address (no random segment)',
-    accessFixedLabel: 'Fixed',
-    accessFixedOff: 'Available with LAN access enabled and the companion running at http://<LAN-IP>:<port>/workbuddy/v1/…',
+    accessFixedBase: 'Health URL',
+    accessFixedOff: 'LAN health check off',
     accessFixedError: 'Fixed-address proxy error: {e}',
-    accessHostFixed: 'Fixed',
     accessHostLabel: 'This computer\'s LAN IP',
     accessHostPh: 'e.g. 192.168.1.10 (empty clears)',
     accessHostSave: 'Save IP',
     accessHostInvalid: 'The LAN IP must be a private IPv4 address such as 192.168.1.10, 10.0.0.5 or 172.16.0.8 (no port or path)',
     accessHostSaved: 'LAN IP saved',
-    accessHostMissing: 'No LAN IP detected yet: click "Detect again" to let the native companion read it, or type it below (the LAN addresses and copy text show the real IP).',
-    accessHostMissingShort: 'LAN IP not set',
-    accessHostNoLan: 'Click "Detect again" to read the LAN IP automatically, or type it above to show the LAN addresses and endpoints',
-    accessPathNote: 'The fixed LAN path is /workbuddy (for example /workbuddy/v1/models). Existing listener addresses still work. Keep their random path private.',
-    accessAuthNote: 'Fixed /workbuddy/v1/... always needs Authorization: Bearer <key> (X-API-Key works too); the older /u/v1/... and /u/<key>/v1/... still work.',
+    accessPathNote: 'Local model URLs keep the /workbuddy path. Use inline images only.',
+    accessAuthNote: 'Send Authorization: Bearer <key> or X-API-Key with every request.',
     accessKeyLabel: 'Access key (editable)',
-    accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
+    accessKeyDesc: 'View or replace the local access key. Replacing it invalidates the old key immediately and keeps the same URL.',
     accessKeyPh: 'At least 8 chars: letters, digits, . _ -',
     accessKeySave: 'Save key',
     accessKeyRegenerate: 'Regenerate',
@@ -350,20 +341,17 @@ const STR = {
     accessKeyInvalid: 'The key must be 8–64 characters of letters, digits and . _ -',
     accessKeyShow: 'Show key',
     accessKeyHide: 'Hide key',
-    accessKeyHint: 'The full key is only shown and copied here; in Kettu Settings → Model providers and other clients, enter one of the base URLs below with the Authorization header.',
+    accessKeyHint: 'Use the loopback URL and access key in local clients. Keep the random path private.',
     accessPortLabel: 'Port',
     accessPortDesc: 'Uses the existing local listener port.',
     accessLoopbackBase: 'Loopback OpenAI-compatible base URL',
-    accessLanBase: 'LAN OpenAI-compatible base URL',
     accessAuthHeader: 'Auth header',
     accessCopy: 'Copy',
     accessCopied: 'Copied to the clipboard',
-    accessHostLoopback: 'Loopback 127.0.0.1',
-    accessHostLan: 'LAN IP',
     accessEndpoint: 'Endpoint',
     accessEndpointPath: 'Path / URL',
     accessEndpointMethod: 'Method',
-    accessEndpointsTitle: 'Model endpoints',
+    accessEndpointsTitle: 'Local model endpoints',
     accessNotRunning: 'The local relay listener is not running yet; addresses appear once it starts.',
     accessKeyMissing: 'No key yet — click "Regenerate" to create one.',
     setRegisterProviders: 'Enable the model provider in Kettu',
@@ -489,7 +477,6 @@ const state = {
   providerDraft: null,
   // LAN access (0.4.25): full key + addresses arrive in the `access` reply to `access.get`.
   access: null,
-  accessHost: 'loopback',
   accessKeyDraft: '',
   accessKeyDirty: false,
   accessShowKey: false,
@@ -499,7 +486,6 @@ const state = {
   accessLanIpDraft: '',
   accessLanIpDirty: false,
   // 0.5.0: host switch also offers the fixed-address proxy (no random segment) when active.
-  accessFixedHost: true,
   routingDraft: null,
   routingDirty: false,
   draftRequests: {},
@@ -658,6 +644,7 @@ function post(message) {
 // A legacy browser session alone never qualifies. Only fall back to a restored
 // CLI grant for older snapshots that predate the CodeBuddy fields.
 function codebuddyStatus(a) {
+  if (a.intl || a.isKey || a.enterprise) return 'history'
   if (state.login?.id && state.login.id === a.id) return 'pending'
   if (a.codebuddy || state.snap.codebuddy) {
     if (a.codebuddy?.status === 'error') return 'error'
@@ -873,7 +860,7 @@ function renderAccountCard(a) {
   const status = codebuddyStatus(a)
   const signedIn = status === 'ready'
   const available = accountAvailable(a)
-  const badge = signedIn ? (available ? 'codebuddyReady' : 'codebuddySignedIn')
+  const badge = status === 'history' ? 'codebuddyHistory' : signedIn ? (available ? 'codebuddyReady' : 'codebuddySignedIn')
     : status === 'pending' ? 'codebuddyWaiting' : status === 'error' ? 'codebuddyError' : 'codebuddyRequired'
   const tone = available ? 'success' : signedIn ? 'info' : status === 'pending' ? 'accent' : status === 'error' ? 'danger' : 'warning'
   const badges = [el('span', { class: 'badge codebuddy-status ' + tone, text: t(badge) })]
@@ -889,6 +876,7 @@ function renderAccountCard(a) {
     el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }),
       signedIn ? routingToggle(a) : null, el('div', { class: 'account-badges' }, badges)),
     meta.length ? el('div', { class: 'account-meta' }, meta) : null,
+    status === 'history' ? el('p', { class: 'hint account-link-hint', text: t('codebuddyHistoryHint') }) : null,
     status === 'login' ? el('p', { class: 'hint account-link-hint', text: t('codebuddyLink') }) : null,
     status === 'error' ? el('div', { class: 'account-error', role: 'alert', text: a.codebuddy.error || t('codebuddyLoginError') }) : null,
     reserved ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
@@ -949,7 +937,7 @@ function statBar(parts) {
 function statSpark(hourly) {
   const values = hourly.list.map((b) => (hourly.kind === 'credits' ? b.credits : hourly.kind === 'tokens' ? b.tokens : b.calls))
   const max = values.reduce((m, v) => Math.max(m, v), 0)
-  const wrap = el('div', { class: 'stat-spark', role: 'img', 'aria-label': t('statSparkTip', { h: '', n: hourly.total }) })
+  const wrap = el('div', { class: 'stat-spark', role: 'img', 'aria-label': t('statUsedTodayCount', { n: hourly.list.reduce((count,b) => count + b.calls, 0) }) })
   hourly.list.forEach((b, i) => {
     const value = values[i]
     const bar = el('span', { class: 'stat-spark-bar' + (value > 0 ? '' : ' zero') + (b.hour === hourly.nowHour ? ' now' : '') })
@@ -975,8 +963,6 @@ function renderAccounts(panel) {
   const accounts = snap.accounts
   const signedIn = accounts.filter(a => codebuddyStatus(a) === 'ready').length
   const alive = accounts.filter(accountAvailable).length
-  const credited = accounts.filter(a => Number.isFinite(a.credits?.total))
-  const total = credited.reduce((sum, a) => sum + (Number(a.credits.total) || 0), 0)
   const used = snap.creditUsage
   const usedTotal = used && typeof used.total === 'number' && Number.isFinite(used.total) ? used.total : null
   const usedEst = used && typeof used.estimated === 'number' && Number.isFinite(used.estimated) ? used.estimated : 0
@@ -997,7 +983,7 @@ function renderAccounts(panel) {
       statCard(t('statAccounts'), String(n)),
       statCard(t('codebuddySignedIn'), String(signedIn), [statBar([['accent', signedShare], ['idle', 1 - signedShare]])]),
       statCard(t('statAlive'), String(alive), [statBar([['ok', routeShare], ['idle', 1 - routeShare]])]),
-      statCard(t('statCredits'), credited.length ? String(Math.round(total * 100) / 100) : '—', []),
+      statCard(t('statTokens'), fmtCtx(snap.usage?.tokensTotal || 0) || '0', []),
       el('div', { class: 'stat stat-used', title: t('statUsedToday') },
         el('div', { class: 'stat-label', text: t('statUsedToday') }),
         el('div', { class: 'stat-value', text: usedTotal === null ? '—' : round2(usedTotal) }),
@@ -1134,7 +1120,9 @@ function modelPill(siteId, p, m, sel) {
   else if (typeof m.rate === 'number') kids.push(el('span', { class: 'mp-rate', text: fmtRate(m.rate) }))
   if (tags.indexOf('promo') >= 0) kids.push(el('span', { class: 'mp-tag promo', text: t('modelTagPromo') }))
   if (m.contextWindow > 0) kids.push(el('span', { class: 'mp-ctx', text: fmtCtx(m.contextWindow) }))
-  if (m.images) kids.push(el('span', { class: 'mp-tag', text: t('modelTakesImages') }))
+  if (m.supportsToolCall) kids.push(el('span', { class: 'mp-tag', text: t('modelTools') }))
+  if (m.supportsReasoning) kids.push(el('span', { class: 'mp-tag', text: t('modelReasoning') }))
+  if (m.images || m.supportsImages) kids.push(el('span', { class: 'mp-tag', text: t('modelTakesImages') }))
   if (Array.isArray(m.efforts) && m.efforts.length) kids.push(el('span', { class: 'mp-tag', text: t('modelEfforts', { n: m.efforts.length }) }))
   if (m.custom) kids.push(el('span', { class: 'mp-tag', text: t('modelCustom') }))
   const btn = el(
@@ -1577,12 +1565,11 @@ function renderAccessSection(snap) {
   const info = state.access
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
   const lanIp = String((info && info.lanIp) || summary.lanIp || '')
-  const hasLan = !!(info && info.lanIp && info.base && info.base.lan)
   const native = (info && info.native) || summary.native || (snap && snap.native) || null
   const reverse = (info && info.reverse) || summary.reverse || null
   const fixed = (info && info.fixed) || null
   const fixedOn = !!(fixed && fixed.active)
-  const host = state.accessHost === 'lan' && hasLan ? 'lan' : 'loopback'
+  const host = 'loopback'
   const zh = lang() === 'zh'
   const card = el('section', { class: 'card pref-card access-card' }, el('h2', { class: 'section-title', text: t('secAccess') }))
   const kids = [card]
@@ -1706,48 +1693,20 @@ function renderAccessSection(snap) {
     el('span', { class: 'mono', text: String(info.port) }), el('span', { class: 'access-row-note', text: t('accessPortDesc') })))
   kvRows.push(el('dt', { text: t('accessLoopbackBase') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.base.loopback || '—' }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'), !info.base.loopback)))
-  kvRows.push(el('dt', { text: t('accessLanBase') }), el('dd', {},
-    hasLan
-      ? el('span', { class: 'mono access-url', text: fixedOn && fixed && fixed.lan ? fixed.lan : info.base.lan })
-      : el('span', { class: 'access-row-note access-lan-missing', text: t('accessHostNoLan') }),
-    copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: 'Authorization: Bearer ••••••••' }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'), !info.key)))
   const addresses = el('section', { class: 'card pref-card access-addresses' },
     el('h2', { class: 'section-title', text: zh ? '连接地址与鉴权' : 'Addresses and authentication' }))
   addresses.append(el('dl', { class: 'kv access-kv' }, ...kvRows))
-  // Fixed-address proxy (0.5.0): the LAN origin on the fixed port with no random segment.
-  if (fixed) {
-    const fixedRows = []
-    fixedRows.push(el('dt', { text: t('accessFixedBase') }), el('dd', {},
-      fixedOn && fixed.lan
-        ? el('span', { class: 'mono access-url access-fixed-url', text: fixed.lan })
-        : el('span', { class: 'access-row-note access-fixed-off', text: fixed.error ? t('accessFixedError').replace('{e}', String(fixed.error)) : t('accessFixedOff') }),
-      copyBtn('base', 'fixed', '', t('accessCopy') + ' ' + t('accessFixedBase'), !(fixedOn && fixed.lan))))
-    if (fixedOn && fixed.loopback) {
-      fixedRows.push(el('dt', { text: t('accessLoopbackBase') + ' · ' + t('accessFixedLabel') }), el('dd', {},
-        el('span', { class: 'mono access-url access-fixed-loopback', text: fixed.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessFixedLabel'), false, true)))
-    }
-    addresses.append(el('dl', { class: 'kv access-kv access-fixed-kv' }, ...fixedRows))
-  }
+  if (fixedOn && fixed.lan && fixed.lan.endsWith('/health')) {
+    card.append(el('div', { class: 'access-key-row' }, el('span', { class: 'mono access-url access-fixed-url', text: fixed.lan }),
+      copyBtn('base', 'fixed', '', t('accessCopy') + ' ' + t('accessFixedBase'))))
+  } else if (enabled && fixed?.error) card.append(el('p', { class: 'hint', text: t('accessFixedError').replace('{e}', fixed.error) }))
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
-  if (!hasLan) addresses.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
-  // Host switch + every endpoint URL on one shared port.
-  const useFixed = state.accessFixedHost && fixedOn && hasLan
-  const hostRow = el('div', { class: 'access-host-row' },
-    el('div', { class: 'pref-title', text: t('accessEndpointsTitle') }),
-    el('div', { class: 'access-host-switch' },
-      el('button', { class: 'btn small' + (host === 'loopback' && !useFixed ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLoopback') })),
-      el('button', { class: 'btn small' + (host === 'lan' && !useFixed ? ' primary' : ' ghost') + (hasLan ? '' : ' is-disabled'), type: 'button', disabled: !hasLan, title: hasLan ? lanIp : t('accessHostMissingShort'), on: { click: () => { if (!hasLan) return; state.accessHost = 'lan'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLan') + (lanIp ? ' ' + lanIp : '') })),
-      fixedOn && hasLan
-        ? el('button', { class: 'btn small' + (useFixed ? ' primary' : ' ghost'), type: 'button', 'data-host': 'fixed', on: { click: () => { state.accessHost = 'lan'; state.accessFixedHost = true; render() } } }, el('span', { text: t('accessHostFixed') + (lanIp ? ' ' + lanIp : '') }))
-        : null,
-    ))
-  const rows = useFixed
-    ? ((info.fixedEndpoints && info.fixedEndpoints.lan) || []).map((r) => Object.assign({}, r, { fixed: true }))
-    : ((info.endpoints && info.endpoints[host]) || [])
+  const hostRow = el('h2', { class: 'section-title', text: t('accessEndpointsTitle') })
+  const rows = info.endpoints?.loopback || []
   const table = el('div', { class: 'access-endpoints', role: 'table' })
   const names = { chat: 'Chat Completions', models: t('tabProvider'), responses: 'Responses', messages: 'Messages' }
   for (const row of rows) {
@@ -1760,8 +1719,7 @@ function renderAccessSection(snap) {
         el('span', { class: 'mono access-ep-url', text: row.url || row.path })),
       copyBtn('endpoint', host, row.id, t('accessCopy') + ' ' + label, !row.url, row.fixed === true)))
   }
-  kids.push(addresses, el('section', { class: 'card pref-card endpoint-card' }, hostRow, table))
-  return kids
+  return [keyCard, addresses, el('section', { class: 'card pref-card endpoint-card' }, hostRow, table), card]
 }
 
 // ---- render: log -----------------------------------------------------------

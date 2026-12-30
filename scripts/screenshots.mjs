@@ -34,11 +34,11 @@ const shots = [
   { file: 'live.png', query: 'tab=live', width: 860, height: 1180 },
   { file: 'live-mobile.png', query: 'tab=live&theme=dark&lang=en', width: 390, height: 844, mobile: true },
   { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 860 },
-  { file: 'checkin.png', query: 'tab=tasks', width: 1080, height: 1600 },
-  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1550 },
-  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 1600 },
-  { file: 'dark.png', query: 'tab=provider&theme=dark', width: 1080, height: 1550 },
-  { file: 'mobile.png', query: 'tab=provider', width: 390, height: 844, mobile: true },
+  { file: 'usage.png', query: 'tab=usage', width: 1080, height: 1240 },
+  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1100 },
+  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 1250 },
+  { file: 'dark.png', query: 'tab=provider&theme=dark&lang=en', width: 1080, height: 1100 },
+  { file: 'mobile.png', query: 'tab=accounts', width: 390, height: 844, mobile: true },
 ]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

@@ -1,36 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
-
-const pathOf = (url) => new URL(url).pathname
-
-const panelFetch = async (url) => {
-  const path = pathOf(url)
-  if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
-  if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 25, streak_days: 2 })
-  if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 4 } })
-  if (path === '/activity/growth/heatmap') return apiResponse({ today: { is_active: true } })
-  if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: 'https://copilot.tencent.com/login?panel=1' })
-  if (path === '/v2/plugin/auth/token') return apiResponse({ accessToken: 'panel-access-token', refreshToken: 'panel-refresh-token', expiresIn: 3600 })
-  if (path === '/v2/plugin/login/account') return apiResponse({ uid: 'u-panel', nickname: '面板账号', type: 'personal' })
-  return apiResponse({})
-}
+import { loadCodeBuddy, cliSnapshot, cliLogin, makeAccount, storageWithAccounts, assertRetired, assertLocalOnly, cliRequest } from './helpers.mjs'
 
 test('hello returns the snapshot without any token', async () => {
   const cn = makeAccount({ id: 'wb_cn', credits: { total: 88, at: Date.now() }, checkin: { day: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10), outcome: 'claimed', credit: 10 }, streak: { days: 3 } })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际账号', access: 'secret-ai-access-token', refresh: 'secret-ai-refresh-token' })
-  const plugin = loadPlugin({ storage: { ...storageWithAccounts([cn, ai]), 'forward-live': [{ id: 'safe-live', state: 'failed', requestedModel: cn.access, error: ai.refresh, access: ai.access, usage: { total_tokens: 3, refresh: cn.refresh } }] }, fetch: panelFetch })
+  const plugin = loadCodeBuddy({ storage: { ...storageWithAccounts([cn, ai]), 'forward-live': [{ id: 'safe-live', state: 'failed', requestedModel: cn.access, error: ai.refresh, access: ai.access, usage: { total_tokens: 3, refresh: cn.refresh } }] }, prefs:{registerProviders:true} })
   await plugin.settle()
   const reply = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(reply.data.accounts.length, 2)
   assert.equal(reply.data.accounts[0].credits.total, 88)
-  assert.equal(reply.data.accounts[1].siteName, 'WorkBuddy AI 国际版')
-  assert.equal(reply.data.settings.autoCheckin, true)
+  assert.equal(reply.data.accounts[1].siteName, '国际版历史账号')
+  assert.equal(reply.data.settings.autoCheckin, undefined)
   assert.equal(reply.data.live.length, 1)
   assert.equal(reply.data.live[0].access, undefined)
   assert.deepEqual(reply.data.live[0].usage, { total_tokens: 3 })
-  assert.deepEqual(reply.data.settings.checkinTimes, ['09:05'])
+  assert.equal(reply.data.settings.checkinTimes, undefined)
   assert.ok(reply.data.providers.workbuddy && reply.data.providers['workbuddy-ai'])
   assert.equal(reply.data.providers.workbuddy.registered, true)
   const text = JSON.stringify(plugin.posted.map((p) => p.message))
@@ -39,79 +25,61 @@ test('hello returns the snapshot without any token', async () => {
   }
 })
 
-test('checkin.run starts a job for all accounts and reports per-account results', async () => {
-  const cn = makeAccount({ id: 'wb_cn' })
-  const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际账号' })
-  const plugin = loadPlugin({ storage: storageWithAccounts([cn, ai]), fetch: panelFetch })
-  await plugin.settle()
-  const started = await plugin.sendFromPanel({ type: 'checkin.run' }, (m) => m.type === 'job.started')
-  assert.equal(started.job.kind, 'checkin')
-  assert.equal(started.job.progress.total, 2)
-  const done = await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done' && job.finishedAt ? job : null
-  })
-  assert.equal(done.results.length, 2)
-  assert.ok(done.results.every((r) => r.text.includes('签到成功，+25 积分')))
-  const snap = await plugin.waitFor(() => [...plugin.posted].reverse().map((p) => p.message).find((m) => m.type === 'snapshot' && m.data.job && m.data.job.state === 'done'))
-  assert.equal(snap.data.accounts[0].checkin.outcome, 'claimed')
-  assert.equal(plugin.notifications.length, 1)
-  assert.ok(plugin.notifications[0].title.includes('签到完成'))
+test('retired check-in button cannot schedule login or mutate the snapshot',async()=>{
+  const p=loadCodeBuddy()
+  await p.settle()
+  const before=await cliSnapshot(p)
+  await assertRetired(p,'checkin.run')
+  assert.deepEqual((await cliSnapshot(p)).accounts,before.accounts)
+  assert.equal(p.store.has('job'),false)
 })
 
-test('account.remove removes one account and login.start / login.cancel manage a pending sign-in', async () => {
-  const cn = makeAccount({ id: 'wb_cn' })
-  const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际账号' })
-  const plugin = loadPlugin({ storage: storageWithAccounts([cn, ai]), fetch: panelFetch })
-  await plugin.settle()
-  const snap = await plugin.sendFromPanel({ type: 'account.remove', id: 'wb_ai' }, (m) => m.type === 'snapshot')
-  assert.deepEqual(snap.data.accounts.map((a) => a.id), ['wb_cn'])
-  assert.equal(plugin.store.get('account:wb_ai'), undefined)
-
-  const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy-ai' }, (m) => m.type === 'login.started')
-  assert.equal(started.login.site, 'workbuddy-ai')
-  assert.ok(started.login.url.startsWith('https://copilot.tencent.com/login?panel=1'))
-  assert.ok(plugin.opened.includes(started.login.url))
-  const snap2 = await plugin.sendFromPanel({ type: 'login.cancel', id: started.login.id }, (m) => m.type === 'snapshot')
-  assert.equal(snap2.data.logins.length, 0)
-
-  const unknown = await plugin.sendFromPanel({ type: 'does.not.exist' }, (m) => m.type === 'error')
-  assert.ok(unknown.message.includes('未知操作'))
+test('cancelling a pending approval, then removing the account cannot revive login',async()=>{
+  let release
+  const p=loadCodeBuddy({cli:{login:()=>new Promise(r=>{release=r})}})
+  await p.settle()
+  const id='wb_acc1'
+  await p.sendFromPanel({type:'codebuddy.login',id},m=>m.data?.codebuddy?.pending)
+  await p.waitFor(()=>release)
+  const cancelled=await p.sendFromPanel({type:'codebuddy.cancel'},m=>m.saved==='codebuddy.cancel')
+  assert.equal(cancelled.data.codebuddy.pending,false)
+  await p.sendFromPanel({type:'account.remove',id},m=>m.saved==='account.remove')
+  release('u-1001')
+  await p.waitFor(()=>p.nativeSent.some(f=>f.type==='cliForget'))
+  assert.deepEqual((await cliSnapshot(p)).accounts,[])
+  assertLocalOnly(p)
 })
 
-test('the native fallback list, action and tools answer from the same state', async () => {
-  const cn = makeAccount({ id: 'wb_cn', credits: { total: 50, at: Date.now() }, streak: { days: 2 } })
-  const plugin = loadPlugin({ storage: storageWithAccounts([cn]), fetch: panelFetch })
-  await plugin.settle()
-  const view = await plugin.emit('view.data', { view: 'overview', params: {} })
-  assert.equal(view[0].rows[0].title, '测试账号')
-  assert.ok(view[0].rows[0].subtitle.includes('积分 50'))
-  const action = await plugin.emit('action.run', { action: 'open' })
-  assert.deepEqual(action[0], { open: { view: 'panel' } })
-  const status = await plugin.exports.status({})
-  assert.ok(status.includes('WorkBuddy 账号：1 个，可用 1 个'))
-  // The default fixture's /v3/config returns no models, so no real list is written and the failure placeholder is shown.
-  assert.ok(status.includes('模型供应商 WorkBuddy (国内版)：已注入占位（模型目录读取失败'), status)
-  const checkin = await plugin.exports.checkin({ account: 'wb_cn' })
-  assert.ok(checkin.includes('签到成功，+25 积分'))
+test('native fallback, Search open and read-only tools reflect the same sign-in',async()=>{
+  const p=loadCodeBuddy()
+  await p.settle()
+  const [view]=await p.emit('view.data',{view:'overview'})
+  assert.equal(view.rows[0].title,'测试账号')
+  assert.equal(view.rows[0].subtitle,'CodeBuddy')
+  assert.equal(view.rows[0].badges[0].text,'已启用')
+  assert.deepEqual(await p.emit('action.run',{action:'open'}),[{open:{view:'panel'}}])
+  assert.deepEqual(Object.keys(p.exports).sort(),['accounts','status'])
+  assert.match(await p.exports.accounts(),/测试账号.*已登录并启用/)
+  assert.match(await p.exports.status(),/1 个账号，1 个可用/)
+  assertLocalOnly(p)
 })
 
-test('panel login flow adds an account through the panel messages', async () => {
-  const plugin = loadPlugin({ fetch: panelFetch })
-  await plugin.settle()
-  const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, (m) => m.type === 'login.started')
-  const done = await plugin.sendFromPanel({ type: 'login.poll', id: started.login.id }, (m) => m.type === 'login.done')
-  assert.equal(done.account.name, '面板账号')
-  assert.equal(done.account.siteShort, '国内版')
-  const snap = await plugin.waitFor(() => [...plugin.posted].reverse().map((p) => p.message).find((m) => m.type === 'snapshot' && m.data.accounts.length === 1))
-  assert.equal(snap.data.accounts[0].name, '面板账号')
-  assert.equal(plugin.notifications[0].title, 'WorkBuddy 已登录')
+test('a browser-only row is restored by one official login and no extra binding', async()=>{
+  const a=makeAccount()
+  const p=loadCodeBuddy({accounts:[],storage:storageWithAccounts([a])})
+  await p.settle()
+  assert.equal((await cliSnapshot(p)).accounts[0].codebuddy.enabled,false)
+  assert.equal((await cliLogin(p,a.id)).accounts[0].codebuddy.enabled,true)
+  assert.equal((await cliRequest(p,'one')).status,200)
+  assert.equal(p.nativeSent.filter(f=>f.type==='cliLogin').length,1)
+  assert.deepEqual(p.store.get('account:'+a.id),a)
+  assertLocalOnly(p)
 })
 
 test('account.toggle persists routingEnabled while preserving order and weight (user model facts removed), and reflects in tools', async () => {
   const cn = makeAccount({ id: 'wb_cn', name: '国内主号' })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际辅号' })
-  const plugin = loadPlugin({
+  const plugin = loadCodeBuddy({
     storage: storageWithAccounts([cn, ai]),
     prefs: {
       routing: {
@@ -122,7 +90,6 @@ test('account.toggle persists routingEnabled while preserving order and weight (
         manual: { workbuddy: 'wb_cn', 'workbuddy-ai': '' },
       },
     },
-    fetch: panelFetch,
   })
   await plugin.settle()
 
@@ -134,16 +101,12 @@ test('account.toggle persists routingEnabled while preserving order and weight (
   assert.equal(savedOff.accounts.wb_cn.enabled, false)
   assert.equal(savedOff.accounts.wb_cn.order, 3)
   assert.equal(savedOff.accounts.wb_cn.weight, 7)
-  // User supplied per-model facts were removed in 0.4.24: old stored maps are dropped, routing uses /v3/config only.
-  assert.equal(savedOff.accounts.wb_cn.models, undefined)
-
-  const toolText = await plugin.exports.accounts({})
-  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/刷新/续签）'), toolText)
-  assert.ok(toolText.includes('国际辅号') && toolText.includes('已启用路由'), toolText)
-
-  // Check-in still runs for the routing-disabled account.
-  const checkinRes = await plugin.exports.checkin({ account: 'wb_cn' })
-  assert.ok(checkinRes.includes('签到成功，+25 积分'), checkinRes)
+  assert.deepEqual(savedOff.accounts.wb_cn.models, { 'glm-5.3': { price:1.5, contextWindow:128000 } })
+  assert.equal(offSnap.data.settings.routing.accounts.wb_cn.models,undefined)
+  const toolText = await plugin.exports.accounts()
+  assert.match(toolText,/国内主号.*路由已停用/)
+  assert.match(toolText,/国际辅号.*待登录/)
+  assert.equal(plugin.exports.checkin, undefined)
   // Toggling back on restores routingEnabled while keeping routing config intact.
   const onSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: true }, (m) => m.type === 'snapshot')
   assert.equal(onSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, true)
@@ -158,7 +121,7 @@ test('user-facing find entries say 查找 instead of 筛选', () => {
   assert.ok(panel.includes('可搜索和查找'), 'model pick hint uses 查找')
   const main = read('src/80-main.js')
   assert.ok(!main.includes('筛选'), 'checkin empty message has no 筛选')
-  assert.ok(main.includes('或在查找条件下不存在'), 'checkin empty message uses 查找')
+  assert.ok(!main.includes('exports.checkin'), 'retired action is absent')
   const manifest = JSON.parse(read('plugin.json'))
   assert.ok(!manifest.locales['zh-CN'].about.includes('筛选'), 'about has no 筛选')
   assert.ok(manifest.locales['zh-CN'].about.includes('搜索、查找'), 'about uses 查找')

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -18,6 +20,19 @@ func writeFixture(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Exercise native dispatch directly as well as the real pipe in main_test.go.
+func assertRetired(t *testing.T, req protocol.Request) {
+	t.Helper()
+	var out bytes.Buffer
+	a := &app{out: &syncWriter{w: bufio.NewWriter(&out)}}
+	req.ID = "retired"
+	a.handle(req)
+	var reply protocol.Reply
+	if json.Unmarshal(out.Bytes(), &reply) != nil || reply.ID != req.ID || reply.OK || reply.Result != nil || reply.Error != "unsupported by CodeBuddy" {
+		t.Fatalf("%s was not rejected with a safe error", req.Type)
 	}
 }
 
@@ -38,7 +53,7 @@ func TestScanAutoAtWindowsLayout(t *testing.T) {
 	writeFixture(t, exportFile, `{"accounts":[]}`)
 	writeFixture(t, unrelated, `{"accounts":[]}`)
 	writeFixture(t, keyblob, `not-a-candidate`)
-	if err := os.WriteFile(bigInfo, make([]byte, maxImportBytes+1), 0o600); err != nil {
+	if err := os.WriteFile(bigInfo, make([]byte, 2<<20+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Unix(1700000000, 0)
@@ -48,46 +63,15 @@ func TestScanAutoAtWindowsLayout(t *testing.T) {
 		}
 	}
 
-	res := scanAutoAt("windows", home, local, 12)
-	if res.Skipped != 1 {
-		t.Fatalf("expected the oversized candidate to be skipped, got %+v", res)
-	}
-	byName := map[string]protocol.ScanCandidate{}
-	for _, cand := range res.Candidates {
-		if !filepath.IsAbs(cand.Path) {
-			t.Fatalf("candidate path must be absolute: %+v", cand)
-		}
-		byName[cand.Name] = cand
-	}
-	for _, name := range []string{"workbuddy-desktop.info", "workbuddy-desktop-ai.info", "auth.json", "workbuddy-accounts-20261228-101112.json"} {
-		if _, ok := byName[name]; !ok {
-			t.Fatalf("missing expected candidate %s in %+v", name, res.Candidates)
-		}
-	}
-	for _, name := range []string{"unrelated.json", "keyblob", "too-big.info"} {
-		if _, ok := byName[name]; ok {
-			t.Fatalf("unexpected candidate %s in %+v", name, res.Candidates)
-		}
-	}
-	if byName["workbuddy-desktop.info"].Site != "workbuddy" {
-		t.Fatalf("CN desktop .info should hint workbuddy: %+v", byName["workbuddy-desktop.info"])
-	}
-	if byName["workbuddy-desktop-ai.info"].Site != "workbuddy-ai" {
-		t.Fatalf("intl desktop .info should hint workbuddy-ai: %+v", byName["workbuddy-desktop-ai.info"])
-	}
-	if byName["workbuddy-accounts-20261228-101112.json"].Kind != "export" {
-		t.Fatalf("Downloads file should be an export candidate: %+v", byName["workbuddy-accounts-20261228-101112.json"])
-	}
-	lastKind := ""
-	for _, cand := range res.Candidates {
-		if lastKind == "export" && cand.Kind == "credential" {
-			t.Fatalf("credential candidates must come before export candidates: %+v", res.Candidates)
-		}
-		lastKind = cand.Kind
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", local)
+	assertRetired(t, protocol.Request{Type: "scanAuto", MaxCandidates: 12})
+	for _, path := range []string{cnInfo, aiInfo, cliAuth, exportFile, unrelated, bigInfo, keyblob} {
+		assertRetired(t, protocol.Request{Type: "importRead", Path: path})
 	}
 }
 
-func TestScanAutoOrdersNewestAndRespectsLimit(t *testing.T) {
+func TestScanAutoRefusesEveryCandidateLimit(t *testing.T) {
 	home := t.TempDir()
 	authDir := filepath.Join(home, ".workbuddy", "auth")
 	a := filepath.Join(authDir, "a.info")
@@ -103,21 +87,9 @@ func TestScanAutoOrdersNewestAndRespectsLimit(t *testing.T) {
 	_ = os.Chtimes(exp1, base.Add(2*time.Hour), base.Add(2*time.Hour))
 	_ = os.Chtimes(exp2, base.Add(3*time.Hour), base.Add(3*time.Hour))
 
-	limited := scanAutoAt("windows", home, "", 2)
-	if len(limited.Candidates) != 2 {
-		t.Fatalf("limit should cap candidates: %+v", limited.Candidates)
-	}
-	if limited.Candidates[0].Name != "b.info" || limited.Candidates[1].Name != "a.info" {
-		t.Fatalf("credentials should be newest first: %+v", limited.Candidates)
-	}
-	all := scanAutoAt("windows", home, "", 12)
-	names := make([]string, 0, len(all.Candidates))
-	for _, cand := range all.Candidates {
-		names = append(names, cand.Name)
-	}
-	want := []string{"b.info", "a.info", "workbuddy-accounts-20261228-100000.json", "workbuddy-accounts-20261227-100000.json"}
-	if strings.Join(names, ",") != strings.Join(want, ",") {
-		t.Fatalf("unexpected candidate order: got %v want %v", names, want)
+	t.Setenv("USERPROFILE", home)
+	for _, limit := range []int{0, 2, 12, 100} {
+		assertRetired(t, protocol.Request{Type: "scanAuto", MaxCandidates: limit})
 	}
 }
 
@@ -130,73 +102,34 @@ func TestScanAutoOtherPlatformLayouts(t *testing.T) {
 	writeFixture(t, linuxCli, `{"accessToken":"cli-token-123"}`)
 	writeFixture(t, darwinInfo, `{"auth":{"accessToken":"mac-token-123"}}`)
 
-	linux := scanAutoAt("linux", home, "", 12)
-	linuxNames := map[string]bool{}
-	for _, cand := range linux.Candidates {
-		linuxNames[cand.Name] = true
-	}
-	if !linuxNames["workbuddy-desktop.info"] || !linuxNames["auth.json"] {
-		t.Fatalf("linux layout candidates missing: %+v", linux.Candidates)
-	}
-	if linuxNames["workbuddy-desktop-ai.info"] {
-		t.Fatalf("darwin path must not be scanned on linux: %+v", linux.Candidates)
-	}
-	darwin := scanAutoAt("darwin", home, "", 12)
-	if len(darwin.Candidates) == 0 || darwin.Candidates[0].Name != "workbuddy-desktop-ai.info" {
-		t.Fatalf("darwin layout candidate missing: %+v", darwin.Candidates)
+	t.Setenv("HOME", home)
+	assertRetired(t, protocol.Request{Type: "scanAuto"})
+	for _, path := range []string{linuxInfo, linuxCli, darwinInfo} {
+		assertRetired(t, protocol.Request{Type: "importRead", Path: path})
 	}
 }
 
-func TestExportWriteAtWritesOnlyUnderDownloads(t *testing.T) {
+func TestExportWriteNeverChangesDownloads(t *testing.T) {
 	home := t.TempDir()
-	data := `{"format":"workbuddy-accounts","accounts":[]}`
+	t.Setenv("USERPROFILE", home)
 	name := "workbuddy-accounts-20200101-000000.json"
-	res, err := exportWriteAt(home, name, data, 0)
-	if err != nil {
-		t.Fatal(err)
+	path := filepath.Join(home, "Downloads", name)
+	writeFixture(t, path, "unchanged")
+	for _, n := range []string{name, name, ""} {
+		assertRetired(t, protocol.Request{Type: "exportWrite", Name: n, Data: "{}"})
 	}
-	wantPath := filepath.Join(home, "Downloads", name)
-	if res.Path != wantPath || res.Name != name || res.Bytes != len(data) {
-		t.Fatalf("unexpected export result: %+v", res)
+	files, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(files) != 1 {
+		t.Fatal("unexpected export")
 	}
-	got, err := os.ReadFile(wantPath)
-	if err != nil || string(got) != data {
-		t.Fatalf("export content mismatch: %q %v", got, err)
-	}
-	// A second export in the same second never overwrites the first one.
-	res2, err := exportWriteAt(home, name, data, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res2.Name != "workbuddy-accounts-20200101-000000-2.json" {
-		t.Fatalf("collision should add a numeric suffix: %+v", res2)
-	}
-	first, _ := os.ReadFile(wantPath)
-	if string(first) != data {
-		t.Fatal("first export was changed by the second")
-	}
-	// An empty name falls back to the current Beijing timestamp pattern.
-	auto, err := exportWriteAt(home, "", data, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`^workbuddy-accounts-\d{8}-\d{6}\.json$`).MatchString(auto.Name) {
-		t.Fatalf("unexpected generated name: %s", auto.Name)
-	}
-	if filepath.Dir(auto.Path) != filepath.Join(home, "Downloads") {
-		t.Fatalf("export escaped Downloads: %s", auto.Path)
-	}
-	entries, err := os.ReadDir(filepath.Join(home, "Downloads"))
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("expected exactly three files in Downloads: %v %v", entries, err)
-	}
-	if _, err := os.Stat(filepath.Join(home, "evil.json")); !os.IsNotExist(err) {
-		t.Fatalf("export escaped the Downloads directory: %v", err)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "unchanged" {
+		t.Fatal("export overwritten")
 	}
 }
 
 func TestExportWriteRejectsBadNamesAndPayloadsWithoutEchoingData(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
 	valid := `{"accounts":[]}`
 	for _, name := range []string{
 		"../evil.json",
@@ -205,22 +138,11 @@ func TestExportWriteRejectsBadNamesAndPayloadsWithoutEchoingData(t *testing.T) {
 		"workbuddy-accounts-20261228-101112.txt",
 		"other.json",
 	} {
-		if _, err := exportWriteAt(home, name, valid, 0); err == nil {
-			t.Fatalf("export name should be rejected: %q", name)
-		}
+		assertRetired(t, protocol.Request{Type: "exportWrite", Name: name, Data: valid})
 	}
-	secret := "secret-token-do-not-echo"
-	for _, data := range []string{"", `{"access":"` + secret, string([]byte{0xff, 0xfe})} {
-		_, err := exportWriteAt(home, "workbuddy-accounts-20261228-101112.json", data, 0)
-		if err == nil {
-			t.Fatalf("invalid payload should be rejected: %q", data)
-		}
-		if strings.Contains(err.Error(), secret) {
-			t.Fatalf("error echoed payload data: %v", err)
-		}
-	}
-	if _, err := exportWriteAt(home, "workbuddy-accounts-20261228-101112.json", valid, 4); err == nil {
-		t.Fatal("oversized payload should be rejected by maxBytes")
+	t.Setenv("USERPROFILE", home)
+	for _, data := range []string{"", "private-fixture", string([]byte{0xff, 0xfe}), valid} {
+		assertRetired(t, protocol.Request{Type: "exportWrite", Name: "workbuddy-accounts-20261228-101112.json", Data: data, MaxBytes: 4})
 	}
 	if _, err := os.Stat(filepath.Join(home, "Downloads", "workbuddy-accounts-20261228-101112.json")); !os.IsNotExist(err) {
 		t.Fatalf("failed exports must not leave a file behind: %v", err)
