@@ -35,14 +35,16 @@ type cliTurn struct {
 // This is the entire return surface to QuickJS. No raw CLI frames, stderr,
 // control replies, permission details, account data or diagnostic strings.
 type cliReply struct {
-	Code    string    `json:"code,omitempty"`
-	Ready   bool      `json:"ready,omitempty"`
-	Scoped  bool      `json:"scoped,omitempty"`
-	Text    string    `json:"text,omitempty"`
-	Done    bool      `json:"done,omitempty"`
-	Finish  string    `json:"finish,omitempty"`
-	Usage   *cliUsage `json:"usage,omitempty"`
-	Credits *float64  `json:"credits,omitempty"`
+	Code    string        `json:"code,omitempty"`
+	Ready   bool          `json:"ready,omitempty"`
+	Scoped  bool          `json:"scoped,omitempty"`
+	Content bool          `json:"content,omitempty"`
+	Call    *cliCallChunk `json:"call,omitempty"`
+	Text    string        `json:"text,omitempty"`
+	Done    bool          `json:"done,omitempty"`
+	Finish  string        `json:"finish,omitempty"`
+	Usage   *cliUsage     `json:"usage,omitempty"`
+	Credits *float64      `json:"credits,omitempty"`
 }
 
 // One actor per HTTP request. A read pulls at most one bounded fragment and
@@ -87,7 +89,7 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			fail("busy")
 			return
 		}
-		if r.Site != "workbuddy" || !validCLIUID(r.UID) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || r.Data != "" ||
+		if r.Site != "workbuddy" || !validCLIUID(r.UID) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || (kind != "cliopen" && r.Data != "") ||
 			(r.Profile != "" && !cliKey.MatchString(r.Profile)) || (kind == "clilogin" && r.Profile != r.Key) || (kind == "clicheck" && r.Profile != "") {
 			fail("invalid")
 			return
@@ -208,11 +210,16 @@ func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch
 	if err != nil {
 		return open.ID, cliReply{Code: "unavailable"}
 	}
-	p, err := launch(ctx, session, open.Profile)
+	options, ok := cliOpenOptions(open.Data)
+	if !ok {
+		return open.ID, cliReply{Code: "options"}
+	}
+	p, err := launch(context.WithValue(ctx, cliOptionsKey{}, options), session, open.Profile)
 	if err != nil {
 		return open.ID, cliReply{Code: "unavailable"}
 	}
 	defer p.close()
+	p.options = options
 	probe := kind != "cliopen"
 	if code := p.initialize(open.UID, open.Model, session, probe); code != "" {
 		return open.ID, cliReply{Code: code}
@@ -221,6 +228,7 @@ func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch
 	if probe {
 		return open.ID, ready
 	}
+	ready.Content = open.Data != ""
 	a.reply(open.ID, true, ready, "")
 	var body strings.Builder
 	var stream cliStream
