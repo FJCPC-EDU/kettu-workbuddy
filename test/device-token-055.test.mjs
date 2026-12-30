@@ -13,13 +13,13 @@ test('device token settings: rejects CLI results for desktop and accepts a match
     async start() {
       native.starts++
       native.running = true
-      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.16', pid: 1 }))
+      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.17', pid: 1 }))
       return null
     },
     async stop() { native.running = false; return null },
     async send(frame) {
       if (frame.type === 'info') {
-        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.1.5', version: '0.5.16', lanIps: [], allIps: [] })
+        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.1.5', version: '0.5.17', lanIps: [], allIps: [] })
         return null
       }
       if (frame.type === 'deviceTokenStatus') {
@@ -60,7 +60,7 @@ test('desktop SDK proof follows login, concurrent chat, renewal failure, expiry 
     let p
     const emit = message => Promise.resolve().then(() => p.emit('native.message', { message }))
     p = loadPlugin({ now: at, storage, prefs: { registerProviders: false, autoCheckin: false }, native: {
-      async start() { emit({ type: 'hello', version: '0.5.16', pid: 1 }) },
+      async start() { emit({ type: 'hello', version: '0.5.17', pid: 1 }) },
       async send(frame) {
         let result = {}
         if (frame.type === 'deviceToken') {

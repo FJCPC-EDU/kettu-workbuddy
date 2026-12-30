@@ -87,6 +87,132 @@ func TestCLIOnlyUsesCatalogAndTextFrames(t *testing.T) {
 	}
 }
 
+// Reconstruct the observed shape with invented names and content. No CLI
+// transcript, account data or actual tool names belong in the fixture.
+func cliInventory(t *testing.T, session, model string) string {
+	t.Helper()
+	names := make([]string, 71)
+	for i := range names {
+		names[i] = fmt.Sprintf("FixtureTool%d", i)
+	}
+	data, err := json.Marshal(map[string]any{
+		"type": "system", "subtype": "init", "uuid": session, "session_id": session,
+		"tools": names, "permissionMode": "dontAsk", "mcp_servers": []string{},
+		"model": model, "slash_commands": []string{"example"}, "output_style": "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestCLIInitInventoryAfterModelChange(t *testing.T) {
+	init := strings.Replace(fakeInit(fakeLogin), `"currentModelId":"deepseek-v4.1-flash"`, `"currentModelId":"other"`, 1)
+	selected := `{"type":"control_response","response":{"request_id":"model","subtype":"success","response":{"model":"deepseek-v4.1-flash","session_id":"sid"}}}`
+	frames := []string{selected, cliInventory(t, "sid", demoModel),
+		`{"type":"stream_event","session_id":"sid","event":{"type":"message_start","message":{"role":"assistant","content":[]}}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}`,
+	}
+	for i := 0; i < 12; i++ {
+		frames = append(frames, `{"type":"stream_event","session_id":"sid","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hidden"}}}`)
+	}
+	frames = append(frames,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"content_block_stop"}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"content_block_start","content_block":{"type":"text","text":""}}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"example"}}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"content_block_stop"}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}`,
+		`{"type":"stream_event","session_id":"sid","event":{"type":"message_stop"}}`,
+		`{"type":"assistant","session_id":"sid","message":{"content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"example"}],"stop_reason":"end_turn"}}`,
+		`{"type":"system","subtype":"usage_update","session_id":"sid","_meta":{"codebuddy.ai/turnUsage":{"scope":"turn","stage":{"source":"model"},"total":{"usage":{"input_tokens":9,"output_tokens":2}}}}}`,
+		`{"type":"result","session_id":"sid","subtype":"success","is_error":false,"result":"example","permission_denials":[],"_meta":{"codebuddy.ai/finishReason":"stop","codebuddy.ai/turnUsage":{"scope":"turn","stages":[{"source":"model"}]}}}`,
+	)
+	var in bytes.Buffer
+	p := cliPipe(&in, strings.NewReader(init+strings.Join(frames, "\n")), func() {})
+	if code := p.initialize(demoUID, demoModel, "sid", false); code != "" {
+		t.Fatal(code)
+	}
+	if code := p.send("sid", `[{"role":"user","content":"sample"}]`); code != "" {
+		t.Fatal(code)
+	}
+	var stream cliStream
+	if got := stream.read(p, "sid", demoModel); got != (cliReply{Text: "example"}) {
+		t.Fatalf("first read returned code %q", got.Code)
+	}
+	if got := stream.read(p, "sid", demoModel); !got.Done || got.Text != "" || got.Finish != "stop" || got.Usage == nil || got.Usage.Input != 9 {
+		t.Fatal("missing or duplicated terminal response")
+	}
+	if strings.Count(in.String(), "\n") != 3 || !strings.Contains(in.String(), `"set_model"`) {
+		t.Fatal("unexpected control or chat write")
+	}
+}
+
+func TestCLIInventoryDoesNotAuthorizeActivity(t *testing.T) {
+	init := cliInventory(t, "sid", demoModel)
+	validEnd := `{"type":"result","session_id":"sid","subtype":"success","is_error":false,"result":"unreachable"}`
+	// Even a valid result following a prohibited event must never be reached.
+	for _, tc := range []struct{ name, frames, code string }{
+		{"wrong session", cliInventory(t, "other", demoModel), "protocol"},
+		{"wrong model", cliInventory(t, "sid", "other"), "model"},
+		{"changed permission mode", strings.Replace(init, "dontAsk", "bypassPermissions", 1), "protocol"},
+		{"non-string descriptor", strings.Replace(init, `"FixtureTool0"`, `{"name":"action"}`, 1), "protocol"},
+		{"MCP descriptor", strings.Replace(init, "FixtureTool0", "mcp__example__action", 1), "tools"},
+		{"connected MCP", strings.Replace(init, `"mcp_servers":[]`, `"mcp_servers":[{}]`, 1), "tools"},
+		{"unavailable MCP", `{"type":"system","subtype":"init","mcp_servers_unavailable":[{}]}`, "tools"},
+		{"plugin", `{"type":"system","subtype":"init","plugins":[{}]}`, "tools"},
+		{"late inventory", init + "\n" + init, "protocol"},
+		{"non-init list", `{"type":"system","subtype":"status","tools":["FixtureTool"]}`, "tools"},
+		{"unexpected control", `{"type":"control_request","request":{"subtype":"unexpected"}}`, "tools"},
+		{"permission denial", `{"type":"result","session_id":"sid","subtype":"success","is_error":false,"result":"unreachable","permission_denials":[{"tool_input":"private"}]}`, "denied"},
+		{"tool result", `{"type":"user","message":{"content":[{"type":"tool_result"}]}}`, "tools"},
+		{"tool parent", `{"type":"assistant","parent_tool_use_id":"private"}`, "tools"},
+		{"tool block", `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}`, "tools"},
+		{"tool input", `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta"}}}`, "tools"},
+		{"tool stop", `{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}`, "tools"},
+		{"tool activity", `{"type":"system","subtype":"usage_update","_meta":{"codebuddy.ai/turnUsage":{"stage":{"source":"tool"}}}}`, "tools"},
+		{"tool cost", `{"type":"result","session_id":"sid","_meta":{"codebuddy.ai/turnUsage":{"stages":[{"source":"tool"}]}}}`, "tools"},
+		{"server-side tool", `{"type":"result","session_id":"sid","usage":{"server_tool_use":{"web_search_requests":1}}}`, "tools"},
+		{"truncated", init + "\n" + `{"type":"stream_event","event":{"type":"message_stop"}}`, "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := tc.frames
+			if tc.code != "incomplete" {
+				frames += "\n" + validEnd
+			}
+			var writes bytes.Buffer
+			p := cliPipe(&writes, strings.NewReader(frames), func() {})
+			got := new(cliStream).read(p, "sid", demoModel)
+			if got != (cliReply{Code: tc.code}) || writes.Len() != 0 {
+				t.Fatalf("want %q, got %q, writes=%d", tc.code, got.Code, writes.Len())
+			}
+		})
+	}
+}
+
+func TestCLIModelChangeMustMatchBeforePrompt(t *testing.T) {
+	init := strings.Replace(fakeInit(fakeLogin), `"currentModelId":"deepseek-v4.1-flash"`, `"currentModelId":"other"`, 1)
+	for _, tc := range []struct{ reply, code string }{
+		{`{"type":"control_response","response":{"request_id":"model","subtype":"success","response":{"model":"other","session_id":"sid"}}}`, "model"},
+		{`{"type":"control_response","response":{"request_id":"model","subtype":"success","response":{"model":"deepseek-v4.1-flash","session_id":"other"}}}`, "model"},
+		{`{"type":"control_request","request":{"subtype":"can_use_tool"}}`, "tools"},
+		{`{"type":"control_response","permission_denials":[{}]}`, "denied"},
+	} {
+		var in bytes.Buffer
+		p := cliPipe(&in, strings.NewReader(init+tc.reply), func() {})
+		if code := p.initialize(demoUID, demoModel, "sid", false); code != tc.code {
+			t.Fatalf("want %q got %q", tc.code, code)
+		}
+		if strings.Count(in.String(), "\n") != 2 || strings.Contains(in.String(), `"type":"user"`) {
+			t.Fatal("unexpected write")
+		}
+	}
+	var in bytes.Buffer
+	p := cliPipe(&in, strings.NewReader(init), func() {})
+	if p.initialize("other", demoModel, "sid", false) != "mismatch" || strings.Count(in.String(), "\n") != 1 {
+		t.Fatal("wrong account reached model selection")
+	}
+}
+
 func TestCLITurnResult(t *testing.T) {
 	frames := []string{
 		`{"type":"system","subtype":"mcp_status","event":"start","servers":[],"total_count":0}`,
@@ -211,6 +337,8 @@ assert.equal(process.env.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal')
 assert.equal(process.env.CODEBUDDY_AUTH_TOKEN, undefined)
 assert.deepEqual(require('node:fs').readdirSync('.'), [])
 assert.equal(get('--tools'), '')
+assert.equal(get('--permission-mode'), 'dontAsk')
+assert.ok(args.includes('--include-partial-messages') && args.includes('--strict-mcp-config'))
 assert.equal(get('--setting-sources'), '')
 assert.equal(JSON.parse(get('--settings')).disableAllHooks, true)
 assert.ok(args.includes('--no-session-persistence'))
@@ -228,6 +356,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   } else {
     assert.equal(frame.session_id, session)
     assert.equal(JSON.parse(frame.message.content)[0].content, '/login fixture-user-data')
+    emit({type:'system',subtype:'init',session_id:session,uuid:session,model:'model',permissionMode:'dontAsk',mcp_servers:[],tools:Array.from({length:71},(_,i)=>'FixtureTool'+i)})
+    emit({type:'stream_event',session_id:session,event:{type:'content_block_delta',delta:{type:'text_delta',text:'OK'}}})
     emit({type:'result',subtype:'success',is_error:false,session_id:session,result:'OK'})
   }
 })

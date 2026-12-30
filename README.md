@@ -1,9 +1,9 @@
-# kettu-workbuddy 0.5.16
+# kettu-workbuddy 0.5.17
 
 把腾讯 WorkBuddy 国内版和 WorkBuddy AI 国际版接入 Kettu。插件是社区实现，不代表腾讯或 WorkBuddy 官方。发布包包含 Windows x64 原生伴随程序，仓库源码可按下方步骤自行构建。设置页显示设备令牌状态和安装指引。
 
 
-## 0.5.16 用已登录的 Windows CLI 聊天
+## 0.5.17 用已登录的 Windows CLI 聊天
 
 没有安装 WorkBuddy 桌面端时，国内个人账号可选用已安装的官方 CodeBuddy CLI 处理本机文字聊天。默认关闭。此版本支持 Windows x64、`%ProgramFiles%\nodejs\node.exe` 和 Kettu 安装的 `%USERPROFILE%\.kettu\harnesses\codebuddy\2.192.0\node_modules\@tencent-ai\codebuddy-code`。插件不下载 CLI 或 SDK，也不接受自定义执行路径。
 
@@ -16,6 +16,10 @@
 仅支持纯文字。请每轮发送完整历史，最后一条为 user。CLI 收到的是按角色排列的文字对话，system、developer、user、assistant 内容以 JSON 文本随一次提问送入，无法提供原生 Chat API 的角色权限或仅凭 ID 续接。支持文本块及 `stream_options.include_usage`。不支持工具、文件、图片、结构化输出和 `max_tokens`、`temperature` 等生成选项，遇到这些内容会明确拒绝。可停用开关，或显式用 `/v1/chat/completions` 配合 `workbuddy:` 前缀走原身份。局域网、`/workbuddy` 与 `/u` 密钥路径、Responses、Messages、媒体、目录及后台任务继续使用原路径。
 
 本机通道禁用工具、插件、MCP、钩子、用户和项目设置、工作区上下文及会话持久化。最多 3 个并发进程，每轮至多 3 分钟，保留 25 秒响应头期限。输入和回复文字各限 4 MiB，最多 4096 条历史。CLI 成功终态和交付成功后才记账，取消和截断不补正常结束。离线回归见 `test/windows-cli.test.mjs` 和 `native/cmd/kettu-workbuddy/cli_test.go`，账号页合成预览可打开 `/?tab=accounts&cli=off`。
+
+CodeBuddy CLI 2.192.0 即使按 `--tools ""` 禁用内建工具，也可能在 `system.init.tools` 列出名称。0.5.17 在核对会话、模型、`dontAsk` 和空 MCP 列表后，仅把开头的名称清单当作描述。工具调用、权限拒绝、控制请求或插件活动仍会中止本轮。原有 CLI 身份与账号路由设置保持不变。
+
+在同一响应头期限内，流式请求等首段正文，非流式请求等完整结果。此时发现的鉴权、权限拒绝、额度或协议错误会直接返回相应 HTTP 错误。已提交的慢请求到达期限后继续读取同一会话。响应头发出后请检查 JSON 的 `error` 或 SSE 错误事件，流中途失败不会发送 `[DONE]`，也不会自动改用其他账号。
 
 ## 登录维护与账号页
 

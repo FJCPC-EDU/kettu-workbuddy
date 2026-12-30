@@ -1370,12 +1370,16 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
     heartbeat = setTimeout(ping, 10000)
     try {
       for (;;) {
-        const part = cli ? await cli.read() : await kettu.call('network.read', answer.upstreamHandle)
+        const part = cli ? await (answer.first || cli.read()) : await kettu.call('network.read', answer.upstreamHandle)
+        if (cli) {
+          answer.first = null
+          if (!part.done) cli.check() // The grant may have been revoked before the pump started.
+        }
         if (disconnected) throw wbErr('调用方已断开连接')
         const data = part && part.data || ''
         const done = !!(part && part.done)
         if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
-        if (!firstByte && data) {
+        if (!cli && !firstByte && data) {
           firstByte = true
           // First upstream bytes: tFirstByteMs is elapsed ms from the live row's startedAt.
           wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
@@ -1426,7 +1430,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
       // No error event once the caller is gone or the terminator already arrived.
       if (!disconnected && (responses || !state.terminal)) {
         const message = 'WorkBuddy 回答中断：' + wbScrubText(e.message, account)
-        const error = wbErrorResponse(502, message, { type: 'upstream_error' }).body
+        const error = cli ? wbCliFailure(e).body : wbErrorResponse(502, message, { type: 'upstream_error' }).body
         tail = responses ? (streaming ? responses.error(message) : error) : tail + (streaming ? 'data: ' + error + '\n\n' : error)
       }
       await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
@@ -1579,12 +1583,13 @@ async function wbForwardChat(event, body, control) {
     fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
     const answer = await wbForwardChatAttempt(event, body, control, target, contextStats)
     const parsed = wbJsonParse(answer.body || ''), error = parsed.ok && parsed.value && parsed.value.error
-    let refusal = !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
+    let refusal = useCLI ? control.cliRefusal : !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
     if (error && error.code === 'model-unavailable') refusal = { reason: 'model-unavailable', scope: 'model', until: 0, safe: true }
     if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
     if (useCLI) {
+      if (refusal) wbRouteBlock(a, target.model, refusal).catch(() => {})
       if (answer.more) wbForwardStats.lastError = ''
       else wbForwardCountFailure(control.live)
       return answer
@@ -1920,6 +1925,9 @@ async function wbForwardRequest(event) {
   // listener. Late opens are explicitly closed once their headers arrive.
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => {
+      // Once the CLI accepted the input, preserve slow replies past the header
+      // budget. Its in-flight read stays owned by the deferred response pump.
+      if (control.releaseCliHeaders) { control.releaseCliHeaders(); return }
       control.cancelled = true
       if (control.cliJob) control.cliJob.close()
       if (control.handle) kettu.call('network.close', control.handle).catch(() => {})

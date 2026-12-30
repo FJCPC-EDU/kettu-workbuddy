@@ -45,10 +45,13 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 	}
 	for p.output.Scan() {
 		var frame struct {
-			Type     string   `json:"type"`
-			Subtype  string   `json:"subtype"`
-			Event    string   `json:"event"`
-			Servers  []string `json:"servers"`
+			Type     string            `json:"type"`
+			Subtype  string            `json:"subtype"`
+			Event    string            `json:"event"`
+			Servers  []string          `json:"servers"`
+			Count    int               `json:"total_count"`
+			Total    int               `json:"total"`
+			Denials  []json.RawMessage `json:"permission_denials"`
 			Response struct {
 				ID      string     `json:"request_id"`
 				Subtype string     `json:"subtype"`
@@ -58,7 +61,10 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 		if json.Unmarshal(p.output.Bytes(), &frame) != nil {
 			break
 		}
-		if frame.Type == "system" && frame.Subtype == "mcp_status" && (frame.Event == "server" || len(frame.Servers) > 0) {
+		if len(frame.Denials) > 0 {
+			return cliControl{}, "denied"
+		}
+		if frame.Type == "system" && frame.Subtype == "mcp_status" && (frame.Event == "server" || len(frame.Servers) > 0 || frame.Count != 0 || frame.Total != 0) {
 			return cliControl{}, "tools"
 		}
 		if frame.Type == "system" && (frame.Subtype == "mcp_status" || frame.Subtype == "keepalive" || frame.Subtype == "status") {
@@ -102,7 +108,10 @@ func (p *cliProcess) initialize(uid, model, session string, probe bool) string {
 			return ""
 		}
 		selected, code := p.control("model", map[string]any{"subtype": "set_model", "session_id": session, "model": m.ID})
-		if code == "" && selected.Model == model && selected.Session == session {
+		if code != "" {
+			return code
+		}
+		if selected.Model == model && selected.Session == session {
 			return ""
 		}
 		return "model"

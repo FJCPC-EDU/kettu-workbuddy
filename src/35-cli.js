@@ -16,6 +16,9 @@ const WB_CLI_FAILURES = {
   store: [503, '无法读取或保存本机 CLI 绑定，请稍后重试。'],
   invalid: [400, '本机 CLI 需要完整的纯文字消息历史，并以用户消息结束。'],
   tools: [400, '本机 CLI 仅支持纯文字聊天，不支持工具、附件或生成参数。请显式使用 /v1/chat/completions 或停用本机 CLI。'],
+  activity: [502, '本机 CLI 返回了禁止的工具活动或控制请求，本轮已停止。'],
+  denied: [403, '本机 CLI 拒绝了工具权限请求，本轮已停止。'],
+  model_changed: [502, '本机 CLI 响应模型与所选模型不一致。'],
   model: [400, '所选模型在当前本机 CLI 会话中不可用。'],
   size: [413, '本机 CLI 消息或回答超过大小限制。'],
   busy: [503, '本机 CLI 正忙，请稍后重试。'],
@@ -33,6 +36,13 @@ function wbCliError(code) {
   if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(WB_CLI_FAILURES, code)) code = 'failed'
   const [status, message] = WB_CLI_FAILURES[code]
   return wbErr(message, { status, cliCode: code })
+}
+
+function wbCliFailure(error) {
+  const meta = { code: 'windows_cli_' + error.cliCode }
+  if (error.status >= 500 || error.cliCode === 'denied') meta.type = 'upstream_error'
+  if (error.status === 429) meta.type = 'rate_limit_error'
+  return wbErrorResponse(error.status, error.message, meta)
 }
 
 function wbCliEligible(a) {
@@ -86,6 +96,10 @@ async function wbCliCall(type, fields, timeout) {
   try { value = await wbNativeRequest(type, fields, timeout) }
   catch (e) { throw wbCliError(e.code === 'native_timeout' ? 'timeout' : 'unavailable') }
   if (!value || typeof value !== 'object') throw wbCliError('protocol')
+  // The client payload has its own validation. A forbidden activity in an
+  // otherwise valid CLI conversation is a failure of that conversation.
+  if (value.code === 'tools' && type !== 'cliSend') throw wbCliError('activity')
+  if (value.code === 'model' && type === 'cliRead') throw wbCliError('model_changed')
   if (value.code) throw wbCliError(value.code)
   if (type !== 'cliRead' && value.ready !== true) throw wbCliError('protocol')
   return value
@@ -183,7 +197,7 @@ function wbCliUsage(u) {
   return usage
 }
 
-function wbCliStream(key, binding, model, id, includeUsage) {
+function wbCliStream(key, binding, model, id, streaming, includeUsage, live) {
   const base = { id: 'chatcmpl-' + id, created: Math.floor(Date.now() / 1000), object: 'chat.completion.chunk', model }
   const frame = (delta, finish) => 'data: ' + JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] }) + '\n\n'
   let closed = false, bytes = 0
@@ -197,25 +211,33 @@ function wbCliStream(key, binding, model, id, includeUsage) {
       wbCliCancel(key)
     },
     async read() {
-      job.check()
-      const part = await wbCliCall('cliRead', { key }, 185000)
-      job.check()
-      if (part.done === true) {
-        if (!bytes || !['stop', 'length', 'content_filter'].includes(part.finish)) throw wbCliError('incomplete')
-        closed = true
-        wbCliActive.delete(key)
-        let data = frame({}, part.finish)
-        const usage = wbCliUsage(part.usage)
-        if (usage && includeUsage) {
-          data += 'data: ' + JSON.stringify({ ...base, choices: [], usage }) + '\n\n'
+      // JSON cannot be delivered until the CLI confirms the whole reply.
+      const text = []
+      for (;;) {
+        job.check()
+        const part = await wbCliCall('cliRead', { key }, 185000)
+        job.check()
+        if (part.done === true) {
+          if (!bytes || !['stop', 'length', 'content_filter'].includes(part.finish)) throw wbCliError('incomplete')
+          closed = true
+          wbCliActive.delete(key)
+          let data = frame(streaming ? {} : { role: 'assistant', content: text.join('') }, part.finish)
+          const usage = wbCliUsage(part.usage)
+          if (usage && (!streaming || includeUsage)) {
+            data += 'data: ' + JSON.stringify({ ...base, choices: [], usage }) + '\n\n'
+          }
+          data += 'data: [DONE]\n\n'
+          if (!streaming && wbTextOverLimit(data, WB_FORWARD_MAX_UPSTREAM)) throw wbCliError('size')
+          return { data, done: true, usage, credits: part.credits }
         }
-        return { data: data + 'data: [DONE]\n\n', done: true, usage, credits: part.credits }
+        if (typeof part.text !== 'string' || !part.text) throw wbCliError('incomplete')
+        const first = !bytes
+        if (first) wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
+        bytes += wbForwardBytes(part.text)
+        if (bytes > WB_FORWARD_MAX_BODY) throw wbCliError('size')
+        if (streaming) return { data: frame(first ? { role: 'assistant', content: part.text } : { content: part.text }, null), done: false }
+        text.push(part.text)
       }
-      if (typeof part.text !== 'string' || !part.text) throw wbCliError('incomplete')
-      const delta = bytes ? { content: part.text } : { role: 'assistant', content: part.text }
-      bytes += wbForwardBytes(part.text)
-      if (bytes > WB_FORWARD_MAX_BODY) throw wbCliError('size')
-      return { data: frame(delta, null), done: false }
     },
   }
   wbCliActive.set(key, job)
@@ -245,7 +267,8 @@ async function wbCliChat(event, body, control, target) {
       try { await wbNativeStart() } catch (e) { throw wbCliError('unavailable') }
       wbForwardCheck(control)
     }
-    control.cliJob = job = wbCliStream(key, binding, model, messageId, body.stream === false || body.stream_options?.include_usage)
+    const streaming = body.stream !== false
+    control.cliJob = job = wbCliStream(key, binding, model, messageId, streaming, body.stream_options?.include_usage, control.live)
     await wbCliCall('cliOpen', { key, site: account.site, uid: account.uid, model }, 20000)
     job.check()
     wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) }, account)
@@ -260,14 +283,24 @@ async function wbCliChat(event, body, control, target) {
     await wbCliCall('cliSend', { key, data: parts[parts.length - 1] })
     job.check()
     wbForwardCheck(control)
+    // A successful stdin write says nothing about the response. Wait for the
+    // first deliverable SSE text or complete JSON, within the shared deadline.
+    // If it takes longer the pump inherits the same read, without replay.
+    wbLiveUpdate(control.live, { stage: 'response' }, account)
+    const first = job.read()
+    const deadline = new Promise(resolve => { control.releaseCliHeaders = resolve })
+    try { await Promise.race([first, deadline]) }
+    finally { control.releaseCliHeaders = null }
+    wbForwardCheck(control)
     wbCliStatus.set(account.id, 'verified')
-    wbLiveUpdate(control.live, { stage: 'response', status: 200 }, account)
-    return wbForwardRespond(event, { more: body.stream !== false, cli: job }, account, messageId, wbSite(account.site), model, control.live)
+    wbLiveUpdate(control.live, { status: 200 }, account)
+    return wbForwardRespond(event, { more: streaming, cli: job, first }, account, messageId, wbSite(account.site), model, control.live)
   } catch (e) {
     if (job) job.close()
     const error = wbCliError(control.cancelled ? 'timeout' : e.cliCode)
     if (job && !control.cancelled) wbCliStatus.set(account.id, error.cliCode)
     wbForwardStats.lastError = error.message
-    return wbErrorResponse(error.status, error.message, { code: 'windows_cli_' + error.cliCode })
+    control.cliRefusal = wbCliRefusal(error.cliCode)
+    return wbCliFailure(error)
   }
 }

@@ -26,7 +26,7 @@ import (
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.16"
+const version = "0.5.17"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).

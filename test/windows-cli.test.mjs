@@ -37,10 +37,10 @@ async function fixture({ accounts = [owner, peer], routing = { mode: 'smart' }, 
     open: async () => ({ status: 200, handle: 'direct' }),
     read: async () => ({ done: true, data: 'data: {"choices":[{"delta":{"content":"direct"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' }),
     native: {
-      async start() { emit({ type: 'hello', version: '0.5.16', pid: 1 }) },
+      async start() { emit({ type: 'hello', version: '0.5.17', pid: 1 }) },
       async send(frame) {
         const { type, key, uid, id } = frame
-        if (type === 'info') return reply(id, { version: '0.5.16', os: 'windows', arch: 'amd64' })
+        if (type === 'info') return reply(id, { version: '0.5.17', os: 'windows', arch: 'amd64' })
         if (!type.startsWith('cli')) return reply(id, {})
         if (type === 'cliOpen' || type === 'cliCheck') {
           if (!native.uid || uid !== native.uid) return reply(id, { code: native.uid ? 'mismatch' : 'login', raw: 'private-upstream' })
@@ -291,20 +291,90 @@ test('a failed CLI stream has no success terminator, no accounting and no direct
   assert.equal(p.active.size, 0)
 })
 
-test('JSON failure keeps a sanitized error and structured quota only affects later selection', async () => {
+test('the first CLI read can fail before JSON or SSE headers without a direct replay', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  const cases = [
+    ['tools', 502, 'activity'], ['denied', 403, 'denied'], ['model', 502, 'model_changed'],
+    ['login', 401, 'login'], ['protocol', 502, 'protocol'], ['incomplete', 502, 'incomplete'],
+  ]
+  for (const [code, status, label] of cases) {
+    p.native.answer = () => [{ code, detail: 'private-upstream' }]
+    for (const stream of [true, false]) {
+      const res = await req(p, label + stream, { stream })
+      assert.equal(res.status, status)
+      assert.equal(res.headers['content-type'], 'application/json')
+      assert.ok(!res.more)
+      assert.equal(JSON.parse(res.body).error.code, 'windows_cli_' + label)
+      assert.doesNotMatch(res.body, /private-upstream|private-question/)
+    }
+  }
+  const rows = await done(p, cases.length * 2)
+  assert.equal(p.sent.length, cases.length * 2)
+  assert.ok(rows.every(r => r.accountId === owner.id && r.status !== 200 && r.state === 'failed' && r.routing.attempts.length === 1))
+  assert.doesNotMatch(JSON.stringify([rows, p.logs, p.posted]), /private-upstream|private-question/)
+  assert.equal(p.writes.length + p.finishes.length + p.requests.length + p.active.size, 0)
+  assert.equal((await snapshot(p)).creditUsage.total, 0)
+})
+
+test('JSON failure after partial text returns the quota status and only affects later selection', async () => {
   const p = await fixture()
   await configure(p, owner.id)
   p.native.answer = () => [{ text: 'private-start' }, { code: 'quota', detail: 'private-upstream' }]
-  await req(p, 'quota', { stream: false })
-  await done(p)
-  assert.match(JSON.parse(output(p, 'quota')).error.message, /额度/)
-  assert.doesNotMatch(output(p, 'quota'), /private-start|private-upstream/)
+  const answer = await req(p, 'quota', { stream: false })
+  const [row] = await done(p)
+  assert.equal(answer.status, 429)
+  assert.equal(row.status, 429)
+  assert.equal(row.routing.attempts[0].reason, 'model-quota')
+  assert.match(JSON.parse(answer.body).error.message, /额度/)
+  assert.doesNotMatch(answer.body, /private-start|private-upstream/)
+  assert.equal(output(p, 'quota'), '')
   assert.deepEqual(p.requests, [])
   await req(p, 'new')
   const [next] = await done(p, 2)
   assert.equal(next.accountId, peer.id)
   assert.equal(next.routing.skips[0].reason, 'model-quota')
   assert.equal(p.sent.length, 1)
+})
+
+test('the shared header deadline transfers a pending read to the pump exactly once', async () => {
+  for (const stream of [true, false]) {
+    const p = await fixture({ timeoutCap: 1500, instrument: code => code.replace('const WB_FORWARD_DEADLINE = 25000', 'const WB_FORWARD_DEADLINE = 75') })
+    await configure(p, owner.id)
+    let release
+    p.native.read = entry => new Promise(resolve => { release = () => resolve(entry.parts.shift()) })
+    const answer = await req(p, 'slow', { stream })
+    assert.equal(answer.status, 200)
+    assert.equal(answer.more, true)
+    assert.equal(types(p).filter(t => t === 'cliRead').length, 1)
+    assert.equal(p.writes.length, 0)
+    p.native.read = null
+    release()
+    const [row] = await done(p)
+    assert.equal(row.state, 'done')
+    assert.equal(p.sent.length, 1)
+    assert.equal(types(p).filter(t => t === 'cliRead').length, 3)
+    const text = output(p, 'slow')
+    if (stream) assert.equal(text.split('[DONE]').length, 2)
+    else assert.equal(JSON.parse(text).choices[0].message.content, '保密🙂')
+    assert.equal((await snapshot(p)).creditUsage.total, 0.25)
+  }
+})
+
+test('late permission denial interrupts SSE without a success terminator or credit', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  p.native.answer = () => [{ text: 'partial' }, { code: 'denied', detail: 'private-upstream' }]
+  const res = await req(p, 'deny', { stream: true })
+  assert.equal(res.status, 200)
+  const [row] = await done(p)
+  assert.equal(row.status, 200)
+  assert.equal(row.state, 'failed')
+  const body = output(p, 'deny')
+  assert.match(body, /windows_cli_denied/)
+  assert.doesNotMatch(body, /\[DONE\]|private-upstream|"finish_reason":"stop"/)
+  assert.equal((await snapshot(p)).creditUsage.total, 0)
+  assert.equal(p.requests.length, 0)
 })
 
 test('expired header deadline cancels a pending open and will not send a delayed prompt', async () => {
@@ -330,10 +400,11 @@ test('stopping an in-flight grant invalidates late CLI output and frees the smar
   await configure(p, owner.id)
   let release
   p.native.read = () => new Promise(resolve => { release = resolve })
-  await req(p, 'cancel')
+  const pending = req(p, 'cancel')
   await p.waitFor(() => release)
   await configure(p, owner.id, false)
   release({ text: 'private-late' })
+  assert.equal((await pending).status, 502)
   const [row] = await done(p)
   assert.equal(row.state, 'failed')
   assert.doesNotMatch(output(p, 'cancel'), /private-late|\[DONE\]/)
@@ -342,6 +413,21 @@ test('stopping an in-flight grant invalidates late CLI output and frees the smar
   await req(p, 'ordinary')
   assert.equal((await done(p, 2))[0].localCLI, undefined)
   assert.equal(p.requests.filter(x => x.open).length, 1)
+})
+
+test('disabling after the first read and before the pump prevents delivery of prefetched text', async () => {
+  const p = await fixture({ accounts: [owner] })
+  await configure(p, owner.id)
+  p.native.answer = () => [{ text: 'private-buffered' }, end]
+  const answer = await req(p, 'buffered', { stream: true })
+  assert.equal(answer.status, 200)
+  assert.equal(p.writes.length, 0)
+  await configure(p, owner.id, false)
+  const [row] = await done(p)
+  assert.equal(row.state, 'failed')
+  assert.doesNotMatch(output(p, 'buffered'), /private-buffered|\[DONE\]/)
+  assert.equal(types(p).filter(t => t === 'cliRead').length, 1)
+  assert.equal(p.active.size, 0)
 })
 
 test('a downstream disconnect stops the child and never exposes the write error', async () => {
