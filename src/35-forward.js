@@ -1217,7 +1217,10 @@ function wbJoinChunk(state, chunk) {
 function wbJoinFinish(state, model, ids) {
   const message = { role: 'assistant', content: ids?.localCLI ? state.content : wbUnsaid(state.content) }
   if (state.reasoning) message.reasoning_content = state.reasoning
-  if (state.toolCalls.size) message.tool_calls = [...state.toolCalls.values()]
+  if (state.toolCalls.size) {
+    message.tool_calls = [...state.toolCalls.values()]
+    if (ids?.localCLI && !state.content) message.content = null
+  }
   return {
     id: 'chatcmpl-' + String(ids && ids.messageId ? ids.messageId : ''),
     object: 'chat.completion',

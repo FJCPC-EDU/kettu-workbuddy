@@ -221,31 +221,24 @@ async function wbCliConfigure(id, enabled, independent = false) {
   } finally { wbCliChanging.delete(id) }
 }
 
-// Validate before any conversion that could fetch an image, strip a tool call
-// or quietly ignore OpenAI options that the session protocol cannot represent.
-function wbCliText(body, model) {
-  const only = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every(k => keys.includes(k))
+// Keep the original text wire format for ordinary chat and older companions.
+function wbCliText(body, model, plan = {}) {
   if (typeof body.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw wbCliError('model')
-  if (!only(body, ['model', 'messages', 'conversation_id', 'user', 'stream', 'stream_options', 'n', 'tools', 'tool_choice', 'parallel_tool_calls', 'response_format']) ||
-      (body.stream !== undefined && typeof body.stream !== 'boolean') ||
-      (body.stream_options != null && (!only(body.stream_options, ['include_usage']) || typeof body.stream_options.include_usage !== 'boolean')) ||
-      (body.n != null && body.n !== 1) || (body.tools != null && (!Array.isArray(body.tools) || body.tools.length)) ||
-      (body.tool_choice != null && body.tool_choice !== 'none') || (body.parallel_tool_calls != null && body.parallel_tool_calls !== false) ||
-      (body.response_format != null && (!only(body.response_format, ['type']) || body.response_format.type !== 'text'))) throw wbCliError('tools')
-  if (body.messages.length > 4096) throw wbCliError('size')
-  const messages = body.messages.map(m => {
-    if (!only(m, ['role', 'content']) || !['system', 'developer', 'user', 'assistant'].includes(m.role)) throw wbCliError('tools')
-    const content = !Array.isArray(m.content) ? m.content : m.content.map(block => {
-      if (!only(block, ['type', 'text']) || block.type !== 'text' || typeof block.text !== 'string') throw wbCliError('tools')
-      return block.text
-    }).join('')
-    if (typeof content !== 'string') throw wbCliError('tools')
-    return { role: m.role, content }
-  })
-  const last = messages[messages.length - 1]
-  if (last.role !== 'user' || !last.content.trim()) throw wbCliError('invalid')
-  const payload = JSON.stringify(messages)
-  if (wbForwardBytes(payload) > WB_FORWARD_MAX_BODY) throw wbCliError('size')
+  if (body.temperature != null || body.top_p != null) throw wbCliError('sampling')
+  if (!wbCliOnlyKeys(body, ['model', 'messages', 'conversation_id', 'user', 'stream', 'stream_options', 'n', 'tools', 'tool_choice',
+        'parallel_tool_calls', 'response_format', 'max_tokens', 'max_completion_tokens', 'reasoning_effort', 'reasoning',
+        'temperature', 'top_p', 'stop']) || body.stop != null ||
+      (body.stream != null && typeof body.stream !== 'boolean') || (body.n != null && body.n !== 1) ||
+      (body.stream_options != null && (!wbCliOnlyKeys(body.stream_options, ['include_usage']) ||
+        (body.stream_options.include_usage != null && typeof body.stream_options.include_usage !== 'boolean'))) ||
+      (body.parallel_tool_calls != null && typeof body.parallel_tool_calls !== 'boolean') ||
+      (body.response_format != null && (!wbCliOnlyKeys(body.response_format, ['type']) || body.response_format.type !== 'text'))) throw wbCliError('options')
+  const tools = wbCliFunctions(body, plan)
+  const messages = wbCliHistory(body.messages, plan)
+  const rich = !!(tools.length || plan.ids.size || messages.some(m => m.name || Array.isArray(m.content)))
+  plan.open = wbCliOptions(body, rich, plan)
+  const payload = JSON.stringify(rich ? { messages, tools } : messages)
+  if (wbTextOverLimit(payload, WB_FORWARD_MAX_BODY)) throw wbCliError('size')
   return payload
 }
 
@@ -262,7 +255,7 @@ function wbCliUsage(u) {
   return usage
 }
 
-function wbCliStream(key, binding, model, id, streaming, includeUsage, live) {
+function wbCliStream(key, binding, model, id, streaming, includeUsage, live, plan = {}) {
   const base = { id: 'chatcmpl-' + id, created: Math.floor(Date.now() / 1000), object: 'chat.completion.chunk', model }
   const frame = (delta, finish) => 'data: ' + JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] }) + '\n\n'
   let closed = false, complete = false, bytes = 0
@@ -277,29 +270,39 @@ function wbCliStream(key, binding, model, id, streaming, includeUsage, live) {
     },
     async read() {
       // JSON cannot be delivered until the CLI confirms the whole reply.
-      const text = []
+      const text = [], calls = []
+      const sentRole = streaming && bytes > 0
       for (;;) {
         job.check()
         const part = await wbCliCall('cliRead', { key }, 185000)
         job.check()
         if (part.done === true) {
-          if (!bytes || !['stop', 'length', 'content_filter'].includes(part.finish)) throw wbCliError('incomplete')
-          complete = true
-          let data = frame(streaming ? {} : { role: 'assistant', content: text.join('') }, part.finish)
+          if (part.text != null || part.call != null) throw wbCliError('protocol')
+          if (plan.required && !calls.length) throw wbCliError('choice')
+          if (!bytes || (calls.length ? part.finish !== 'tool_calls' : !['stop', 'length', 'content_filter'].includes(part.finish))) throw wbCliError('incomplete')
+          let data = calls.length ? wbCliCallFrames(calls, frame, text.join(''), sentRole)
+            : frame(streaming ? {} : { role: 'assistant', content: text.join('') }, part.finish)
           const usage = wbCliUsage(part.usage)
           if (usage && (!streaming || includeUsage)) {
             data += 'data: ' + JSON.stringify({ ...base, choices: [], usage }) + '\n\n'
           }
           data += 'data: [DONE]\n\n'
-          if (!streaming && wbTextOverLimit(data, WB_FORWARD_MAX_UPSTREAM)) throw wbCliError('size')
+          if (wbTextOverLimit(data, WB_FORWARD_MAX_UPSTREAM)) throw wbCliError('size')
+          complete = true
           return { data, done: true, usage, credits: part.credits }
         }
-        if (typeof part.text !== 'string' || !part.text) throw wbCliError('incomplete')
         const first = !bytes
         if (first) wbLiveUpdate(live, { tFirstByteMs: wbLiveElapsedMs(live) })
+        if (part.call != null) {
+          if (part.text != null) throw wbCliError('protocol')
+          bytes += wbCliCallChunk(part.call, calls, plan)
+          if (bytes > WB_FORWARD_MAX_BODY) throw wbCliError('size')
+          continue
+        }
+        if (calls.length || typeof part.text !== 'string' || !part.text) throw wbCliError('incomplete')
         bytes += wbForwardBytes(part.text)
         if (bytes > WB_FORWARD_MAX_BODY) throw wbCliError('size')
-        if (streaming) return { data: frame(first ? { role: 'assistant', content: part.text } : { content: part.text }, null), done: false }
+        if (streaming && !plan.required) return { data: frame(first ? { role: 'assistant', content: part.text } : { content: part.text }, null), done: false }
         text.push(part.text)
       }
     },
@@ -320,7 +323,8 @@ async function wbCliChat(event, body, control, target) {
   let job
   try {
     wbLiveUpdate(control.live, { localCLI: true }, account)
-    const payload = wbCliText(body, model)
+    const plan = {}
+    const payload = wbCliText(body, model, plan)
     if (target.siteId !== 'workbuddy' || !wbCliMatches(binding, account)) throw wbCliError('changed')
     await wbCliVerify(binding, model)
     const key = await wbRandomHex(32), messageId = await wbRandomHex(32)
@@ -331,9 +335,15 @@ async function wbCliChat(event, body, control, target) {
       try { await wbNativeStart() } catch (e) { throw wbCliError('unavailable') }
       wbForwardCheck(control)
     }
+    // The released text-only companions reject any cliOpen data. If this
+    // process has already identified one, fail before starting a CLI child.
+    const legacy = !wbNative.net.restored && /^0\.5\.1[6-9]$/.test(wbNative.net.version)
+    if (legacy && (plan.open.rich || plan.open.maxTokens || plan.open.effort)) throw wbCliError('legacy')
+    const options = legacy ? {} : { data: JSON.stringify(plan.open) }
     const streaming = body.stream !== false
-    control.cliJob = job = wbCliStream(key, binding, model, messageId, streaming, body.stream_options?.include_usage, control.live)
-    await wbCliCall('cliOpen', { key, site: account.site, uid: account.uid, model, ...wbCliProfile(binding) }, 20000)
+    control.cliJob = job = wbCliStream(key, binding, model, messageId, streaming, body.stream_options?.include_usage, control.live, plan)
+    const opened = await wbCliCall('cliOpen', { key, site: account.site, uid: account.uid, model, ...wbCliProfile(binding), ...options }, 20000)
+    if (!legacy && opened.content !== true) throw wbCliError('legacy')
     job.check()
     wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) }, account)
     const parts = wbForwardSplitParts(payload)
@@ -346,7 +356,9 @@ async function wbCliChat(event, body, control, target) {
     wbForwardCheck(control)
     // A normal request may have claimed the turn while the CLI initialized.
     if (target.cliRoute) wbClaimCliTurn(control.live, target.cliRoute)
-    await wbCliCall('cliSend', { key, data: parts[parts.length - 1] })
+    // The SDK registration handshake can outlast a regular native request.
+    // The outer 25-second timer still covers open, registration and send.
+    await wbCliCall('cliSend', { key, data: parts[parts.length - 1] }, plan.open.tools ? WB_FORWARD_DEADLINE : undefined)
     job.check()
     wbForwardCheck(control)
     // A successful stdin write says nothing about the response. Wait for the
@@ -360,7 +372,8 @@ async function wbCliChat(event, body, control, target) {
     wbForwardCheck(control)
     wbCliStatus.set(binding.revision, 'verified')
     wbLiveUpdate(control.live, { status: 200 }, account)
-    return wbForwardRespond(event, { more: streaming, cli: job, first }, account, messageId, wbSite(account.site), model, control.live)
+    const responses = control.responses ? wbResponsesOutput(model, messageId, streaming, new Map()) : null
+    return wbForwardRespond(event, { more: streaming, cli: job, first }, account, messageId, wbSite(account.site), model, control.live, responses)
   } catch (e) {
     if (job) job.close()
     const error = wbCliError(control.cancelled ? 'timeout' : e.cliCode)

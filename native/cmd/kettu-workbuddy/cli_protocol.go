@@ -41,10 +41,11 @@ func (a *cliAccount) verify(uid, environment string) string {
 }
 
 type cliControl struct {
-	Account     *cliAccount `json:"account"`
-	Userinfo    *cliAccount `json:"userinfo"`
-	Success     bool        `json:"success"`
-	Environment string      `json:"environment"`
+	SDK         *cliSDKConfig `json:"sdkMcpServers"`
+	Account     *cliAccount   `json:"account"`
+	Userinfo    *cliAccount   `json:"userinfo"`
+	Success     bool          `json:"success"`
+	Environment string        `json:"environment"`
 	Models      []struct {
 		ID string `json:"id"`
 	} `json:"models"`
@@ -84,6 +85,20 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 		if len(frame.Denials) > 0 {
 			return cliControl{}, "denied"
 		}
+		if id == "functions" && p.bridge != nil && (frame.Type == "control_request" || (frame.Type == "system" && frame.Subtype == "mcp_status")) {
+			var f cliFrame
+			if json.Unmarshal(p.output.Bytes(), &f) != nil {
+				return cliControl{}, "protocol"
+			}
+			if f.Type == "control_request" {
+				if code := p.sdkRequest(&f, false); code != "" {
+					return cliControl{}, code
+				}
+			} else if !p.bridge.validStatus(&f) {
+				return cliControl{}, "tools"
+			}
+			continue
+		}
 		if frame.Type == "system" && frame.Subtype == "mcp_status" && (frame.Event == "server" || len(frame.Servers) > 0 || frame.Count != 0 || frame.Total != 0) {
 			return cliControl{}, "tools"
 		}
@@ -121,7 +136,7 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 func (p *cliProcess) initControl(probe bool) (cliControl, string) {
 	return p.control("init", map[string]any{
 		"subtype": "initialize", "environment": "internal", "hasPrompt": !probe,
-		"systemPrompt": cliPrompt, "hooks": map[string]any{}, "sdkMcpServers": []string{}, "agents": map[string]any{},
+		"systemPrompt": p.options.prompt(), "hooks": map[string]any{}, "sdkMcpServers": []string{}, "agents": map[string]any{},
 	})
 }
 
@@ -178,6 +193,9 @@ type cliMessage struct {
 }
 
 func (p *cliProcess) send(session, body string) string {
+	if p.options.Rich {
+		return p.sendContent(session, body)
+	}
 	var messages []cliMessage
 	d := json.NewDecoder(strings.NewReader(body))
 	d.DisallowUnknownFields()

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -72,6 +73,7 @@ func cliEnvironment(node string) []string {
 		"CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS=1", "CODEBUDDY_CODE_DISABLE_FILE_CHECKPOINTING=1",
 		"CODEBUDDY_DISABLE_BUILTIN_SUBAGENTS=1", "CODEBUDDY_DISABLE_FORK_SUBAGENT=1",
 		"CODEBUDDY_DISABLE_AUTO_MEMORY=1", "CODEBUDDY_CODE_DISABLE_AUTO_MEMORY=1",
+		"CODEBUDDY_DISABLE_PARENT_MEMORY=1", "CODEBUDDY_MEMORY_ENABLED=0", "CODEBUDDY_TEAM_MEMORY_ENABLED=0",
 		"CODEBUDDY_MEMORY_EXTRACTION_DISABLED=1", "CODEBUDDY_MEMORY_RELEVANCE_DISABLED=1",
 		"CODEBUDDY_PROMPT_SUGGESTION_DISABLED=1", "CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY=1",
 		"CODEBUDDY_DISABLE_FILE_LOGS=1", "CODEBUDDY_DISABLE_TRACE_COLLECTOR=1",
@@ -86,26 +88,58 @@ func cliEnvironment(node string) []string {
 	return env
 }
 
-// All arguments are constants, installation paths, or a locally generated UUID.
+// No caller strings, tool definitions or history in the process arguments.
 // The SDK's requestTimeoutMs flag is not supported in this CLI version.
 func cliArgs(bin, session string) []string {
-	return []string{bin, "--print", "--input-format", "stream-json", "--output-format", "stream-json",
+	return (cliOptions{}).args(bin, session)
+}
+
+func (o cliOptions) args(bin, session string) []string {
+	settings := map[string]any{"disableAllHooks": true, "enabledPlugins": map[string]bool{},
+		"autoCompactEnabled": false, "enableModelRequestedCompact": false}
+	tools, sources := "", ""
+	if o.Version == 1 {
+		// SDK settingSources: [] maps to the explicit "none" sentinel.
+		sources = "none"
+	}
+	if o.Tools {
+		// A single per-process SDK server. Unlike a list of function names,
+		// the documented per-server rule stays small on Windows.
+		tools = cliMCPPrefix + "*"
+		settings["deferToolLoading"] = false
+	} else {
+		settings["permissions"] = map[string]any{"deny": []string{"*"}}
+	}
+	if o.Effort == "none" {
+		settings["alwaysThinkingEnabled"] = false
+	}
+	config, _ := json.Marshal(settings)
+	args := []string{bin, "--print", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--include-partial-messages", "--session-id", session, "--agent", "cli",
-		"--tools", "", "--permission-mode", "dontAsk", "--max-turns", "1",
-		"--setting-sources", "", "--settings", `{"disableAllHooks":true,"permissions":{"deny":["*"]},"autoCompactEnabled":false,"enableModelRequestedCompact":false}`,
+		"--tools", tools, "--permission-mode", "dontAsk", "--max-turns", "1",
+		"--setting-sources", sources, "--settings", string(config),
 		"--strict-mcp-config", "--no-plugin-management", "--no-session-persistence", "--no-orphans"}
+	if o.Tools {
+		args = append(args, "--allowedTools", tools)
+	}
+	if o.Effort != "" && o.Effort != "none" {
+		args = append(args, "--effort", o.Effort)
+	}
+	return args
 }
 
 type cliProcess struct {
-	input  *json.Encoder
-	output *bufio.Scanner
-	close  func()
+	input   *json.Encoder
+	output  *bufio.Scanner
+	close   func()
+	options cliOptions
+	bridge  *cliBridge
 }
 
 func cliPipe(in io.Writer, out io.Reader, close func()) *cliProcess {
 	scan := bufio.NewScanner(io.LimitReader(out, 32<<20))
 	scan.Buffer(make([]byte, 64<<10), 8<<20)
-	return &cliProcess{json.NewEncoder(in), scan, close}
+	return &cliProcess{input: json.NewEncoder(in), output: scan, close: close}
 }
 
 // Kettu gives the companion its own persistent working directory. Only the CLI
@@ -145,7 +179,11 @@ func startCodeBuddy(ctx context.Context, session, profile string) (*cliProcess, 
 	if err != nil {
 		return nil, err
 	}
+	options, _ := ctx.Value(cliOptionsKey{}).(cliOptions)
 	env := cliEnvironment(node)
+	if options.MaxTokens > 0 {
+		env = append(env, "CODEBUDDY_CODE_MAX_OUTPUT_TOKENS="+strconv.Itoa(options.MaxTokens))
+	}
 	if profile != "" {
 		login, err := cliProfileDir(profile)
 		if err != nil {
@@ -172,7 +210,7 @@ func startCodeBuddy(ctx context.Context, session, profile string) (*cliProcess, 
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, node, cliArgs(bin, session)...)
+	cmd := exec.CommandContext(ctx, node, options.args(bin, session)...)
 	cmd.Env, cmd.Dir = env, dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.WaitDelay = time.Second
