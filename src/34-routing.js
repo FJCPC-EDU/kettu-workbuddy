@@ -32,11 +32,15 @@ let wbRouteData = null
 const wbRouteTurns = new Map()
 const wbChatActive = new Map()
 const wbChatSessions = new Map()
+// Refresh from the same account snapshot used for selection. A previous login's
+// slow response must not overwrite a newer session or its gateway result.
+let wbChatLogins = new Map()
 
 function wbFinishChatSlot(live, result) {
   const slot = wbChatActive.get(live)
   if (!slot) return
   wbChatActive.delete(live)
+  if ((slot.loginAt || 0) < (wbChatLogins.get(slot.id) || 0)) return
   if (!slot.session || result.state !== 'done' || result.stage !== 'complete' || result.status !== 200) return
   wbChatSessions.delete(slot.session)
   wbChatSessions.set(slot.session, { id: slot.id, at: Date.now(), loginAt: slot.loginAt })
@@ -51,6 +55,7 @@ const WB_CHAT_SUCCESS_MS = 2 * 60 * 60000
 // infer chat health from a catalogue, task, interrupted stream or HTTP 200 alone.
 function wbObserveChat(row) {
   if (!row || !row.accountId || !row.model || row.diagnostic || !String(row.path).endsWith('/chat/completions')) return
+  if ((row.startedAt || 0) < (wbChatLogins.get(row.accountId) || 0)) return
   const ok = row.status === 200 && row.state === 'done' && row.stage === 'complete'
   if (!ok && !(row.status === 401 && row.stage === 'open' && /HTTP 401 HTML/.test(row.error))) return
   const until = row.endedAt + (ok ? WB_CHAT_SUCCESS_MS : WB_CHAT_COOLDOWN_MS)
@@ -899,13 +904,16 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
   // Media / speech / embedding identifiers (workbuddy:hunyuan-image-alpha, workbuddy:bge-m3,
   // plain video model ids) are not chat models: they skip the chat catalogue checks.
   const synthetic = options.ignoreCatalog === true || !wbChatModelLike(picked.model)
-  if (options.chat && !wbChatHealthSeeded) {
-    const rows = await wbLiveSeedRows().catch(() => [])
-    for (let i = rows.length - 1; i >= 0; i--) wbObserveChat(rows[i])
-    wbChatHealthSeeded = true
-  }
   return wbRouteAtomic(async (d) => {
     const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    if (options.chat) {
+      wbChatLogins = new Map(all.map(a => [a.id, a.loginAt || 0]))
+      if (!wbChatHealthSeeded) {
+        const rows = await wbLiveSeedRows().catch(() => [])
+        for (let i = rows.length - 1; i >= 0; i--) wbObserveChat(rows[i])
+        wbChatHealthSeeded = true
+      }
+    }
     const p = prefs.routing, now = Date.now()
     // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
     const site = picked.siteId || wbRouteDefaultSite(all, p)

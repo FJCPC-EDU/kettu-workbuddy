@@ -573,3 +573,76 @@ for (const [label, header, body, renew, expired] of [
   assert.equal(refreshes, renew)
   assert.deepEqual(list.map(a => !!p.store.get('account:' + a.id).expired), [expired, false, false, false])
 })
+
+test('an old stream finishing after re-login cannot clear the new login gateway rejection', async () => {
+  let release
+  const p = await boot('smart', {
+    open: async (_, init) => init.headers.Authorization === 'Bearer fresh'
+      ? { status: 401, handle: 'rejected', headers: { 'content-type': 'text/html' } }
+      : { status: 200, handle: 'old' },
+    read: async h => h === 'old' ? new Promise(resolve => { release = resolve }) : { data: '<html>401</html>', done: true },
+  }, accounts.slice(0, 1))
+  await p.emit('network.request', request('old'))
+  await p.waitFor(() => release)
+  p.clock.now += 1000
+  p.store.set('account:a0', { ...accounts[0], loginAt: p.clock.now, access: 'fresh', refresh: 'new' })
+  assert.equal((await send(p, 'replacement')).status, 401)
+  p.clock.now += 1000
+  release({ data: sse({}), done: true })
+  await p.waitFor(() => p.store.get('forward-live')?.some(r => r.state === 'done'))
+  assert.equal((await send(p, 'independent')).status, 503)
+  assert.equal(p.store.get('account:a0').access, 'fresh')
+  assert.deepEqual(users(p), ['u0', 'u0'])
+})
+
+test('late pre-login completion cannot erase a new session gateway rejection after restart', async () => {
+  const loginAt = now - 5000
+  const row = { path: '/v1/cn/chat/completions', model: 'model', accountId: 'a0' }
+  const late = { ...row, startedAt: loginAt - 1000, endedAt: now - 1000, state: 'done', stage: 'complete', status: 200 }
+  const failed = { ...row, startedAt: loginAt + 1000, endedAt: now - 2000, state: 'failed', stage: 'open', status: 401, error: 'HTTP 401 HTML' }
+  const storage = { ...storageWithAccounts([{ ...accounts[0], loginAt }]), 'forward-live': [late, failed] }
+  const p = await boot('smart', { storage })
+  const [answer] = await p.emit('network.request', request('blocked'))
+  assert.equal(answer.status, 503)
+  assert.deepEqual(users(p), [])
+})
+
+
+test('two long-lived logins keep their credentials across 105 minutes, device renewal and restart', async () => {
+  const day = 24 * hour
+  const pair = accounts.slice(0, 2).map(a => ({ ...a, loginAt: now, accessIssuedAt: now, accessLifeMs: 28 * day, expires: now + 28 * day }))
+  const device = (at, token) => ({ global: { token, at, expiresAt: at + 14 * 60000 } })
+  const start = async (at, storage) => boot('smart', { now: at, storage, fetch: async (url, init) => {
+    if (!url.endsWith('/auth/token/refresh')) return apiResponse({})
+    const owner = pair.find(a => a.refresh === init.headers['X-Refresh-Token'])
+    assert.ok(owner)
+    return apiResponse({ accessToken: owner.access + '-new', refreshToken: owner.refresh + '-new', expiresIn: 28 * 86400 })
+  } }, pair)
+  const exercise = async (p, tag, proof, suffix = '') => {
+    const before = p.requests.length
+    const replies = await Promise.all(pair.map(a => send(p, tag + a.id)))
+    assert.deepEqual(replies.map(r => r.status), [200, 200])
+    await p.waitFor(() => !p.store.get('forward-live').some(r => r.state === 'running'))
+    const headers = p.requests.slice(before).filter(r => r.open).map(r => r.init.headers)
+    assert.equal(headers.length, 2)
+    for (const a of pair) {
+      const h = headers.find(h => h['X-User-Id'] === a.uid)
+      assert.equal(h?.Authorization, 'Bearer ' + a.access + suffix)
+      assert.equal(h['X-Device-Token'], proof)
+    }
+  }
+  const p = await start(now, { ...storageWithAccounts(pair), 'device-tokens': device(now, 'device-before') })
+  await exercise(p, 'first', 'device-before')
+  p.clock.now += 105 * 60000
+  p.store.set('device-tokens', device(p.clock.now, 'device-after'))
+  await exercise(p, 'later', 'device-after')
+  assert.equal(p.requests.filter(r => r.url.endsWith('/auth/token/refresh')).length, 0)
+  const q = await start(p.clock.now, Object.fromEntries(p.store))
+  await exercise(q, 'restart', 'device-after')
+  q.clock.now = now + day + 1
+  q.store.set('device-tokens', device(q.clock.now, 'device-next-day'))
+  await q.emit('background.wake')
+  assert.equal(q.requests.filter(r => r.url.endsWith('/auth/token/refresh')).length, 2)
+  for (const a of pair) assert.equal(q.store.get('account:' + a.id).refresh, a.refresh + '-new')
+  await exercise(q, 'renewed', 'device-next-day', '-new')
+})
