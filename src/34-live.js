@@ -116,6 +116,7 @@ function wbLiveSafe(row, accounts) {
     if (typeof src[key] === 'number' && Number.isFinite(src[key]) && src[key] >= 0) out[key] = src[key]
   }
   if (src.diagnostic === true) out.diagnostic = true
+  if (src.localCLI === true) out.localCLI = true
   out.stream = src.stream === true
   out.usage = {}
   for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens']) {

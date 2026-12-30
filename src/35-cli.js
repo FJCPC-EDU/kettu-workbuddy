@@ -1,0 +1,273 @@
+// Optional local text transport. Keep the grant outside account records, exports,
+// relay identities and routing preferences. Only panel actions can create it.
+'use strict'
+
+const WB_WINDOWS_CLI_KEY = 'windows-cli-chat'
+const wbCliActive = new Map()
+const wbCliStatus = new Map()
+let wbCliChanging = false
+
+const WB_CLI_FAILURES = {
+  unavailable: [503, '无法启动本机 CodeBuddy CLI 2.192.0，请检查 Windows x64、Node.js 和 Kettu 安装。'],
+  login: [401, 'CodeBuddy CLI 未登录或登录失效，请在官方 Windows CLI 登录国内站。'],
+  mismatch: [401, '本机 CLI 登录与所选国内个人账号不符，请核对账号后重新启用。'],
+  changed: [409, '本机 CLI 绑定或账号已变更，请停用后重新核验。'],
+  bound: [409, '已为其他账号启用本机 CLI，请先停用原绑定。'],
+  store: [503, '无法读取或保存本机 CLI 绑定，请稍后重试。'],
+  invalid: [400, '本机 CLI 需要完整的纯文字消息历史，并以用户消息结束。'],
+  tools: [400, '本机 CLI 仅支持纯文字聊天，不支持工具、附件或生成参数。请显式使用 /v1/chat/completions 或停用本机 CLI。'],
+  model: [400, '所选模型在当前本机 CLI 会话中不可用。'],
+  size: [413, '本机 CLI 消息或回答超过大小限制。'],
+  busy: [503, '本机 CLI 正忙，请稍后重试。'],
+  cancelled: [502, '本机 CLI 会话已取消或中断。'],
+  timeout: [504, '本机 CLI 会话超时。'],
+  incomplete: [502, '本机 CLI 回答未完成。'],
+  protocol: [502, '本机 CLI 会话响应不兼容，请检查版本。'],
+  failed: [502, '本机 CLI 请求未成功。'],
+  rate: [429, '本机 CLI 请求受限。'],
+  quota: [429, '本机 CLI 模型额度已用尽。'],
+  balance: [429, '本机 CLI 账号余额不足。'],
+}
+
+function wbCliError(code) {
+  if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(WB_CLI_FAILURES, code)) code = 'failed'
+  const [status, message] = WB_CLI_FAILURES[code]
+  return wbErr(message, { status, cliCode: code })
+}
+
+function wbCliEligible(a) {
+  return !!(a && a.id && a.site === 'workbuddy' && !a.enterpriseId && !wbIsKeyAccount(a) &&
+    typeof a.uid === 'string' && a.uid && a.uid === a.uid.trim() && a.uid.length <= 256)
+}
+
+function wbCliMatches(binding, a) {
+  return !!(binding && wbCliEligible(a) && !a.expired && binding.id === a.id && binding.site === a.site &&
+    binding.uid === a.uid && binding.loginAt === (a.loginAt || 0) && binding.createdAt === (a.createdAt || 0))
+}
+
+// Only the local China provider path opts in. Never infer loopback from a
+// missing address, a LAN access key, or an untrusted forwarded header.
+function wbCliLocal(event) {
+  const local = ip => typeof ip === 'string' && /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1)$/i.test(ip)
+  if (!/^\/v1\/cn\/chat\/completions\/?$/.test(event.path) || !local(event.from)) return false
+  const proxied = Object.keys(event.headers || {}).some(k => /^(?:x-wb-relay-secret|x-real-ip|x-forwarded-for|forwarded)$/i.test(k))
+  return !proxied || (wbLoopReverseActive() && local(wbReverseRealFrom(event)))
+}
+
+async function wbCliGrant() {
+  try {
+    const grant = await wbStoreGet(WB_WINDOWS_CLI_KEY, null, true)
+    if (grant === null || grant === false) return null
+    if (typeof grant.id === 'string' && grant.id) return grant
+  } catch (e) {}
+  throw wbCliError('store')
+}
+
+// Re-read the selected account after initialize, before committing any prompt.
+// Two rows for the same domestic uid are ambiguous even if names differ.
+async function wbCliVerify(binding, forChat) {
+  try {
+    const ids = await wbStoreGet('account-index', [], true)
+    const rows = await Promise.all(ids.map(id => wbLoadAccount(id, true)))
+    const matches = rows.filter(a => a && a.site === binding.site && a.uid === binding.uid)
+    if (matches.length !== 1 || !wbCliMatches(binding, matches[0])) throw wbCliError('changed')
+    if (forChat) {
+      const grant = await wbCliGrant()
+      const routing = wbNormalizePrefs(await wbStoreGet(WB_PREFS_KEY, null, true)).routing
+      if (!wbCliMatches(grant, matches[0]) || !grant.revision || grant.revision !== binding.revision ||
+          !wbRouteAccountEnabled(routing, binding.id) || (routing.mode === 'manual' && routing.manual.workbuddy !== binding.id)) throw wbCliError('changed')
+    }
+  } catch (e) { throw wbCliError(e.cliCode || 'store') }
+}
+
+async function wbCliCall(type, fields, timeout) {
+  let value
+  if (type !== 'cliCheck' && !wbNativeRunning()) throw wbCliError('unavailable')
+  try { value = await wbNativeRequest(type, fields, timeout) }
+  catch (e) { throw wbCliError(e.code === 'native_timeout' ? 'timeout' : 'unavailable') }
+  if (!value || typeof value !== 'object') throw wbCliError('protocol')
+  if (value.code) throw wbCliError(value.code)
+  if (type !== 'cliRead' && value.ready !== true) throw wbCliError('protocol')
+  return value
+}
+
+function wbCliCancel(key) {
+  if (wbNativeRunning()) wbNativeRequest('cliCancel', { key }, 2000).catch(() => {})
+}
+
+function wbCliAccountChanged(id, account) {
+  for (const job of wbCliActive.values()) {
+    if (job.binding.id === id && !wbCliMatches(job.binding, account)) job.close()
+  }
+}
+
+function wbCliPublic(a, grant) {
+  const enabled = !!(grant && grant.id === a.id)
+  if (!enabled && !wbCliEligible(a)) return null
+  const status = !enabled ? '' : !wbCliMatches(grant, a) ? 'changed' : wbCliStatus.get(a.id) || ''
+  return { enabled, status, other: !!(grant && !enabled) }
+}
+
+async function wbCliConfigure(id, enabled) {
+  if (wbCliChanging) throw wbCliError('busy')
+  wbCliChanging = true
+  let key
+  try {
+    const grant = await wbCliGrant()
+    if (grant && grant.id !== id) throw wbCliError('bound')
+    if (enabled === false) {
+      if (!grant) return
+      if (!await wbStoreSet(WB_WINDOWS_CLI_KEY, false)) throw wbCliError('store')
+      wbCliAccountChanged(id, null)
+      wbCliStatus.delete(id)
+      return
+    }
+    const a = await wbLoadAccount(id, true)
+    if (enabled !== true || !wbCliEligible(a) || a.expired || a.id !== id) throw wbCliError('mismatch')
+    const binding = { id, uid: a.uid, site: a.site, loginAt: a.loginAt || 0, createdAt: a.createdAt || 0 }
+    await wbCliVerify(binding, false)
+    key = await wbRandomHex(32)
+    binding.revision = key
+    await wbCliCall('cliCheck', { key, uid: a.uid, site: a.site }, 20000)
+    key = '' // A check closes its child before reporting success.
+    await wbAccountWrite(async () => {
+      await wbCliVerify(binding, false)
+      if (!await wbStoreSet(WB_WINDOWS_CLI_KEY, binding)) throw wbCliError('store')
+    })
+    wbCliStatus.set(id, 'verified')
+  } catch (e) {
+    if (key) wbCliCancel(key)
+    const error = wbCliError(e.cliCode || 'store')
+    throw error
+  } finally { wbCliChanging = false }
+}
+
+// Validate before any conversion that could fetch an image, strip a tool call
+// or quietly ignore OpenAI options that the session protocol cannot represent.
+function wbCliText(body, model) {
+  const only = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every(k => keys.includes(k))
+  if (typeof body.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw wbCliError('model')
+  if (!only(body, ['model', 'messages', 'conversation_id', 'user', 'stream', 'stream_options', 'n', 'tools', 'tool_choice', 'parallel_tool_calls', 'response_format']) ||
+      (body.stream !== undefined && typeof body.stream !== 'boolean') ||
+      (body.stream_options != null && (!only(body.stream_options, ['include_usage']) || typeof body.stream_options.include_usage !== 'boolean')) ||
+      (body.n != null && body.n !== 1) || (body.tools != null && (!Array.isArray(body.tools) || body.tools.length)) ||
+      (body.tool_choice != null && body.tool_choice !== 'none') || (body.parallel_tool_calls != null && body.parallel_tool_calls !== false) ||
+      (body.response_format != null && (!only(body.response_format, ['type']) || body.response_format.type !== 'text'))) throw wbCliError('tools')
+  if (body.messages.length > 4096) throw wbCliError('size')
+  const messages = body.messages.map(m => {
+    if (!only(m, ['role', 'content']) || !['system', 'developer', 'user', 'assistant'].includes(m.role)) throw wbCliError('tools')
+    const content = !Array.isArray(m.content) ? m.content : m.content.map(block => {
+      if (!only(block, ['type', 'text']) || block.type !== 'text' || typeof block.text !== 'string') throw wbCliError('tools')
+      return block.text
+    }).join('')
+    if (typeof content !== 'string') throw wbCliError('tools')
+    return { role: m.role, content }
+  })
+  const last = messages[messages.length - 1]
+  if (last.role !== 'user' || !last.content.trim()) throw wbCliError('invalid')
+  const payload = JSON.stringify(messages)
+  if (wbForwardBytes(payload) > WB_FORWARD_MAX_BODY) throw wbCliError('size')
+  return payload
+}
+
+// CodeBuddy reports the model's prompt total for Chat Completions, including
+// cache hits. Keep cache details separate, never add those tokens a second time.
+function wbCliUsage(u) {
+  const count = value => Number.isSafeInteger(value) && value >= 0
+  if (!u || !count(u.input_tokens) || !count(u.output_tokens)) return null
+  const usage = { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens, total_tokens: u.input_tokens + u.output_tokens }
+  if (count(u.cache_read_input_tokens)) {
+    usage.cached_tokens = u.cache_read_input_tokens
+    usage.prompt_tokens_details = { cached_tokens: usage.cached_tokens }
+  }
+  return usage
+}
+
+function wbCliStream(key, binding, model, id, includeUsage) {
+  const base = { id: 'chatcmpl-' + id, created: Math.floor(Date.now() / 1000), object: 'chat.completion.chunk', model }
+  const frame = (delta, finish) => 'data: ' + JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] }) + '\n\n'
+  let closed = false, bytes = 0
+  const job = {
+    binding,
+    check() { if (closed) throw wbCliError('cancelled') },
+    close() {
+      if (closed) return
+      closed = true
+      wbCliActive.delete(key)
+      wbCliCancel(key)
+    },
+    async read() {
+      job.check()
+      const part = await wbCliCall('cliRead', { key }, 185000)
+      job.check()
+      if (part.done === true) {
+        if (!bytes || !['stop', 'length', 'content_filter'].includes(part.finish)) throw wbCliError('incomplete')
+        closed = true
+        wbCliActive.delete(key)
+        let data = frame({}, part.finish)
+        const usage = wbCliUsage(part.usage)
+        if (usage && includeUsage) {
+          data += 'data: ' + JSON.stringify({ ...base, choices: [], usage }) + '\n\n'
+        }
+        return { data: data + 'data: [DONE]\n\n', done: true, usage, credits: part.credits }
+      }
+      if (typeof part.text !== 'string' || !part.text) throw wbCliError('incomplete')
+      const delta = bytes ? { content: part.text } : { role: 'assistant', content: part.text }
+      bytes += wbForwardBytes(part.text)
+      if (bytes > WB_FORWARD_MAX_BODY) throw wbCliError('size')
+      return { data: frame(delta, null), done: false }
+    },
+  }
+  wbCliActive.set(key, job)
+  return job
+}
+
+function wbCliRefusal(code) {
+  if (code === 'rate') return wbRouteRefusal(429, {}, '')
+  if (code === 'quota' || code === 'balance') return wbRouteRefusal(429, {}, JSON.stringify({ code: code === 'quota' ? 6004 : 14018 }))
+  return null
+}
+
+async function wbCliChat(event, body, control, target) {
+  const { account, model } = target
+  const binding = control.cliBinding
+  let job
+  try {
+    wbLiveUpdate(control.live, { localCLI: true }, account)
+    const payload = wbCliText(body, model)
+    if (target.siteId !== 'workbuddy' || !wbCliMatches(binding, account)) throw wbCliError('changed')
+    await wbCliVerify(binding, true)
+    const key = await wbRandomHex(32), messageId = await wbRandomHex(32)
+    wbForwardCheck(control)
+    wbForwardStats.lastAccount = account.name || account.id
+    wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live), stage: 'open' }, account)
+    if (!wbNativeRunning()) {
+      try { await wbNativeStart() } catch (e) { throw wbCliError('unavailable') }
+      wbForwardCheck(control)
+    }
+    control.cliJob = job = wbCliStream(key, binding, model, messageId, body.stream === false || body.stream_options?.include_usage)
+    await wbCliCall('cliOpen', { key, site: account.site, uid: account.uid, model }, 20000)
+    job.check()
+    wbLiveUpdate(control.live, { tOpenMs: wbLiveElapsedMs(control.live) }, account)
+    const parts = wbForwardSplitParts(payload)
+    for (let i = 0; i < parts.length - 1; i++) {
+      job.check()
+      await wbCliCall('cliPart', { key, data: parts[i] })
+    }
+    await wbCliVerify(binding, true)
+    job.check()
+    wbForwardCheck(control)
+    await wbCliCall('cliSend', { key, data: parts[parts.length - 1] })
+    job.check()
+    wbForwardCheck(control)
+    wbCliStatus.set(account.id, 'verified')
+    wbLiveUpdate(control.live, { stage: 'response', status: 200 }, account)
+    return wbForwardRespond(event, { more: body.stream !== false, cli: job }, account, messageId, wbSite(account.site), model, control.live)
+  } catch (e) {
+    if (job) job.close()
+    const error = wbCliError(control.cancelled ? 'timeout' : e.cliCode)
+    if (job && !control.cancelled) wbCliStatus.set(account.id, error.cliCode)
+    wbForwardStats.lastError = error.message
+    return wbErrorResponse(error.status, error.message, { code: 'windows_cli_' + error.cliCode })
+  }
+}

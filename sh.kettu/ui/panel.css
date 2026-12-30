@@ -915,6 +915,10 @@ main {
   font-size: var(--fs-sm);
 }
 
+.windows-cli strong { color: var(--wb-fg-2); }
+.windows-cli .cli-status { overflow-wrap: anywhere; }
+.windows-cli .btn { margin-inline-start: auto; }
+
 .identity-pills {
   display: inline-flex;
   flex-wrap: wrap;

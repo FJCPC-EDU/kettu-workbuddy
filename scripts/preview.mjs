@@ -52,7 +52,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.15',
+  version: '0.5.16',
   now,
   busy: false,
   liveLimit: 200,
@@ -164,6 +164,10 @@ const stub = `
   const snapshot = ${JSON.stringify(snapshot)};
   const THEMES = ${JSON.stringify(themes)};
   const params = new URLSearchParams(location.search);
+  if (params.has('cli')) {
+    const enabled = params.get('cli') === 'on';
+    Object.assign(snapshot.accounts[0], { name: '演示个人账号', enterprise: false, enterpriseName: '', windowsCLI: { enabled, status: enabled ? 'verified' : '' } });
+  }
   if (params.get('tab') === 'tasks') {
     const a = snapshot.accounts[0];
     Object.assign(a, { name: '演示个人账号', enterprise: false, enterpriseName: '' });
@@ -289,6 +293,11 @@ const stub = `
       else if (message.type === 'usage.poll') {
         if (params.get('empty') === '1') { snapshot.live = []; snapshot.creditUsage = { day: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, byAccount: {} }; }
         emit(usageMessage());
+      }
+      else if (message.type === 'account.windowsCLI') {
+        const a = snapshot.accounts.find(row => row.id === message.id);
+        if (a && a.windowsCLI) a.windowsCLI = { enabled: message.enabled, status: message.enabled ? 'verified' : '' };
+        emit({ type: 'snapshot', saved: message.type, data: snapshot });
       }
       else if (message.type === 'account.identity') {
         const account = snapshot.accounts.find((a) => a.id === message.id);

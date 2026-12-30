@@ -24,6 +24,10 @@ import (
 //   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
 //                                            user's Downloads directory (bounded, UTF-8)
 //   ping       {id}
+//   cliCheck   {id, key, uid, site}          verify a signed-in domestic personal account
+//   cliOpen    {id, key, uid, site, model}   open and verify one isolated text turn
+//   cliPart / cliSend {id, key, data}        append / commit text messages over stdin
+//   cliRead / cliCancel {id, key}            pull a text fragment / stop the turn
 //   shutdown   {}
 //
 // Program -> Script:
@@ -39,6 +43,9 @@ type Request struct {
 	Type          string          `json:"type"`
 	ID            string          `json:"id,omitempty"`
 	Key           string          `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
+	UID           string          `json:"uid,omitempty"`
+	Site          string          `json:"site,omitempty"`
+	Model         string          `json:"model,omitempty"`
 	Host          string          `json:"host,omitempty"`
 	Port          int             `json:"port,omitempty"`
 	Listen        string          `json:"listen,omitempty"`

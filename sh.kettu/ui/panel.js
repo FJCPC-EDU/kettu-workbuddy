@@ -9,6 +9,12 @@ const STR = {
     refresh: '刷新',
     tabAccounts: '账号', tabUsage: '用量',
     identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到与积分不受影响。',
+    windowsCLI: '本机 Windows CLI 聊天', cliEnable: '核验并启用', cliDisable: '停用', cliChecking: '处理中…',
+    cliVerified: '已启用 · 上次核验通过', cliOn: '已启用 · 每轮核验', cliOther: '已绑定其他账号',
+    cliWrong: '请核对国内站登录账号', cliLogin: '请在官方 CLI 登录国内站', cliChanged: '账号有变，请停用后重新核验', cliUnavailable: '请检查 CodeBuddy CLI 2.192.0 和 Node.js', cliFailed: '上次请求失败，请查看实时记录',
+    cliHint: '本机国内聊天选中此账号时，官方 CodeBuddy CLI 接收文字历史并管理设备令牌。每轮核对 UID。使用工具或图片前请停用。',
+    cliCheckFailed: '无法核验本机 CLI，请检查安装和国内站登录。',
+    cliIdentityHint: '上方身份适用于直接转发。选择 CLI 身份不会启用本机程序。',
     tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
     nonChatChina: 'WorkBuddy 国内版', nonChatIntl: 'WorkBuddy AI 国际版',
     liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}', liveRouteUa: 'UA',
@@ -299,6 +305,12 @@ const STR = {
     refresh: 'Refresh',
     tabAccounts: 'Accounts', tabUsage: 'Usage',
     identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in and credits keep their client profile.',
+    windowsCLI: 'Local Windows CLI chat', cliEnable: 'Verify and enable', cliDisable: 'Disable', cliChecking: 'Working…',
+    cliVerified: 'On · Last check passed', cliOn: 'On · Checked each turn', cliOther: 'Linked to another account',
+    cliWrong: 'Check the China account signed in to the CLI', cliLogin: 'Sign in to China in CodeBuddy CLI', cliChanged: 'Account changed. Disable and verify again.', cliUnavailable: 'Check CodeBuddy CLI 2.192.0 and Node.js', cliFailed: 'Last request failed. See Live for details.',
+    cliHint: 'When local China chat selects this account, CodeBuddy CLI receives the text history and handles device tokens. The UID is checked each turn. Disable for tools or images.',
+    cliCheckFailed: 'Could not verify the local CLI. Check the installation and China sign-in.',
+    cliIdentityHint: 'The profiles above apply to direct relay. The CLI profile leaves the local program off.',
     tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
     nonChatChina: 'WorkBuddy China', nonChatIntl: 'WorkBuddy AI International',
     liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}', liveRouteUa: 'UA',
@@ -722,6 +734,7 @@ const state = {
   polling: new Map(),
   refreshing: new Set(),
   togglingRouting: new Set(),
+  changingCLI: '',
   clearingLog: false,
   confirmRemove: '',
   prefsDraft: null,
@@ -1149,6 +1162,32 @@ function accountBalanceReserved(a) {
   return total !== null && total < 20
 }
 
+function cliStatusKey(status) {
+  return { verified: 'cliVerified', login: 'cliLogin', mismatch: 'cliWrong', changed: 'cliChanged', unavailable: 'cliUnavailable', bound: 'cliOther' }[status]
+}
+
+function renderWindowsCLI(a) {
+  const cli = a.windowsCLI
+  if (!cli || (a.expired && !cli.enabled)) return null
+  const pending = state.changingCLI === a.id
+  const status = cli.other ? 'cliOther' : cliStatusKey(cli.status) || (cli.status ? 'cliFailed' : cli.enabled ? 'cliOn' : '')
+  return el('div', { class: 'windows-cli' },
+    el('div', { class: 'account-identity' },
+      el('strong', { text: t('windowsCLI') }),
+      status ? el('span', { class: 'cli-status', role: 'status', text: t(status) }) : null,
+      cli.other ? null : el('button', {
+        class: 'btn small', type: 'button', 'aria-pressed': String(cli.enabled), disabled: !!state.changingCLI,
+        text: t(pending ? 'cliChecking' : cli.enabled ? 'cliDisable' : 'cliEnable'),
+        on: { click: () => {
+          if (state.changingCLI) return
+          state.changingCLI = a.id
+          post({ type: 'account.windowsCLI', id: a.id, enabled: !cli.enabled })
+          markPanelDirty(['accounts'])
+        } },
+      })),
+    cli.other ? null : el('p', { class: 'identity-hint', text: t('cliHint') }))
+}
+
 function renderAccountCard(a) {
   const now = state.snap && typeof state.snap.now === 'number' ? state.snap.now : Date.now()
   const expired = !!a.expired
@@ -1267,7 +1306,8 @@ function renderAccountCard(a) {
       el('div', { class: 'account-badges' }, badges)),
     el('div', { class: 'account-meta' }, meta),
     el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
-    a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
+    a.isKey ? null : el('p', { class: 'identity-hint', text: t(a.windowsCLI ? 'cliIdentityHint' : 'identityHint') }),
+    renderWindowsCLI(a),
     a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
     accountBalanceReserved(a) ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
     renderModelLimits(a),
@@ -2995,7 +3035,8 @@ function liveRouteSection(row) {
   // identity's relay UA from the live account list (full value in the tooltip).
   const liveAccounts = state.snap && Array.isArray(state.snap.accounts) ? state.snap.accounts : []
   const liveAccount = liveAccounts.find((a) => (a.id && row.accountId && a.id === row.accountId) || (a.name && a.name === row.accountName))
-  if (liveAccount && liveAccount.userAgent) accountNode.append(el('div', { class: 'live-flow-ua', title: liveAccount.userAgent }, el('span', { class: 'live-flow-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'live-flow-ua-val', text: liveAccount.userAgent })))
+  if (row.localCLI) accountNode.append(el('div', { class: 'live-flow-ua', text: t('windowsCLI') }))
+  else if (liveAccount && liveAccount.userAgent) accountNode.append(el('div', { class: 'live-flow-ua', title: liveAccount.userAgent }, el('span', { class: 'live-flow-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'live-flow-ua-val', text: liveAccount.userAgent })))
   const steps = [
     node('client', t('liveRouteClient'), 'KETTU', row.path || ''),
     node('model', t('liveRouteModel'), requested, resolvedSub),
@@ -3714,6 +3755,7 @@ kettu.onMessage((msg) => {
       markPanelDirty(['full'])
       break
     case 'snapshot': {
+      if (msg.saved === 'account.windowsCLI') state.changingCLI = ''
       if (String(msg.saved || '').startsWith('tasks.')) { state.tasksBusy = false; state.taskProgress = '' }
       state.snap = msg.data
       state.deviceTokenBusy = false
@@ -3785,7 +3827,8 @@ kettu.onMessage((msg) => {
     }
     case 'login.error': {
       if (msg.id) state.polling.delete(msg.id)
-      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
+      const message = msg.saved === 'account.windowsCLI' && lang() === 'en' ? t(cliStatusKey(msg.cliCode) || 'cliCheckFailed') : msg.message
+      if (!hidden) showToast(message || t('requestFailed'), 'error')
       break
     }
     case 'login.gone':
@@ -3799,6 +3842,7 @@ kettu.onMessage((msg) => {
       break
     }
     case 'error': {
+      if (msg.saved === 'account.windowsCLI') state.changingCLI = ''
       state.tasksBusy = false
       state.taskProgress = ''
       for (const [type, req] of Object.entries(state.draftRequests)) {

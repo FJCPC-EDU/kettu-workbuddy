@@ -1,7 +1,21 @@
-# kettu-workbuddy 0.5.15
+# kettu-workbuddy 0.5.16
 
 把腾讯 WorkBuddy 国内版和 WorkBuddy AI 国际版接入 Kettu。插件是社区实现，不代表腾讯或 WorkBuddy 官方。发布包包含 Windows x64 原生伴随程序，仓库源码可按下方步骤自行构建。设置页显示设备令牌状态和安装指引。
 
+
+## 0.5.16 用已登录的 Windows CLI 聊天
+
+没有安装 WorkBuddy 桌面端时，国内个人账号可选用已安装的官方 CodeBuddy CLI 处理本机文字聊天。默认关闭。此版本支持 Windows x64、`%ProgramFiles%\nodejs\node.exe` 和 Kettu 安装的 `%USERPROFILE%\.kettu\harnesses\codebuddy\2.192.0\node_modules\@tencent-ai\codebuddy-code`。插件不下载 CLI 或 SDK，也不接受自定义执行路径。
+
+1. 在官方 Windows CLI 完成国内站登录。在 WorkBuddy → 账号找到同一个个人账号，在「本机 Windows CLI 聊天」点「核验并启用」。核验只初始化官方会话，不发送聊天。上方「转发身份 → CLI」仅是现有直接转发配置，保持原选项即可。
+2. 本机国内供应商仍使用 `POST /v1/cn/chat/completions`。原有路由先选账号，只有选中绑定账号才使用 CLI。20 积分预留、手选、同轮和续轮粘性照常生效。一次只能绑定一个账号。换绑先停用，插件重新登录后也需重新核验。停用会取消正在进行的本机 CLI 会话，无法撤销上游已受理的请求或费用。
+3. 只想验证此通道时，在请求加 `X-WorkBuddy-CLI-Only: 1`。未绑定或路由选中其他账号时返回 409，未发出聊天。此请求头不会强制选人。使用国内供应商原有的本机地址和 `deepseek-v4.1-flash`，首轮设 `stream: false`，让模型记住自选短语。把首轮 user、实际 assistant 回复及续问一起放入第二轮 `messages`，设 `stream: true`。确认答对、收到结束原因和 `[DONE]`，且「实时」两条均为同账号的「本机 Windows CLI 聊天」成功记录。真实对话可能扣费。不要在日志中记录地址中的随机段、对话或账号信息。
+
+每轮在独立空目录中启动一次 CLI，通过官方 [stream-json 协议](https://www.codebuddy.cn/docs/cli/cli-reference) 固定国内环境。发送前核对当前登录的完整 `userId`、插件账号 UID、站点、唯一性和绑定版本。失去登录、切换账号或核对失败会停止，禁止换号重发。CLI 自己负责登录状态、X-Device-Token 与续期。插件不读取 CLI 凭据文件，也不把设备证明拿给其他身份使用。原生程序只判定初始化回复是否有登录凭证，不把它返回给脚本。
+
+仅支持纯文字。请每轮发送完整历史，最后一条为 user。CLI 收到的是按角色排列的文字对话，system、developer、user、assistant 内容以 JSON 文本随一次提问送入，无法提供原生 Chat API 的角色权限或仅凭 ID 续接。支持文本块及 `stream_options.include_usage`。不支持工具、文件、图片、结构化输出和 `max_tokens`、`temperature` 等生成选项，遇到这些内容会明确拒绝。可停用开关，或显式用 `/v1/chat/completions` 配合 `workbuddy:` 前缀走原身份。局域网、`/workbuddy` 与 `/u` 密钥路径、Responses、Messages、媒体、目录及后台任务继续使用原路径。
+
+本机通道禁用工具、插件、MCP、钩子、用户和项目设置、工作区上下文及会话持久化。最多 3 个并发进程，每轮至多 3 分钟，保留 25 秒响应头期限。输入和回复文字各限 4 MiB，最多 4096 条历史。CLI 成功终态和交付成功后才记账，取消和截断不补正常结束。离线回归见 `test/windows-cli.test.mjs` 和 `native/cmd/kettu-workbuddy/cli_test.go`，账号页合成预览可打开 `/?tab=accounts&cli=off`。
 
 ## 登录维护与账号页
 
@@ -125,7 +139,7 @@ Messages 的 JSON 与 SSE 回复都以每个累计用量字段的最新值记账
 - WorkBuddy 域名用于登录、目录、额度、签到与用户主动发起的转发。`network:*` 还用于宿主接受 VSCode 请求头中的下划线，以及经检查的上游媒体地址；它在宿主层允许公网请求，不是域名白名单。
 - `network.listen` / `network.custom` 用于本机监听和已保存的回环供应商地址；`background` 用于登录轮询、续期、目录及额度刷新、每日签到、任务巡检、已提交视频查询和监听维护。
 - `providers.register` / `extensions.register` 用于模型供应商和媒体 MCP；`tools` 提供 `accounts`、`checkin`、`status`。浏览器、通知和剪贴板分别用于由用户触发的登录、状态通知和复制。
-- `native` 用于本机 LAN 地址、转发及读取用户明确选中的导入文件。访问令牌、API Key 与 LAN 访问密钥保留在本机插件存储；面板的授权复制操作除外，一般快照不返回完整凭据。实时记录只保存受限且脱敏的元数据，不保存对话正文、工具内容或原始上游响应。
+- `native` 用于本机 LAN 地址、转发、读取用户明确选中的导入文件和按账号启用的 Windows CLI 文字聊天。访问令牌、API Key 与 LAN 访问密钥保留在本机插件存储。面板的授权复制操作除外，一般快照不返回完整凭据。实时记录只保存受限且脱敏的元数据，不保存对话正文、工具内容或原始上游响应。
 
 ## 开发与验证
 

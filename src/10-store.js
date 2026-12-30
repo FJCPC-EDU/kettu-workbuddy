@@ -196,6 +196,7 @@ function wbSaveAccount(account) {
     const ids = await wbAccountIds()
     if (!ids.includes(account.id) && !await wbStoreSet('account-index', ids.concat(account.id))) throw wbErr('无法保存账号索引')
     if (!await wbStoreSet('account:' + account.id, account)) throw wbErr('无法保存账号')
+    wbCliAccountChanged(account.id, account)
     wbLiveAccountChanged(account)
     return account
   })
@@ -206,6 +207,7 @@ function wbUpdateAccount(id, update) {
     const latest = await wbLoadAccount(id)
     if (!latest || await update(latest) === false) return null
     if (!await wbStoreSet('account:' + id, latest)) return null
+    wbCliAccountChanged(id, latest)
     wbLiveAccountChanged(latest)
     return latest
   })
@@ -213,6 +215,9 @@ function wbUpdateAccount(id, update) {
 
 function wbRemoveAccount(id) {
   return wbAccountWrite(async () => {
+    wbCliAccountChanged(id, null)
+    wbCliStatus.delete(id)
+    if ((await wbCliGrant().catch(() => null))?.id === id) await wbStoreDel(WB_WINDOWS_CLI_KEY)
     await wbStoreDel('account:' + id)
     await wbStoreDel('tasks:v2:' + id)
     await wbStoreDel('tasks:receipts:' + id)

@@ -388,6 +388,32 @@ test('task center places check-in first and shows claimed growth alongside rewar
   assert.equal(host.requests('tasks.refresh').at(-1).section, 'travel')
 })
 
+test('local Windows CLI is an independent, explicit account action with a busy state', () => {
+  const { doc, clock, host } = bootPanel()
+  const msg = snapshot()
+  const a = msg.data.accounts[0]
+  a.windowsCLI = { enabled: false, status: '' }
+  host.emit(msg)
+  clock.advance(80)
+  const panel = doc.getElementById('panel-accounts')
+  const enable = buttonWith(panel, '核验并启用')
+  assert.ok(enable)
+  assert.equal(host.requests('account.windowsCLI').length, 0)
+  enable.click()
+  enable.click()
+  host.emit(msg)
+  clock.advance(80)
+  assert.equal(buttonWith(panel, '处理中…').disabled, true)
+  assert.deepEqual(host.requests('account.windowsCLI'), [{ type: 'account.windowsCLI', id: a.id, enabled: true }])
+  a.windowsCLI = { enabled: true, status: 'verified' }
+  host.emit({ ...msg, saved: 'account.windowsCLI' })
+  clock.advance(80)
+  assert.match(domTextOf(panel), /上次核验通过/)
+  buttonWith(panel, '停用').click()
+  assert.deepEqual(host.requests('account.windowsCLI').at(-1), { type: 'account.windowsCLI', id: a.id, enabled: false })
+  assert.equal(host.requests('account.identity').length + host.requests('routing.save').length, 0)
+})
+
 test('account cards keep model limits without routing cooldowns', () => {
   const { doc, clock, host } = bootPanel()
   const msg = snapshot()

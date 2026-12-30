@@ -1215,7 +1215,7 @@ function wbJoinChunk(state, chunk) {
 }
 
 function wbJoinFinish(state, model, ids) {
-  const message = { role: 'assistant', content: wbUnsaid(state.content) }
+  const message = { role: 'assistant', content: ids?.localCLI ? state.content : wbUnsaid(state.content) }
   if (state.reasoning) message.reasoning_content = state.reasoning
   if (state.toolCalls.size) message.tool_calls = [...state.toolCalls.values()]
   return {
@@ -1311,12 +1311,12 @@ async function wbForwardWrite(id, text) {
 async function wbForwardWriteTailThenFinish(id, tail) {
   const parts = wbForwardSplitParts(tail || '')
   for (let i = 0; i < parts.length - 1; i++) {
-    try { await kettu.call('network.write', id, parts[i]) } catch (e) { return { writeError: e } }
+    try { await wbForwardWrite(id, parts[i]) } catch (e) { return { writeError: e } }
   }
   if (!parts.length) {
     try { await kettu.call('network.finish', id); return {} } catch (e) { return { finishError: e } }
   }
-  const [wr, fr] = await Promise.allSettled([kettu.call('network.write', id, parts[parts.length - 1]), kettu.call('network.finish', id)])
+  const [wr, fr] = await Promise.allSettled([wbForwardWrite(id, parts[parts.length - 1]), kettu.call('network.finish', id)])
   return {
     ...(wr.status === 'rejected' ? { writeError: wr.reason } : {}),
     ...(fr.status === 'rejected' ? { finishError: fr.reason } : {}),
@@ -1329,6 +1329,11 @@ function wbForwardHandleGone(message) {
 
 function wbForwardRespond(event, answer, account, messageId, site, model, live, responses) {
   const streaming = answer.more
+  const cli = answer.cli
+  const close = async () => {
+    if (cli) cli.close()
+    else await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
+  }
   // Both modes start their answer before reading the body. Aggregating a slow
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
@@ -1358,14 +1363,14 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
       } catch (e) {
         if (terminalWritten || success) return
         disconnected = true
-        await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
+        await close()
       }
       if (!ended && !disconnected && !terminalWritten) heartbeat = setTimeout(ping, 10000)
     }
     heartbeat = setTimeout(ping, 10000)
     try {
       for (;;) {
-        const part = await kettu.call('network.read', answer.upstreamHandle)
+        const part = cli ? await cli.read() : await kettu.call('network.read', answer.upstreamHandle)
         if (disconnected) throw wbErr('调用方已断开连接')
         const data = part && part.data || ''
         const done = !!(part && part.done)
@@ -1381,6 +1386,10 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         }
         let frames = ''
         wbForwardSse(state, data, done, responses ? (packet) => { frames += responses.chunk(packet) } : null)
+        if (cli && done) {
+          if (part.usage) state.usage = part.usage
+          if (Number.isFinite(part.credits) && part.credits >= 0) state.credits = part.credits
+        }
         if (responses && frames) {
           if (done) tail += frames
           else {
@@ -1400,15 +1409,20 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         if (done) break
       }
       if (responses || !streaming) {
-        tail += responses ? responses.end(state.usage) : JSON.stringify(wbJoinFinish(state.join, model, { messageId: messageId }))
+        tail += responses ? responses.end(state.usage) : JSON.stringify(wbJoinFinish(state.join, model, { messageId, localCLI: !!cli }))
         terminalWritten = true
       }
       success = true
     } catch (e) {
       // Diagnostics contain a stage and scrubbed error, never request contents.
+      if (cli) {
+        e = wbCliError(e.cliCode)
+        state.refusal = wbCliRefusal(e.cliCode)
+        if (!disconnected) wbCliStatus.set(account.id, e.cliCode)
+      }
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
       failure = wbForwardStats.lastError
-      await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
+      await close()
       // No error event once the caller is gone or the terminator already arrived.
       if (!disconnected && (responses || !state.terminal)) {
         const message = 'WorkBuddy 回答中断：' + wbScrubText(e.message, account)
@@ -1429,10 +1443,10 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         // though the upstream read finished. A failed finish after delivery (the host
         // already forgot the handle) must not turn a delivered answer into a failure.
         if (result.writeError) {
-          if (success) { success = false; failure = 'response: ' + wbScrubText(result.writeError.message || String(result.writeError), account) }
+          if (success) { success = false; failure = cli ? 'CLI response write failed' : 'response: ' + wbScrubText(result.writeError.message || String(result.writeError), account) }
         } else if (result.finishError && success && !wbForwardHandleGone(result.finishError.message || String(result.finishError))) {
           success = false
-          failure = 'caller: ' + wbScrubText(result.finishError.message || String(result.finishError), account)
+          failure = cli ? 'CLI response finish failed' : 'caller: ' + wbScrubText(result.finishError.message || String(result.finishError), account)
         }
       }
       const facts = { usage: state.usage || {}, cacheObserved: true, site: site && site.id ? site.id : (site && site.site ? site.site : undefined) }
@@ -1457,7 +1471,9 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
     }
   }
   // network.write waits for this handler to return.
-  pump().catch(() => console.error('forward response cleanup failed'))
+  const start = () => pump().catch(() => console.error('forward response cleanup failed'))
+  if (cli) setTimeout(start, 0)
+  else start()
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
 }
 
@@ -1516,6 +1532,18 @@ async function wbForwardChat(event, body, control) {
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
+  if (control.cliLocal) {
+    try { control.cliBinding = await wbCliGrant() }
+    catch (e) { wbForwardCountFailure(control.live); return wbErrorResponse(503, wbCliError('store').message) }
+  }
+  // A client can require the verified transport without assigning an account,
+  // changing the strategy or accidentally submitting to an unbound peer.
+  const cliOnly = wbRouteHeader(event.headers || {}, 'x-workbuddy-cli-only')
+  const noCLI = () => {
+    wbForwardCountFailure(control.live)
+    return wbErrorResponse(409, '本次请求未选中绑定的本机 Windows CLI 账号，未发送聊天。', { code: 'windows_cli_required' })
+  }
+  if (cliOnly && (cliOnly !== '1' || !control.cliBinding)) return noCLI()
   const parts = wbTurnParts(body)
   const chat = String(control.live?.path).endsWith('/chat/completions')
   const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
@@ -1543,6 +1571,10 @@ async function wbForwardChat(event, body, control) {
       return answer
     }
     const a = target.account, at = Date.now()
+    // The CLI only receives the original selection, never another account's retry.
+    const useCLI = control.cliBinding?.id === a.id
+    if (cliOnly && !useCLI) return noCLI()
+    if (useCLI && finalAnswer) break
     tried.add(a.id)
     fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
     const answer = await wbForwardChatAttempt(event, body, control, target, contextStats)
@@ -1552,6 +1584,11 @@ async function wbForwardChat(event, body, control) {
     if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+    if (useCLI) {
+      if (answer.more) wbForwardStats.lastError = ''
+      else wbForwardCountFailure(control.live)
+      return answer
+    }
     if (answer.status === 401) {
       if (refusal && refusal.reason === 'rate-limit') await wbRouteBlock(a, target.model, refusal)
       wbForwardCountFailure(control.live)
@@ -1580,6 +1617,7 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   // Counts only: wbContextStats returns token estimates per category, never message text.
   const context = sharedContext !== undefined ? sharedContext : wbContextStats(body)
   wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
+  if (control.cliBinding?.id === target.account.id) return wbCliChat(event, body, control, target)
   const state = await wbLoadState()
   const salt = state.salt || ''
   const chat = JSON.parse(JSON.stringify(body))
@@ -1876,13 +1914,14 @@ async function wbForwardRequest(event) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok) return rejected(400, 'Invalid JSON body')
   wbLiveUpdate(live, { requestedModel: String(parsed.value && parsed.value.model || '') })
-  const control = { cancelled: false, handle: '', live: live }
+  const control = { cancelled: false, handle: '', live: live, cliLocal: rawPath === path && wbCliLocal(event) }
   let timer
   // Leave five seconds for the plugin-host's answer to cross back to the
   // listener. Late opens are explicitly closed once their headers arrive.
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => {
       control.cancelled = true
+      if (control.cliJob) control.cliJob.close()
       if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
       wbForwardCountFailure(control.live)
       wbForwardStats.lastError = 'headers: WorkBuddy 响应头等待超时'

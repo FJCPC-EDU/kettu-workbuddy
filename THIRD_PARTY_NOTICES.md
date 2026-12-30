@@ -8,6 +8,7 @@
 
 | 项目 | 许可证与版权 | 本项目中的参考 / 移植内容 |
 | --- | --- | --- |
+| [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/cli-reference) 与 [Agent SDK](https://www.codebuddy.cn/docs/cli/sdk-typescript) | CLI 2.192.0 附带的 LICENSE.txt，Copyright 2023 Tencent Cloud，MIT | 原生伴随程序独立实现本机 stream-json 通信，参考官方协议类型。CLI 由用户另行安装，插件不分发 CLI、SDK 或其原生模块。 |
 | [magpie-community/plugins · `packages/workbuddy`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy) | MIT，Copyright (c) 2026 magpie-community contributors | 浏览器登录与令牌续期流程（`src/20-auth.js`）、请求包装与聊天转发管线（`src/35-forward.js`，移植自 `packages/workbuddy/index.mjs`）、每日签到与 `/v3/config` 模型目录解析、请求头（`src/40-api.js`）；`src/34-routing.js` 的模型 token 窗口与 `src/65-jobs.js` 的续期退避说明也参考其实现 / README。 |
 | [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus) | MIT，Copyright (c) 2026 | 积分读取（`src/40-api.js`，参考 `board.mjs`）。 |
 | [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub) | MIT，Copyright (c) 2026 | 转发身份、请求头及会话 ID（`src/33-identity.js`），媒体、语音及嵌入协议（`src/36-media.js`、`src/37-relay.js`），以及设备令牌供给脚本（`native/cmd/kettu-workbuddy/device_token.cjs`，改编自 `scripts/device-token/generate.cjs`，只保留读取本机官方 SDK 并输出单行 JSON 的部分）。 |

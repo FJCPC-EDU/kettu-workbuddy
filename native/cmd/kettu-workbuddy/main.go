@@ -26,7 +26,7 @@ import (
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.15"
+const version = "0.5.16"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
@@ -52,6 +52,8 @@ type app struct {
 	mu       sync.Mutex
 	out      *syncWriter
 	proxies  map[string]*protocolProxy
+	chats    map[string]*cliTurn
+	chatWG   sync.WaitGroup
 	quit     chan struct{}
 	quitOnce sync.Once
 }
@@ -104,12 +106,16 @@ func main() {
 func (a *app) shutdown() {
 	a.quitOnce.Do(func() { close(a.quit) })
 	a.mu.Lock()
+	for _, chat := range a.chats {
+		chat.cancel()
+	}
 	list := make([]*protocolProxy, 0, len(a.proxies))
 	for id, p := range a.proxies {
 		list = append(list, p)
 		delete(a.proxies, id)
 	}
 	a.mu.Unlock()
+	a.chatWG.Wait()
 	for _, p := range list {
 		if p.cancel != nil {
 			p.cancel()
@@ -127,6 +133,8 @@ func (a *app) event(id, ev string, listen, upstream string, port int, errText st
 
 func (a *app) handle(req protocol.Request) {
 	switch protocol.CanonicalType(req.Type) {
+	case "clicheck", "cliopen", "clipart", "clisend", "cliread", "clicancel":
+		a.handleCLI(req, startCodeBuddy)
 	case "ping":
 		a.reply(req.ID, true, map[string]any{"pong": true, "version": version}, "")
 	case "info":

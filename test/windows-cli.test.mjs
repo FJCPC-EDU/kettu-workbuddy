@@ -1,0 +1,406 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
+
+const model = 'deepseek-v4.1-flash'
+const [owner, peer] = ['owner', 'peer'].map((id, i) => makeAccount({
+  id, uid: 'fixture-uid-' + i + '-123456', name: '同名示例', access: 'private-access-' + i, refresh: 'private-refresh-' + i,
+  loginAt: Date.now() - 600000, expires: Date.now() + 86400000, identity: i ? 'vscode' : 'desktop',
+}))
+const user = content => ({ role: 'user', content })
+const assistant = content => ({ role: 'assistant', content })
+const grantKey = 'windows-cli-chat'
+const types = p => p.nativeSent.filter(x => x.type.startsWith('cli')).map(x => x.type)
+const output = (p, handle) => p.writes.filter(w => w.handle === handle).map(w => w.data).join('')
+const snapshot = p => p.sendFromPanel({ type: 'snapshot' }, v => v.type === 'snapshot').then(v => v.data)
+const configure = (p, id, enabled = true) => p.sendFromPanel({ type: 'account.windowsCLI', id, enabled }, v => v.type === 'error' || v.saved === 'account.windowsCLI')
+const req = (p, id, params = {}, event = {}) => p.emit('network.request', {
+  id, method: 'POST', path: '/v1/cn/chat/completions', from: '127.0.0.1',
+  body: JSON.stringify({ model, messages: [user('private-question-' + id)], ...params }), ...event,
+}).then(([answer]) => answer)
+const done = (p, count = 1) => p.waitFor(() => {
+  const rows = p.store.get('forward-live') || []
+  return rows.length >= count && rows.every(row => row.state !== 'running') && rows
+})
+const end = { done: true, finish: 'stop', usage: { input_tokens: 9, cache_read_input_tokens: 3, cache_creation_input_tokens: 2, output_tokens: 5 }, credits: 0.25 }
+
+// Only synthetic Kettu and stdio frames. No installed CLI, accounts or upstream.
+async function fixture({ accounts = [owner, peer], routing = { mode: 'smart' }, storage, ...options } = {}) {
+  let p
+  const active = new Map(), sent = []
+  const native = { uid: owner.uid, prepare: null, read: null, answer: () => [{ text: '保' }, { text: '密🙂' }, end] }
+  const emit = message => Promise.resolve().then(() => p.emit('native.message', { message }))
+  const reply = (id, result) => emit({ type: 'reply', id, ok: true, result })
+  p = loadPlugin({ storage: structuredClone(storage || storageWithAccounts(accounts)), timeoutCap: 250,
+    prefs: { registerProviders: false, autoCheckin: false, routing },
+    fetch: async () => apiResponse({}),
+    open: async () => ({ status: 200, handle: 'direct' }),
+    read: async () => ({ done: true, data: 'data: {"choices":[{"delta":{"content":"direct"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' }),
+    native: {
+      async start() { emit({ type: 'hello', version: '0.5.16', pid: 1 }) },
+      async send(frame) {
+        const { type, key, uid, id } = frame
+        if (type === 'info') return reply(id, { version: '0.5.16', os: 'windows', arch: 'amd64' })
+        if (!type.startsWith('cli')) return reply(id, {})
+        if (type === 'cliOpen' || type === 'cliCheck') {
+          if (!native.uid || uid !== native.uid) return reply(id, { code: native.uid ? 'mismatch' : 'login', raw: 'private-upstream' })
+          if (type === 'cliOpen') active.set(key, { payload: '', uid })
+          if (native.prepare) await native.prepare(frame)
+          return reply(id, { ready: true })
+        }
+        if (type === 'cliCancel') { active.delete(key); return reply(id, {}) }
+        const entry = active.get(key)
+        if (!entry) return reply(id, { code: 'cancelled' })
+        if (type === 'cliRead') {
+          const part = native.read ? await native.read(entry) : entry.parts.shift()
+          if (part.done || part.code) active.delete(key)
+          return reply(id, part)
+        }
+        entry.payload += frame.data
+        if (type === 'cliSend') {
+          const history = JSON.parse(entry.payload)
+          sent.push({ key, uid: entry.uid, history })
+          entry.parts = native.answer(history)
+        }
+        return reply(id, { ready: true })
+      },
+    }, ...options,
+  })
+  await p.settle()
+  return Object.assign(p, { active, sent, native })
+}
+
+test('Windows CLI requires an explicit verified panel binding without changing tokens, identity or routing', async () => {
+  const p = await fixture()
+  const before = structuredClone(p.store.get('prefs'))
+  const initial = await snapshot(p)
+  assert.equal(initial.accounts[0].windowsCLI.enabled, false)
+  assert.deepEqual(types(p), [])
+  assert.equal((await req(p, 'default')).status, 200)
+  await done(p)
+  assert.equal(p.requests.filter(x => x.open).length, 1)
+  const denied = await configure(p, peer.id)
+  assert.equal(denied.type, 'error')
+  assert.match(denied.message, /不符/)
+  assert.equal(p.store.has(grantKey), false)
+  const ok = await configure(p, owner.id)
+  assert.deepEqual(ok.data.accounts[0].windowsCLI, { enabled: true, status: 'verified', other: false })
+  assert.equal(ok.data.accounts[1].windowsCLI.other, true)
+  assert.equal((await configure(p, peer.id)).type, 'error')
+  assert.equal(p.store.get(grantKey).id, owner.id)
+  assert.deepEqual(p.store.get('prefs'), before)
+  assert.deepEqual(p.store.get('account:' + owner.id), owner)
+  assert.deepEqual(p.store.get('account:' + peer.id), peer)
+  assert.deepEqual(types(p), ['cliCheck', 'cliCancel', 'cliCheck'])
+  assert.doesNotMatch(JSON.stringify([ok, denied, p.logs]), /private-upstream|private-access|private-refresh|fixture-uid/)
+  await configure(p, owner.id, false)
+  assert.equal(p.store.get(grantKey), false)
+})
+
+test('Windows CLI checks each turn before sending the exact history and records only completed output', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  const first = [user('private-question-turn1')]
+  const one = await req(p, 'one', { messages: first, stream: false, conversation_id: 'secret-id' })
+  assert.equal(one.status, 200)
+  assert.equal(one.more, true)
+  assert.deepEqual(p.writes, [])
+  const [firstRow] = await done(p)
+  const json = JSON.parse(output(p, 'one'))
+  assert.equal(json.object, 'chat.completion')
+  assert.equal(json.choices[0].message.content, '保密🙂')
+  assert.equal(json.choices[0].finish_reason, 'stop')
+  assert.equal(json.model, model)
+  assert.deepEqual(json.usage, { prompt_tokens: 9, completion_tokens: 5, total_tokens: 14, cached_tokens: 3, prompt_tokens_details: { cached_tokens: 3 } })
+  assert.equal(firstRow.localCLI, true)
+  assert.equal(firstRow.accountId, owner.id)
+  assert.equal(firstRow.credits, 0.25)
+  const history = [...first, assistant('保密🙂'), user('private-question-turn2')]
+  const two = await req(p, 'two', { messages: history, conversation_id: 'secret-id', stream: true, stream_options: { include_usage: true } })
+  assert.equal(two.headers['content-type'], 'text/event-stream')
+  const rows = await done(p, 2)
+  const sse = output(p, 'two').split('\n\n').filter(x => x.startsWith('data: '))
+  assert.equal(sse.pop(), 'data: [DONE]')
+  const frames = sse.map(x => JSON.parse(x.slice(6)))
+  assert.equal(frames.map(x => x.choices[0]?.delta.content).join(''), '保密🙂')
+  assert.equal(frames.at(-2).choices[0].finish_reason, 'stop')
+  assert.deepEqual(frames.at(-1).usage, json.usage)
+  assert.ok(frames.every(f => f.id === frames[0].id && f.id !== json.id && f.model === model))
+  assert.equal(rows[0].routing.reason, 'same-session')
+  assert.deepEqual(rows.map(r => [r.accountId, r.state, r.stage]), [[owner.id,'done','complete'],[owner.id,'done','complete']])
+  assert.deepEqual(p.sent.map(x => x.history), [first, history])
+  assert.notEqual(p.sent[0].key, p.sent[1].key)
+  assert.deepEqual(types(p), ['cliCheck','cliOpen','cliSend','cliRead','cliRead','cliRead','cliOpen','cliSend','cliRead','cliRead','cliRead'])
+  assert.ok(p.nativeSent.filter(x => x.type === 'cliOpen').every(x => x.site === owner.site && x.uid === owner.uid && x.model === model && !x.data))
+  assert.equal(p.active.size, 0)
+  assert.deepEqual(p.requests, [])
+  const view = await snapshot(p)
+  assert.equal(view.creditUsage.total, 0.5)
+  assert.equal(view.creditUsage.tokens.total, 28)
+  assert.doesNotMatch(JSON.stringify([view, p.logs, p.notifications, p.posted]), /private-question|保密|secret-id|fixture-uid|private-access|private-refresh/)
+  assert.doesNotMatch(JSON.stringify(p.nativeSent), /private-access|private-refresh|secret-id/)
+})
+
+test('manual routing and the 20-credit reserve stay in charge, even for same-name accounts', async () => {
+  const p = await fixture({ routing: { mode: 'manual', manual: { workbuddy: peer.id } } })
+  await configure(p, owner.id)
+  await req(p, 'peer')
+  assert.equal((await done(p))[0].accountId, peer.id)
+  assert.equal(p.requests.find(x => x.open).init.headers['X-User-Id'], peer.uid)
+  assert.deepEqual(types(p), ['cliCheck'])
+  p.store.get('prefs').routing.manual.workbuddy = owner.id
+  p.store.get('account:' + owner.id).credits = { total: 19 }
+  assert.equal((await req(p, 'low')).status, 429)
+  assert.deepEqual(types(p), ['cliCheck'])
+  p.store.get('account:' + owner.id).credits.total = 21
+  await req(p, 'ok')
+  assert.equal((await done(p,3))[0].accountId, owner.id)
+  assert.deepEqual(p.sent.map(x => x.uid), [owner.uid])
+})
+
+test('official login lost or changed after a successful turn never sends data or renews, replays or pauses the account', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  await req(p, 'one')
+  await done(p)
+  const messages = [user('private-question-one'), assistant('保密🙂'), user('private-follow-up')]
+  p.native.uid = peer.uid
+  const wrong = await req(p, 'two', { messages })
+  assert.equal(wrong.status, 401)
+  assert.equal(JSON.parse(wrong.body).error.code, 'windows_cli_mismatch')
+  p.native.uid = ''
+  const missing = await req(p, 'three', { messages })
+  assert.equal(JSON.parse(missing.body).error.code, 'windows_cli_login')
+  const rows = await done(p, 3)
+  assert.ok(rows.every(row => row.accountId === owner.id && row.routing.attempts.length === 1))
+  assert.equal(p.sent.length, 1)
+  assert.doesNotMatch(JSON.stringify([p.nativeSent, rows, p.posted, p.logs, wrong, missing]), /private-follow-up|private-upstream/)
+  assert.equal(p.requests.length, 0)
+  assert.deepEqual(p.store.get('account:' + owner.id), owner)
+  p.native.uid = owner.uid
+  await req(p, 'again', { messages })
+  await done(p, 4)
+  assert.equal(p.sent.length, 2)
+  assert.equal(p.active.size, 0)
+})
+
+test('plugin login replacement while the CLI opens cancels before commit, even when uid is unchanged', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  p.native.prepare = () => { p.store.get('account:owner').loginAt++ }
+  const answer = await req(p, 'stale')
+  assert.equal(answer.status, 409)
+  assert.equal(JSON.parse(answer.body).error.code, 'windows_cli_changed')
+  assert.equal(p.active.size, 0)
+  assert.deepEqual(types(p), ['cliCheck', 'cliOpen', 'cliCancel'])
+  assert.equal(p.requests.length, 0)
+  assert.equal((await snapshot(p)).accounts[0].windowsCLI.status, 'changed')
+})
+
+test('rejects ambiguous, missing, international, enterprise and API key identities before a check', async () => {
+  const rows = [owner, { ...peer, uid: owner.uid }, ...[{ site: 'workbuddy-ai' }, { enterpriseId: 'team' }, { uid: '' }, { source: 'key' }, { expired: true }].map((patch, i) => ({ ...peer, id: 'other-' + i, ...patch }))]
+  const p = await fixture({ accounts: rows })
+  for (const a of rows) assert.equal((await configure(p, a.id)).type, 'error')
+  assert.deepEqual(types(p), [])
+  assert.equal(p.store.has(grantKey), false)
+})
+
+test('only the original loopback China chat endpoint can use a grant, including with a LAN key or forged forwarding headers', async () => {
+  const p = await fixture({ accounts: [owner] })
+  await configure(p, owner.id)
+  const apiKey = p.store.get('prefs').access.key
+  const headers = { authorization: 'Bearer ' + apiKey }
+  const cases = [
+    { path: '/v1/chat/completions' }, { from: '' }, { from: '192.168.1.15', headers },
+    { path: '/workbuddy/v1/cn/chat/completions', headers }, { path: '/u/v1/cn/chat/completions', headers },
+    { headers: { ...headers, 'x-wb-relay-secret': 'secret-relay-token', 'x-real-ip': '192.168.1.9' } },
+    { from: '10.1.2.3', headers: { ...headers, 'x-wb-relay-secret': 'secret-relay-token', 'x-real-ip': '127.0.0.1' } },
+  ]
+  for (const [i, event] of cases.entries()) {
+    const res = await req(p, 'original' + i, {}, event)
+    assert.equal(res.status, 200)
+    await done(p, i + 1)
+  }
+  assert.equal(p.requests.filter(x => x.open).length, cases.length)
+  assert.deepEqual(types(p), ['cliCheck'])
+  const denied = await req(p, 'unauthorized', {}, { from: '10.1.2.3' })
+  assert.equal(denied.status, 401)
+  assert.deepEqual(types(p), ['cliCheck'])
+})
+
+test('does not fetch images, execute tools, downgrade generation controls or accept launch parameters', async () => {
+  const p = await fixture({ accounts: [owner] })
+  await configure(p, owner.id)
+  const invalid = [
+    { tools: [{ type: 'function' }] }, { tool_choice: 'auto' }, { functions: [{}] },
+    { messages: [user([{ type: 'image_url', image_url: { url: 'https://example.invalid/image' } }])] },
+    { messages: [assistant('text'), { role: 'tool', content: 'result' }, user('ok')] },
+    { messages: [{ ...assistant(''), tool_calls: [{}] }, user('ok')] },
+    { messages: [user([{ type: 'text', text: 'ok' }, { type: 'file' }])] },
+    { messages: [assistant('ended')] }, { max_tokens: 1 }, { temperature: 0 }, { n: 2 },
+    { command: '/run', path: 'arbitrary', env: { NODE_OPTIONS: 'unsafe' } }, { model: '--version' },
+  ]
+  for (const [i, patch] of invalid.entries()) {
+    const res = await req(p, 'unsupported' + i, patch)
+    assert.equal(res.status, 400, JSON.stringify(patch))
+    assert.match(JSON.parse(res.body).error.code, /^windows_cli_/)
+  }
+  assert.deepEqual(types(p), ['cliCheck'])
+  assert.deepEqual(p.requests, [])
+  const direct = await req(p, 'tools', invalid[0], { path: '/v1/chat/completions' })
+  assert.equal(direct.status, 200)
+  assert.equal(types(p).length, 1)
+})
+
+test('large payload chunk boundaries preserve supplementary characters and concurrent same-id conversations stay isolated', async () => {
+  const p = await fixture({ accounts: [owner], timeoutCap: 3000 })
+  await configure(p, owner.id)
+  p.native.answer = history => [{ text: 'answer-' + history.at(-1).content.slice(-1) }, end]
+  const first = user('共同首句')
+  const histories = ['A','B'].map(letter => [first, assistant(letter), user('🙂'.repeat(290000) + letter)])
+  await Promise.all(histories.map((messages, i) => req(p, 'concurrent' + i, { messages, stream: false, conversation_id: 'same' })))
+  await done(p, 2)
+  assert.ok(p.sent[0].key !== p.sent[1].key)
+  for (const [i, history] of histories.entries()) {
+    const entry = p.sent.find(e => e.history[1].content === history[1].content)
+    assert.ok(JSON.stringify(entry.history) === JSON.stringify(history))
+    assert.equal(JSON.parse(output(p, 'concurrent' + i)).choices[0].message.content, 'answer-' + history[1].content)
+  }
+  assert.ok(types(p).includes('cliPart'))
+  for (const frame of p.nativeSent.filter(x => x.data)) {
+    assert.ok(Buffer.byteLength(JSON.stringify(frame)) < 1024 * 1024)
+    assert.ok(frame.data.isWellFormed())
+  }
+  assert.equal(p.active.size, 0)
+})
+
+test('a failed CLI stream has no success terminator, no accounting and no direct retry', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  p.native.answer = () => [{ text: 'private-start' }, { code: 'incomplete', detail: 'private-upstream' }]
+  const res = await req(p, 'bad', { stream: true })
+  assert.equal(res.status, 200)
+  const [row] = await done(p)
+  assert.equal(row.status, 200)
+  assert.equal(row.state, 'failed')
+  assert.match(output(p, 'bad'), /"error"/)
+  assert.doesNotMatch(output(p, 'bad'), /\[DONE\]|"finish_reason":"stop"|private-upstream/)
+  assert.doesNotMatch(JSON.stringify([row, p.logs, p.posted]), /private-start|private-upstream|private-question/)
+  assert.equal((await snapshot(p)).creditUsage.total, 0)
+  assert.equal(p.requests.length, 0)
+  assert.equal(p.active.size, 0)
+})
+
+test('JSON failure keeps a sanitized error and structured quota only affects later selection', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  p.native.answer = () => [{ text: 'private-start' }, { code: 'quota', detail: 'private-upstream' }]
+  await req(p, 'quota', { stream: false })
+  await done(p)
+  assert.match(JSON.parse(output(p, 'quota')).error.message, /额度/)
+  assert.doesNotMatch(output(p, 'quota'), /private-start|private-upstream/)
+  assert.deepEqual(p.requests, [])
+  await req(p, 'new')
+  const [next] = await done(p, 2)
+  assert.equal(next.accountId, peer.id)
+  assert.equal(next.routing.skips[0].reason, 'model-quota')
+  assert.equal(p.sent.length, 1)
+})
+
+test('expired header deadline cancels a pending open and will not send a delayed prompt', async () => {
+  const p = await fixture({ timeoutCap: 60 })
+  await configure(p, owner.id)
+  let release
+  p.native.prepare = () => new Promise(resolve => { release = resolve })
+  const pending = req(p, 'deadline')
+  await p.waitFor(() => release)
+  const res = await pending
+  assert.equal(res.status, 504)
+  release()
+  const [row] = await done(p)
+  await p.settle()
+  assert.equal(row.state, 'failed')
+  assert.equal(p.active.size, 0)
+  assert.deepEqual(types(p), ['cliCheck','cliOpen','cliCancel'])
+  assert.equal(p.sent.length + p.writes.length + p.requests.length, 0)
+})
+
+test('stopping an in-flight grant invalidates late CLI output and frees the smart routing slot', async () => {
+  const p = await fixture({ accounts: [owner] })
+  await configure(p, owner.id)
+  let release
+  p.native.read = () => new Promise(resolve => { release = resolve })
+  await req(p, 'cancel')
+  await p.waitFor(() => release)
+  await configure(p, owner.id, false)
+  release({ text: 'private-late' })
+  const [row] = await done(p)
+  assert.equal(row.state, 'failed')
+  assert.doesNotMatch(output(p, 'cancel'), /private-late|\[DONE\]/)
+  assert.equal(p.active.size, 0)
+  assert.equal(types(p).filter(t => t === 'cliCancel').length, 1)
+  await req(p, 'ordinary')
+  assert.equal((await done(p, 2))[0].localCLI, undefined)
+  assert.equal(p.requests.filter(x => x.open).length, 1)
+})
+
+test('a downstream disconnect stops the child and never exposes the write error', async () => {
+  const p = await fixture({ write() { throw Error('private-write') } })
+  await configure(p, owner.id)
+  await req(p, 'dropped')
+  const [row] = await done(p)
+  assert.equal(row.state, 'failed')
+  assert.equal(p.active.size, 0)
+  assert.equal(p.finishes.length, 0)
+  assert.equal(p.sent.length, 1)
+  assert.doesNotMatch(JSON.stringify([row, p.logs, p.posted]), /private-write/)
+  assert.equal((await snapshot(p)).creditUsage.total, 0)
+})
+
+test('a grant survives reload but login checks never do, and removal clears it', async () => {
+  const p = await fixture()
+  await configure(p, owner.id)
+  const restarted = await fixture({ storage: Object.fromEntries(p.store) })
+  assert.equal((await snapshot(restarted)).accounts[0].windowsCLI.enabled, true)
+  assert.deepEqual(types(restarted), [])
+  restarted.native.uid = peer.uid
+  assert.equal((await req(restarted, 'reloaded')).status, 401)
+  assert.equal(restarted.sent.length, 0)
+  await restarted.sendFromPanel({ type: 'account.remove', id: owner.id })
+  assert.equal(restarted.store.has(grantKey), false)
+})
+
+test('CLI-only requests never force a route or fall through to a different account or transport', async () => {
+  const event = { headers: { 'X-WorkBuddy-CLI-Only': '1' } }
+  const p = await fixture({ routing: { mode: 'manual', manual: { workbuddy: peer.id } } })
+  assert.equal((await req(p, 'no-grant', {}, event)).status, 409)
+  await configure(p, owner.id)
+  const other = await req(p, 'peer', {}, event)
+  assert.equal(other.status, 409)
+  assert.equal(JSON.parse(other.body).error.code, 'windows_cli_required')
+  assert.equal(p.store.get('prefs').routing.manual.workbuddy, peer.id)
+  assert.equal((await req(p, 'not-loopback', {}, { ...event, from: '' })).status, 409)
+  assert.equal((await req(p, 'generic', {}, { ...event, path: '/v1/chat/completions' })).status, 409)
+  assert.deepEqual(types(p), ['cliCheck'])
+  p.store.get('prefs').routing.manual.workbuddy = owner.id
+  assert.equal((await req(p, 'bound', {}, event)).status, 200)
+  await done(p, 5)
+  assert.deepEqual(p.sent.map(x => x.uid), [owner.uid])
+  assert.deepEqual(p.requests, [])
+})
+
+test('a refused final write fails the CLI reply, while a close after delivered output keeps success', async () => {
+  for (const refuse of [true,false]) {
+    const p = await fixture({
+      write() { if (refuse) return false },
+      finish() { throw new Error('The handle is unknown') },
+    })
+    await configure(p, owner.id)
+    p.native.answer = () => [{ text: "Sorry, I can't respond to this question." }, end]
+    await req(p, 'tail', { stream: false })
+    const [row] = await done(p)
+    assert.equal(row.state, refuse ? 'failed' : 'done')
+    assert.equal((await snapshot(p)).creditUsage.total, refuse ? 0 : end.credits)
+    assert.equal(JSON.parse(output(p, 'tail')).choices[0].message.content, "Sorry, I can't respond to this question.")
+  }
+})
