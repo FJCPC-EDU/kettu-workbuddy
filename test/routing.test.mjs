@@ -17,6 +17,24 @@ async function send(p, id, extra) {
   return answer
 }
 const users = p => p.requests.filter(r => r.open).map(r => r.init.headers['X-User-Id'])
+
+test('first streaming chat records a gateway HTML 401 at open without rotating or renewing', async () => {
+  const p = await boot('order', {
+    open: async () => ({ status: 401, headers: { 'content-type': 'text/html' }, handle: 'gateway' }),
+    read: async () => ({ data: '<html>private-gateway-detail</html>', done: true }),
+  })
+  const answer = await send(p, 'first', { model: 'deepseek-v4.1-flash', stream: true, max_tokens: 8 })
+  assert.equal(answer.status, 401)
+  assert.match(JSON.parse(answer.body).error.message, /HTTP 401 HTML/)
+  assert.deepEqual(users(p), ['u0'])
+  assert.equal(p.requests.some(r => r.url.endsWith('/auth/token/refresh')), false)
+  const [row] = p.store.get('forward-live')
+  assert.deepEqual([row.stage, row.status, row.messages, row.tools], ['open', 401, 1, 0])
+  assert.match(row.error, /HTTP 401 HTML/)
+  assert.doesNotMatch(answer.body + JSON.stringify(row), /private-gateway-detail/)
+  assert.ok(!p.store.get('account:a0').expired)
+})
+
 async function live(p) { return (await p.sendFromPanel({ type: 'live.poll' }, m => m.type === 'live')).rows }
 
 test('concurrent rotate selections advance atomically and weight is smooth rather than batched', async () => {
