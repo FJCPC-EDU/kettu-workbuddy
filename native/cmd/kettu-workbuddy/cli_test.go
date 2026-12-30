@@ -50,7 +50,7 @@ func TestCLIAuthBeforeBody(t *testing.T) {
 }
 
 func TestCLIIndependentAuthentication(t *testing.T) {
-	url := `{"type":"control_request","request":{"subtype":"auth_url_callback","authState":{"authUrl":"https://example.invalid/fixture-private"}}}` + "\n"
+	url := `{"type":"control_request","request":{"subtype":"auth_url_callback","authState":{"authUrl":"https://www.codebuddy.cn/fixture-private"}}}` + "\n"
 	result := `{"type":"control_request","request":{"subtype":"auth_result_callback","success":true,"userinfo":` + fakeLogin + `}}`
 	for _, tc := range []struct{ name, init, frames, code string }{
 		{"approved", "null", url + result, ""},
@@ -316,7 +316,7 @@ func TestCLILaunchIsolation(t *testing.T) {
 		t.Setenv(k, "fixture-private")
 	}
 	cmd := strings.Join(cliArgs("installed-bin", "sid"), "|") + "|" + strings.Join(cliEnvironment("node.exe"), "|")
-	for _, s := range []string{"--no-orphans", "--setting-sources||", "--tools||", "--no-plugin-management", "--permission-mode|dontAsk", "--max-turns|1", "--strict-mcp-config", "--no-session-persistence", "disableAllHooks", "CODEBUDDY_DISABLE_PLUGIN_INSTALLS=1", "CODEBUDDY_DISABLE_FILE_LOGS=1", "CODEBUDDY_INTERNET_ENVIRONMENT=internal"} {
+	for _, s := range []string{"--no-orphans", "--setting-sources|none|", "--tools||", "--no-plugin-management", "--permission-mode|dontAsk", "--max-turns|1", "--strict-mcp-config", "--no-session-persistence", "disableAllHooks", "CODEBUDDY_DISABLE_PLUGIN_INSTALLS=1", "CODEBUDDY_DISABLE_FILE_LOGS=1", "CODEBUDDY_INTERNET_ENVIRONMENT=internal"} {
 		if !strings.Contains(cmd, s) {
 			t.Error("missing", s)
 		}
@@ -382,7 +382,7 @@ assert.deepEqual(require('node:fs').readdirSync('.'), [])
 assert.equal(get('--tools'), '')
 assert.equal(get('--permission-mode'), 'dontAsk')
 assert.ok(args.includes('--include-partial-messages') && args.includes('--strict-mcp-config'))
-assert.equal(get('--setting-sources'), '')
+assert.equal(get('--setting-sources'), 'none')
 assert.equal(JSON.parse(get('--settings')).disableAllHooks, true)
 assert.ok(args.includes('--no-session-persistence'))
 assert.equal(args.some(arg => arg.includes('fixture-user-data')), false)
@@ -396,7 +396,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     if (frame.request.subtype === 'authenticate') {
       assert.ok(profile && !fs.existsSync(profile))
       assert.equal(frame.request.methodId, 'external')
-      emit({type:'control_request',request:{subtype:'auth_url_callback',authState:{authUrl:'https://example.invalid/fixture-private'}}})
+      emit({type:'control_request',request:{subtype:'auth_url_callback',authState:{authUrl:'https://www.codebuddy.cn/fixture-private'}}})
       // A synthetic marker only. A new child must reopen this exact profile.
       fs.writeFileSync(profile, 'fixture marker', {flag:'wx'})
       emit({type:'control_request',request:{subtype:'auth_result_callback',success:true,userinfo:{userId:'fixture-second',token:'fixture-private'}}})

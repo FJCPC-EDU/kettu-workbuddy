@@ -97,11 +97,7 @@ func cliArgs(bin, session string) []string {
 func (o cliOptions) args(bin, session string) []string {
 	settings := map[string]any{"disableAllHooks": true, "enabledPlugins": map[string]bool{},
 		"autoCompactEnabled": false, "enableModelRequestedCompact": false}
-	tools, sources := "", ""
-	if o.Version == 1 {
-		// SDK settingSources: [] maps to the explicit "none" sentinel.
-		sources = "none"
-	}
+	tools := ""
 	if o.Tools {
 		// A single per-process SDK server. Unlike a list of function names,
 		// the documented per-server rule stays small on Windows.
@@ -117,7 +113,7 @@ func (o cliOptions) args(bin, session string) []string {
 	args := []string{bin, "--print", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--include-partial-messages", "--session-id", session, "--agent", "cli",
 		"--tools", tools, "--permission-mode", "dontAsk", "--max-turns", "1",
-		"--setting-sources", sources, "--settings", string(config),
+		"--setting-sources", "none", "--settings", string(config),
 		"--strict-mcp-config", "--no-plugin-management", "--no-session-persistence", "--no-orphans"}
 	if o.Tools {
 		args = append(args, "--allowedTools", tools)

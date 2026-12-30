@@ -47,8 +47,17 @@ type cliControl struct {
 	Success     bool          `json:"success"`
 	Environment string        `json:"environment"`
 	Models      []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	} `json:"models"`
+	AvailableModels []struct {
+		ID string `json:"modelId"`
+	} `json:"availableModels"`
+	RawModels []cliRawModel `json:"rawModels"`
+	AuthState struct {
+		URL   string `json:"authUrl"`
+		State string `json:"state"`
+	} `json:"authState"`
 	Current string `json:"currentModelId"`
 	Model   string `json:"model"`
 	Session string `json:"session_id"`
@@ -111,6 +120,10 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 			if id == "login" {
 				switch frame.Request.Subtype {
 				case "auth_url_callback":
+					state := frame.Request.AuthState
+					if sawLoginURL || !cliOfficialLoginURL(state.URL, state.State) {
+						return cliControl{}, "login"
+					}
 					sawLoginURL = true
 					continue
 				case "auth_result_callback":
@@ -125,7 +138,8 @@ func (p *cliProcess) control(id string, request map[string]any) (cliControl, str
 		if frame.Type != "control_response" || frame.Response.ID != id || frame.Response.Subtype != "success" {
 			break
 		}
-		if id == "login" && (!sawLoginURL || !frame.Response.Data.Success) {
+		// Only the two official browser callbacks can complete a login.
+		if id == "login" {
 			return cliControl{}, "login"
 		}
 		return frame.Response.Data, ""
@@ -141,20 +155,25 @@ func (p *cliProcess) initControl(probe bool) (cliControl, string) {
 }
 
 func (p *cliProcess) authenticate(uid string) string {
+	_, code := p.signIn(uid)
+	return code
+}
+
+func (p *cliProcess) signIn(uid string) (string, string) {
 	init, code := p.initControl(true)
 	if code != "" {
-		return code
+		return "", code
 	}
 	// A fresh profile must be empty, even if the default login would match.
 	if (init.Environment != "" && init.Environment != "internal") || (init.Account != nil && (bool(init.Account.SignedIn) || init.Account.UserID != "" || init.Account.UID != "")) {
-		return "mismatch"
+		return "", "mismatch"
 	}
 	// The SDK's external browser method and the China environment are separate.
 	result, code := p.control("login", map[string]any{"subtype": "authenticate", "methodId": "external", "environment": "internal"})
 	if code != "" {
-		return code
+		return "", code
 	}
-	return result.Userinfo.verify(uid, result.Environment)
+	return result.Userinfo.loginUID(uid, result.Environment)
 }
 
 func (p *cliProcess) initialize(uid, model, session string, probe bool) string {

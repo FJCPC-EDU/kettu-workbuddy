@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"kettu-workbuddy/native/protocol"
 )
@@ -28,23 +29,27 @@ type cliTurn struct {
 	profile  string
 	created  bool
 	forgetID string
+	login    bool
+	cancelID string
 	cancel   context.CancelFunc
 	requests chan protocol.Request
 }
 
-// This is the entire return surface to QuickJS. No raw CLI frames, stderr,
-// control replies, permission details, account data or diagnostic strings.
+// Discovery returns only the verified UID to the plugin. Never send credentials,
+// raw control replies, stderr or diagnostic strings to QuickJS.
 type cliReply struct {
-	Code    string        `json:"code,omitempty"`
-	Ready   bool          `json:"ready,omitempty"`
-	Scoped  bool          `json:"scoped,omitempty"`
-	Content bool          `json:"content,omitempty"`
-	Call    *cliCallChunk `json:"call,omitempty"`
-	Text    string        `json:"text,omitempty"`
-	Done    bool          `json:"done,omitempty"`
-	Finish  string        `json:"finish,omitempty"`
-	Usage   *cliUsage     `json:"usage,omitempty"`
-	Credits *float64      `json:"credits,omitempty"`
+	Code    string             `json:"code,omitempty"`
+	Ready   bool               `json:"ready,omitempty"`
+	Scoped  bool               `json:"scoped,omitempty"`
+	Content bool               `json:"content,omitempty"`
+	Call    *cliCallChunk      `json:"call,omitempty"`
+	Text    string             `json:"text,omitempty"`
+	Done    bool               `json:"done,omitempty"`
+	Finish  string             `json:"finish,omitempty"`
+	Usage   *cliUsage          `json:"usage,omitempty"`
+	Credits *float64           `json:"credits,omitempty"`
+	UID     string             `json:"uid,omitempty"`
+	Models  *[]cliCatalogModel `json:"models,omitempty"`
 }
 
 // One actor per HTTP request. A read pulls at most one bounded fragment and
@@ -63,6 +68,12 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 	case "clicancel":
 		if t != nil {
 			t.cancel()
+			// A cancelled browser action can be retried immediately after the
+			// acknowledgement. Release its process and login slot first.
+			if t.login && t.cancelID == "" && r.ID != "" {
+				t.cancelID = r.ID
+				return
+			}
 		}
 		fail("")
 	case "cliforget":
@@ -84,12 +95,14 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			return
 		}
 		a.forgetCLI(r.ID, r.Profile)
-	case "clilogin", "clicheck", "cliopen":
+	case "clilogin", "clicheck", "clicatalog", "cliopen":
 		if t != nil || len(a.chats) >= cliMaxActive {
 			fail("busy")
 			return
 		}
-		if r.Site != "workbuddy" || !validCLIUID(r.UID) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || (kind != "cliopen" && r.Data != "") ||
+		discover := (kind == "clilogin" || kind == "clicheck") && r.UID == ""
+		if r.Site != "workbuddy" || (!discover && !validCLIUID(r.UID)) || (kind == "cliopen" && !cliModel.MatchString(r.Model)) || (kind != "cliopen" && r.Data != "") ||
+			r.Token != "" || r.Path != "" || r.Upstream != "" ||
 			(r.Profile != "" && !cliKey.MatchString(r.Profile)) || (kind == "clilogin" && r.Profile != r.Key) || (kind == "clicheck" && r.Profile != "") {
 			fail("invalid")
 			return
@@ -113,6 +126,7 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), cliTurnLimit)
 		t = &cliTurn{uid: r.UID, profile: r.Profile, cancel: cancel, requests: make(chan protocol.Request, 1)}
+		t.login = kind == "clilogin" || kind == "clicheck"
 		a.chats[r.Key] = t
 		a.chatWG.Add(1)
 		go func() {
@@ -129,10 +143,13 @@ func (a *app) handleCLI(r protocol.Request, launch cliLauncher) {
 			}
 			if t.forgetID != "" {
 				a.forgetCLI(t.forgetID, t.profile)
-			} else if t.created && !reply.Ready {
-				forgetCLIProfile(t.profile)
+			} else if t.created && !reply.Ready && !forgetCLIProfile(t.profile) {
+				reply = cliReply{Code: "cleanup"}
 			}
 			a.mu.Unlock()
+			if t.cancelID != "" {
+				a.reply(t.cancelID, true, cliReply{}, "")
+			}
 			if last != "" {
 				a.reply(last, true, reply, "")
 			}
@@ -165,7 +182,9 @@ func (a *app) forgetCLI(id, profile string) {
 }
 
 func validCLIUID(uid string) bool {
-	return uid != "" && len(uid) <= 256 && strings.TrimSpace(uid) == uid && !strings.ContainsAny(uid, "\x00\r\n")
+	return uid != "" && len(uid) <= 256 && strings.IndexFunc(uid, func(c rune) bool {
+		return unicode.IsSpace(c) || unicode.IsControl(c) || c == '\ufeff'
+	}) < 0
 }
 
 func newCLISession() (string, error) {
@@ -180,6 +199,7 @@ func newCLISession() (string, error) {
 
 func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch cliLauncher) (string, cliReply) {
 	kind := protocol.CanonicalType(open.Type)
+	expected := open.UID
 	if kind == "clilogin" {
 		dir, err := cliProfileDir(open.Profile)
 		if err != nil || os.Mkdir(dir, 0700) != nil {
@@ -194,12 +214,13 @@ func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch
 		if err != nil {
 			return open.ID, cliReply{Code: "unavailable"}
 		}
-		code := login.authenticate(open.UID)
+		uid, code := login.signIn(expected)
 		login.close()
 		if code != "" || ctx.Err() != nil {
 			return open.ID, cliReply{Code: code}
 		}
 		// Only a second, clean process can confirm a restorable login.
+		expected = uid
 	}
 	// A missing private login cannot be satisfied by the default account,
 	// even when the user has since signed that same UID in globally.
@@ -210,24 +231,28 @@ func (t *cliTurn) run(ctx context.Context, a *app, open protocol.Request, launch
 	if err != nil {
 		return open.ID, cliReply{Code: "unavailable"}
 	}
-	options, ok := cliOpenOptions(open.Data)
-	if !ok {
-		return open.ID, cliReply{Code: "options"}
+	var options cliOptions
+	if kind == "cliopen" {
+		var ok bool
+		options, ok = cliOpenOptions(open.Data)
+		if !ok {
+			return open.ID, cliReply{Code: "options"}
+		}
+		ctx = context.WithValue(ctx, cliOptionsKey{}, options)
 	}
-	p, err := launch(context.WithValue(ctx, cliOptionsKey{}, options), session, open.Profile)
+	p, err := launch(ctx, session, open.Profile)
 	if err != nil {
 		return open.ID, cliReply{Code: "unavailable"}
 	}
 	defer p.close()
 	p.options = options
-	probe := kind != "cliopen"
-	if code := p.initialize(open.UID, open.Model, session, probe); code != "" {
+	if kind != "cliopen" {
+		return open.ID, t.probeLogin(a, p, kind, expected, open.UID == "")
+	}
+	if code := p.initialize(open.UID, open.Model, session, false); code != "" {
 		return open.ID, cliReply{Code: code}
 	}
 	ready := cliReply{Ready: true, Scoped: open.Profile != ""}
-	if probe {
-		return open.ID, ready
-	}
 	ready.Content = open.Data != ""
 	a.reply(open.ID, true, ready, "")
 	var body strings.Builder
