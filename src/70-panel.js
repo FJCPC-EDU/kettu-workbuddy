@@ -185,6 +185,7 @@ async function wbBuildSnapshot() {
       text: wbScrubText(wbAccessScrub(wbLiveRedact(row.text, rawAccounts))),
       accountName: wbScrubText(wbLiveRedact(row.accountName, rawAccounts)), accountId: row.accountId })),
     providers: providers,
+    routingCenter: await wbRoutingCenter(),
     tasks: wbTasksPublic(tasksState, rawAccounts),
     workbuddyStatus,
     mediaTasks: mediaTasks,
@@ -615,8 +616,13 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
+  if (type === 'routing.preview') {
+    return await reply({ type, data: await wbRoutePreview(msg) })
+  }
+
   if (type === 'routing.save') {
-    await wbSavePrefs({ routing: wbRoutePrefs(msg.routing) })
+    const saved = await wbSavePrefs(async current => ({ routing: wbRouteDraft(current.routing, msg.routing, await wbListAccounts(true)) }))
+    wbSlowSettingsChanged(saved.routing)
     return await snapReply({ saved: 'routing.save' })
   }
 

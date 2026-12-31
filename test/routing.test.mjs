@@ -259,16 +259,23 @@ test('drain respects recovery and rotate keeps tool results and continuation on 
   assert.deepEqual(users(q), ['u0', 'u0', 'u0', 'u1'])
 })
 
-test('429 selects the next account once and a later request skips its persisted cooldown; no cross-build fallback', async () => {
+test('429 stops the submitted turn and only later sessions can use another login, including after restart', async () => {
   let opens = 0
   const p = await boot('order', { open: async () => ++opens === 1 ? { status: 429, headers: { 'Retry-After': '90' }, handle: 'limited' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'limited' ? JSON.stringify({ code: 100, msg: 'limited' }) : sse({}), done: true }) })
-  assert.equal((await send(p, 'failover')).status, 200)
-  await send(p, 'later')
-  assert.deepEqual(users(p), ['u0', 'u1', 'u1'])
+  const limited = await send(p, 'failover')
+  assert.equal(limited.status, 429)
+  assert.equal(JSON.parse(limited.body).error.code, '100')
+  assert.equal(limited.headers['retry-after'], '90')
+  assert.deepEqual(users(p), ['u0'])
   assert.equal(p.store.get('routing-state').blocks['a0|*'].until, now + 90000)
-  const row = (await live(p)).find(r => r.routing.attempts.length === 2)
-  assert.deepEqual(row.routing.attempts.map(a => a.status), [429, 200])
+  const [row] = await live(p)
+  assert.deepEqual(row.routing.attempts.map(a => a.status), [429])
+  assert.equal(row.state, 'failed')
   assert.equal(row.routing.skips.length, 0)
+  assert.equal((await send(p, 'failover')).status, 409)
+  assert.deepEqual(users(p), ['u0'])
+  assert.equal((await send(p, 'later')).status, 200)
+  assert.deepEqual(users(p), ['u0', 'u1'])
   const storage = Object.fromEntries(p.store)
   const q = await boot('order', { storage })
   await send(q, 'restart')
@@ -304,11 +311,16 @@ for (const code of [14018, 6004]) test('quota ' + code + ' has correct scope and
   }
 })
 
-test('explicit quota reset, all accounts exhausted, and safe request attempt cap', async () => {
+test('explicit quota reset stops after one upstream submission even with twelve accounts', async () => {
   const list = Array.from({ length: 12 }, (_, i) => makeAccount({ id: 'x' + i, uid: 'x' + i }))
   const p = await boot('order', { open: async () => ({ status: 429, handle: 'quota' }), read: async () => ({ data: JSON.stringify({ code: 6004, reset_at: now + hour }), done: true }) }, list)
   const [answer] = await p.emit('network.request', request('bound'))
-  assert.equal(answer.status, 429); assert.equal(users(p).length, 8)
+  assert.equal(answer.status, 429)
+  assert.deepEqual(users(p), ['x0'])
+  assert.equal(answer.headers['retry-after'], '3600')
+  assert.equal(JSON.parse(answer.body).error.code, '6004')
+  assert.equal(JSON.parse(answer.body).error.reset_at, now + hour)
+  assert.deepEqual(Object.keys(p.store.get('routing-state').blocks), ['x0|model'])
   assert.equal(p.store.get('routing-state').blocks['x0|model'].until, now + hour)
   const q = await boot('smart', {}, accounts.map(a => ({ ...a, credits: { total: 0, at: now } })))
   const [empty] = await q.emit('network.request', request('empty'))
@@ -397,16 +409,22 @@ test('stream quota never replays but subsequent requests avoid it; explicit sign
   assert.equal(users(q).at(-1), 'u0')
 })
 
-test('403 remains nonretryable even if its payload contains a quota code, and logical stats count failover once', async () => {
+test('403 with a quota code and 429 with an exhausted balance each stop once, without successful usage', async () => {
   const p = await boot('order', { open: async () => ({ status: 403, handle: 'up' }), read: async () => ({ data: JSON.stringify({ code: 6004, message: 'unapproved channel' }), done: true }) })
   const answer = await send(p, 'forbidden')
   assert.equal(answer.status, 403); assert.equal(users(p).length, 1)
   let count = 0
   const q = await boot('order', { open: async () => ({ status: ++count === 1 ? 429 : 200, handle: count === 1 ? 'quota' : 'up' }), read: async h => ({ data: h === 'quota' ? JSON.stringify({ code: 14018 }) : sse({}), done: true }) })
-  await send(q, 'logical')
-  await q.waitFor(() => q.store.get('forward-live')?.[0]?.state === 'done')
+  const failed = await send(q, 'logical')
+  assert.equal(failed.status, 429)
+  assert.equal(JSON.parse(failed.body).error.code, '14018')
+  assert.equal(failed.headers['retry-after'], undefined)
+  assert.deepEqual(users(q), ['u0'])
+  assert.equal(q.store.get('forward-live')[0].state, 'failed')
   const snap = await q.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
-  assert.equal(snap.data.forward.stats.started, 1); assert.equal(snap.data.forward.stats.finished, 1); assert.equal(snap.data.forward.stats.failed, 0)
+  assert.equal(snap.data.forward.stats.started, 1); assert.equal(snap.data.forward.stats.finished, 0); assert.equal(snap.data.forward.stats.failed, 1)
+  assert.equal(snap.data.routingCenter.stats24h.failures, 1)
+  assert.equal(snap.data.routingCenter.stats24h.successes, 0)
 })
 
 test('fresh authoritative context filters before chat without permanently blocking smaller requests', async () => {

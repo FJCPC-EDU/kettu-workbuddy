@@ -139,7 +139,10 @@ test('B2: snapshot, status and accounts tools summarize routing cooldown until a
   })
   await plugin.settle()
   const [answer] = await plugin.emit('network.request', chat('cooldown'))
-  assert.equal(answer.status, 200)
+  assert.equal(answer.status, 429)
+  assert.equal(answer.headers['retry-after'], '90')
+  assert.equal(JSON.parse(answer.body).error.code, '100')
+  assert.equal(opens, 1)
   const until = now + 90000
   const snap = await hello(plugin)
   const a0 = snap.accounts.find((a) => a.id === 'a0')
