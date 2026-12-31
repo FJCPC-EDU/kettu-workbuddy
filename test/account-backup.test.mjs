@@ -56,8 +56,9 @@ let seq = 0
 async function send(p, type, extra = {}) {
   const requestId = ++seq
   const frame = 'panel-' + requestId
-  const out = await p.sendFromPanel({ type, requestId, ...extra }, undefined, frame)
-  const replies = out.filter(m => m.requestId === requestId)
+  const from = p.posted.length
+  await p.sendFromPanel({ type, requestId, ...extra }, m => m.requestId === requestId, frame)
+  const replies = p.posted.slice(from).map(r => r.message).filter(m => m.requestId === requestId)
   assert.equal(replies.length, 1)
   const reply = replies[0]
   assert.equal(reply.saved, type)

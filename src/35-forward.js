@@ -1185,7 +1185,8 @@ function wbStreamFailed(chunk) {
 function wbStreamError(state, chunk) {
   const code = wbChatErrorCode(chunk)
   const reported = Number(chunk?.error?.status || chunk?.status)
-  const status = reported >= 400 && reported < 600 ? reported : ['429', '6004', '14017', '14018'].includes(code) ? 429 : 502
+  const status = reported >= 400 && reported < 600 ? reported : ['429', '6004', '14017', '14018'].includes(code) ? 429
+    : code === '11140' ? 403 : code === '12153' || wbRevokedResponse({}, JSON.stringify(chunk)) ? 401 : 502
   if (status >= 400 && status < 500) {
     const retry = chunk.retry_after ?? chunk.error?.retry_after
     const headers = Number.isSafeInteger(retry) && retry > 0 ? { 'retry-after': String(retry) } : {}
@@ -1196,9 +1197,9 @@ function wbStreamError(state, chunk) {
   throw wbErr('WorkBuddy 返回流内错误' + (streamCode === 'upstream_error' ? '' : '（code ' + streamCode + '）'), { streamCode })
 }
 
-function wbStreamRefusal(refusal, account, model, live) {
+async function wbStreamRefusal(refusal, account, model, live) {
   if (!refusal) return
-  if (refusal.scope !== 'request') wbRouteBlock(account, model, refusal).catch(() => {})
+  if (refusal.scope !== 'request') await wbRouteBlock(account, model, refusal).catch(() => {})
   const routing = live?.routing
   if (routing?.attempts?.length) {
     const attempts = routing.attempts.slice()
@@ -1481,7 +1482,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
         }
       }
       const facts = { usage: state.usage || {}, cacheObserved: true, site: site && site.id ? site.id : (site && site.site ? site.site : undefined) }
-      wbStreamRefusal(state.refusal, account, model, live)
+      await wbStreamRefusal(state.refusal, account, model, live)
       if (state.credits !== undefined) Object.assign(facts, { credits: state.credits, creditSource: 'upstream' })
       else if (success && live && !live.balanceAmbiguous && account.credits) {
         const latest = await wbLoadAccount(account.id).catch(() => null)
@@ -1751,7 +1752,9 @@ async function wbForwardModels(siteOnly) {
   const settings = await wbReadSettings()
   const withMedia = !(settings.media && settings.media.models === false)
   const sites = siteOnly === 'workbuddy' || siteOnly === 'workbuddy-ai' ? [siteOnly] : WB_SITE_IDS
-  const accounts = (await wbListAccounts()).filter(wbCanAuthorize)
+  const route = settings.routing
+  const accounts = (await wbListAccounts()).filter(a => wbCanAuthorize(a) && wbRouteAccountEnabled(route, a.id) &&
+    (route.mode !== 'manual' || route.manual[a.site] === a.id))
   const out = []
   const push = (row) => {
     if (row.id.includes('*')) return
@@ -1774,7 +1777,7 @@ async function wbForwardModels(siteOnly) {
     for (const account of catalogAccounts) {
       try {
         const full = await wbModelCatalogAll(account)
-        wbMergeModelRows(models, full.rows)
+        wbMergeModelRows(models, full.rows.filter(row => wbRouteAllowsModel(settings, account, row.id)))
         addMedia(full.media)
       } catch (e) {
         // No static fallback: a failed catalogue read lists no models for this build.
@@ -1814,14 +1817,24 @@ async function wbForwardRequest(event) {
   }
   if (path !== '/v1/not-found' && !wbAccessLocal(event)) return wbErrorResponse(403, 'WorkBuddy requests require a local connection')
   if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
+  if (/^\/v1\/(?:cn\/|intl\/)?messages\/count_tokens\/?$/.test(path)) return wbMessagesCount(reqEvent)
+  const balance = /^\/v1\/(?:((?:cn|intl))\/)?balance-summary\/?$/.exec(path)
+  if (balance) {
+    if (method !== 'GET') return wbErrorResponse(405, 'Use GET for /v1/balance-summary')
+    try {
+      return wbMediaJson(200, await wbBalanceSummary(wbReadRealm(reqEvent, balance[1])), { 'cache-control': 'no-store' })
+    } catch (e) { return wbErrorResponse(e.status || 503, e.status === 400 ? e.message : 'Credit snapshot unavailable') }
+  }
   const modelSite = /^\/v1\/(cn|intl)\/models\/?$/.exec(path)
   if (path === '/v1/models' || path === '/v1/models/' || modelSite) {
     if (method !== 'GET') return wbErrorResponse(405, modelSite ? 'Use GET for /v1/' + modelSite[1] + '/models' : 'Use GET for /v1/models')
-    const wanted = modelSite ? (modelSite[1] === 'intl' ? 'workbuddy-ai' : 'workbuddy') : (reqEvent.query && reqEvent.query.site === 'workbuddy-ai' ? 'workbuddy-ai' : reqEvent.query && reqEvent.query.site === 'workbuddy' ? 'workbuddy' : '')
     try {
-      return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(await wbForwardModels(wanted)) }
+      const realm = wbReadRealm(reqEvent, modelSite?.[1])
+      const listed = await wbForwardModels(realm === 'cn' ? 'workbuddy' : realm === 'intl' ? 'workbuddy-ai' : '')
+      if (realm) listed.realm = realm
+      return wbMediaJson(200, listed)
     } catch (e) {
-      return wbErrorResponse(502, e.message || String(e))
+      return wbErrorResponse(e.status || 502, e.status === 400 ? e.message : 'Model catalogue unavailable')
     }
   }
   const protocol = /^\/v1\/(?:cn\/|intl\/)?(chat\/completions|responses|messages)\/?$/.exec(path)

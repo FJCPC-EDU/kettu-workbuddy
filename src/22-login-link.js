@@ -48,19 +48,19 @@ function wbLoginForPanel(id, expected) {
     const login = await wbLoadLogin(id, true)
     if (!login || (login.status && login.status !== 'pending') || (login.accountId && !login.expected)) return null
     if (expected && (login.site !== expected.site || login.state !== expected.state || login.createdAt !== expected.createdAt ||
-        login.url !== expected.url || login.accountId !== expected.accountId || login.expected !== expected.expected)) return null
+        login.url !== expected.url || login.frame !== expected.frame || login.accountId !== expected.accountId || login.expected !== expected.expected)) return null
     await wbCheckLoginAccount(login)
     if (wbClosingLogins.has(id) || wbLoginBusy.get(id)?.cancelled || login.createdAt > Date.now() || login.expiresAt <= Date.now()) return null
     return login
   }).catch(() => null)
 }
 
-function wbCopyLoginLink(id, launch) {
+function wbCopyLoginLink(id, launch, expected = launch?.login) {
   const existing = wbLoginCopies.get(id)
   if (existing) return existing.promise
   const copy = { action: launch ? launch.action : ++wbLoginAction }
   copy.promise = (async () => {
-    const login = await wbLoginForPanel(id, launch?.login)
+    const login = await wbLoginForPanel(id, expected)
     if (!login || copy.cancelled || launch?.cancelled || copy.action !== wbLoginAction || Date.now() >= login.expiresAt) return false
     try { return await kettu.call('system.clipboard.write', login.url) !== false } catch (e) { return false }
   })().finally(() => wbLoginCopies.delete(id))

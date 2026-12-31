@@ -118,6 +118,19 @@ test('complete cycle summary takes precedence over the visible list, pages canno
   assert.deepEqual(p.requests.filter(r => r.url.endsWith(freePath)).map(r => JSON.parse(r.init.body).PageNumber), [1, 2])
 })
 
+test('only an explicit personal billing flag sets the tier. A missing field never implies the free tier', async () => {
+  let tier = { IsPaidUser: true, SubscriptionPackageName: 'Pro' }
+  const p = await boot(cn, async url => url.endsWith(summaryPath) ? apiResponse({ Packages: summary, ...tier }) : rows(base, daily))
+  await p.wbFetchCredits(cn)
+  assert.deepEqual((await snapshot(p)).tier, { paid: true, package: 'Pro' })
+  tier = { SubscriptionPackageName: 'Free' }
+  await p.wbFetchCredits(cn)
+  assert.deepEqual((await snapshot(p)).tier, { paid: true, package: 'Pro' })
+  tier = { IsPaidUser: false, SubscriptionPackageName: 'Free' }
+  await p.wbFetchCredits(cn)
+  assert.deepEqual((await snapshot(p)).tier, { paid: false, package: 'Free' })
+})
+
 for (const status of [307, 401, 403, 429]) test('billing ' + status + ' never leaks a credential to another origin or replaces a balance', async () => {
   const a = { ...cn, credits: { total: 85, at: now - 1000 } }
   const p = await boot(a, async () => ({ ...apiError(status, { msg: 'private-meter-text' }), headers: { location: intl + meter } }))

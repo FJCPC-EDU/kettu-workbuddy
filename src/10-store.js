@@ -147,9 +147,17 @@ async function wbLoadAccount(id, strict = false) {
   return wbRestoreGrant(a)
 }
 
+// A restore can contain up to 500 profiles. Kettu allows only 256 concurrent
+// host calls, including nested checks and unrelated panel or background reads.
+async function wbAccountMap(items, fn) {
+  const rows = []
+  for (let i = 0; i < items.length; i += 24) rows.push(...await Promise.all(items.slice(i, i + 24).map(fn)))
+  return rows
+}
+
 async function wbListAccounts(strict = false) {
   const ids = await wbAccountIds(strict)
-  const rows = await Promise.all(ids.map(id => wbLoadAccount(id, strict)))
+  const rows = await wbAccountMap(ids, id => wbLoadAccount(id, strict))
   if (strict && rows.some(a => !a)) throw wbErr('账号记录不完整，请检查存储')
   return rows.filter(Boolean)
 }
@@ -244,6 +252,8 @@ function wbPublicAccount(a, accounts = [a]) {
     intl: !!wbSite(a.site).ai,
     name: wbDisplayName(a, accounts),
     tags: wbAccountTags(a.tags, accounts),
+    ...(typeof a.tier?.paid === 'boolean' && !a.enterpriseId ? { tier: { paid: a.tier.paid, package: clean(a.tier.package).slice(0, 60) } } : {}),
+    ...(Number.isFinite(a.loginWarmupUntil) && a.loginWarmupUntil > Date.now() && !needsLogin ? { loginWarmupUntil: a.loginWarmupUntil } : {}),
     uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
     disabled: wbAccountDisabled(a),
@@ -260,6 +270,7 @@ function wbPublicAccount(a, accounts = [a]) {
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
     credits,
+    checkinPending: a.checkinPendingDay === wbDay(),
     checkin: fields(a.checkin, ['day', 'outcome', 'credit', 'streak', 'at', 'source', 'authRefused', 'message']),
     streak: fields(a.streak, ['days', 'nextTier', 'remaining', 'makeup', 'active', 'at']),
     lastError: clean(a.lastError),

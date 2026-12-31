@@ -182,6 +182,29 @@ async function wbCatalogOwners(accounts) {
   return digest.hex
 }
 
+// A cache belongs to the full login, even if an older installation reused a
+// local ID and timestamp. Keep the raw identity out of the persisted records.
+const wbOwnerHashes = new Map()
+async function wbCatalogOwner(account) {
+  const key = wbLoginKey(account)
+  if (!wbOwnerHashes.has(key)) {
+    wbOwnerHashes.set(key, await wbCatalogOwners([account]))
+    if (wbOwnerHashes.size > 512) wbOwnerHashes.delete(wbOwnerHashes.keys().next().value)
+  }
+  return wbOwnerHashes.get(key)
+}
+
+async function wbScopedProviders(saved, accounts) {
+  const state = {}
+  for (const site of WB_SITE_IDS) {
+    const record = saved?.[site]
+    if (!record || record.scope !== wbCatalogScope(accounts, site)) continue
+    const usable = accounts.filter(a => a.site === site && wbCanAuthorize(a))
+    if (record.owners === await wbCatalogOwners(usable)) state[site] = record
+  }
+  return state
+}
+
 function wbCatalogReadError(e) {
   if (e.authChanged) return '授权已变化，请重新读取目录'
   if (e.renewalFailed) return '账号续期未完成，无法读取目录'
@@ -359,7 +382,9 @@ async function wbSyncProviders(opts) {
     }
     const catalogAt = catalog ? catalog.at || 0 : 0
     const catalogAttemptAt = attempted ? now : usable.length ? record.catalogAttemptAt || 0 : 0
-    const errorText = catalogError ? (stale ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) :
+    const partial = !!catalogError && !stale && available.length > 0
+    const errorText = partial ? '部分账号未返回聊天目录，已保留其他账号的结果' :
+      catalogError ? (stale ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) :
       placeholder === 'no-model' ? (selection?.length ? '已勾选的模型不在当前目录中' : '未勾选聊天模型') : ''
     try {
       if (record.registered) {
@@ -375,7 +400,7 @@ async function wbSyncProviders(opts) {
         baseUrl: baseUrl,
         viaRelay: true,
         updatedAt: now,
-        models: placeholder ? 0 : chosen.length,
+        models: placeholder || stale ? 0 : chosen.length,
         source: !placeholder && catalog && catalog.models && catalog.models.length ? 'catalog' : '',
         placeholder: placeholder,
         hasAccounts: usable.length > 0,
@@ -484,7 +509,8 @@ function wbProviderPublic(state, settings, now, accounts) {
       viaRelay: !!(record && record.viaRelay),
       placeholder: record.placeholder || '',
       hasAccounts: !!record.hasAccounts,
-      models: Number(record.models) || 0,
+      models: record.catalogStale || !record.registered || record.placeholder ? 0 : Number(record.models) || 0,
+      catalogPartial: !!record.catalogError && !record.catalogStale && !!record.available?.length,
       available: Array.isArray(record.available) ? record.available.map((row) => wbModelOption(row, at)).filter(Boolean) : [],
       availableAt: Number(record.availableAt !== undefined ? record.availableAt : record.catalogAt) || 0,
       selected: settings.models[siteId],

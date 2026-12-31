@@ -171,9 +171,11 @@ test('B2: snapshot, status and accounts tools summarize routing cooldown until a
   assert.ok(!(await plugin.exports.accounts()).includes('路由冷却'), 'a block older than the last sign-in is ignored')
 })
 
-test('B2: account card only renders model limits for quota blocks', () => {
+test('B2: account cards show recovery times without repeating model quota rows', () => {
   const code = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
   const card = code.slice(code.indexOf('function renderAccountCard('), code.indexOf('function renderAccounts('))
-  assert.doesNotMatch(card, /routingBlocks|cooldownSummary|account-cooldown|冷却至|路由冷却/)
+  assert.match(card, /routingBlocks.*!a\.modelLimits\?\.some/)
+  assert.match(card, /routing-block.*routeReason/)
+  assert.doesNotMatch(card, /cooldownSummary|account-cooldown|冷却至|路由冷却/)
   assert.match(card, /renderModelLimits/)
 })

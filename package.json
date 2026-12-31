@@ -1,9 +1,9 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.21",
+  "version": "0.5.22",
   "private": true,
   "type": "module",
-  "description": "WorkBuddy models, multi-account chat, check-in and rewards",
+  "description": "WorkBuddy routing, tools, images and automatic check-in",
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:native": "node scripts/build-native.mjs",

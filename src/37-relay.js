@@ -187,7 +187,7 @@ async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
     const sendPayload = req.raw ? req.raw : req.payload
     const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before, req.control)
     wbForwardCheck(req.control)
-    if (res.status >= 400 && wbRevokedResponse(res.headers, res.text)) {
+    if (res.status >= 400 && res.status < 500 && wbRevokedResponse(res.headers, res.text)) {
       await wbMarkExpired(a, '登录已被 WorkBuddy 撤销')
       return { ...res, account: a, signInGone: true }
     }
@@ -216,7 +216,8 @@ function wbRelayStatusError(res, kind, phase) {
 // Local selection is final before a potentially billable media submission.
 async function wbRelayLoop(event, routeBody, control, opts) {
   const targetModel = opts.liveModel || opts.blockModel || opts.scopeModel
-  const target = await wbRouteSelect(routeBody || {}, event.path || '', new Set(), '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
+  const target = await wbRouteSelect(routeBody || {}, event.path || '', new Set(), '', {
+    ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel, mediaTag: opts.mediaTag })
   wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
   if (!target.account) {
     wbForwardCountFailure(control.live)
@@ -225,7 +226,10 @@ async function wbRelayLoop(event, routeBody, control, opts) {
   const a = target.account
   wbLiveUpdate(control.live, { model: opts.liveModel || target.model || opts.scopeModel, requestedModel: opts.liveModel || target.model || opts.scopeModel, accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
   const { answer, refusal } = await opts.run(a, target)
-  if (refusal && refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
+  if (refusal && refusal.scope !== 'request' && !refusal.revoked) {
+    await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
+    if (refusal.until > Date.now()) answer.headers['retry-after'] = String(Math.ceil((refusal.until - Date.now()) / 1000))
+  }
   return answer
 }
 
@@ -529,7 +533,7 @@ function wbRelayStreamRespond(event, opts, account, live) {
       }
     } finally {
       const usage = wbAnthropicLocalUsage(join.usage)
-      wbStreamRefusal(join.refusal, account, opts.model, live)
+      await wbStreamRefusal(join.refusal, account, opts.model, live)
       const charge = join.credits == null ? {} : { credits: join.credits, creditSource: 'upstream' }
       wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage, ...charge })
       if (failure) { wbForwardCountFailure(live); wbForwardStats.lastError = failure }
@@ -630,6 +634,9 @@ async function wbRelayImage(event, method, control, kind) {
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbErrorResponse(400, 'Invalid JSON body')
   const body = parsed.value
   if (body.n !== undefined && body.n !== null && Number(body.n) !== 1) return wbErrorResponse(400, '本网关一次生成一张图（n 只能为 1）')
+  if (body.quality != null && (typeof body.quality !== 'string' || !/^[\w.-]{0,64}$/.test(body.quality.trim()))) {
+    return wbErrorResponse(400, 'Invalid image quality')
+  }
   const wantB64 = body.response_format === 'b64_json'
   wbLiveUpdate(control.live, { kind: 'image', requestedModel: String(body.model || ''), stream: false })
   let picked
@@ -639,19 +646,12 @@ async function wbRelayImage(event, method, control, kind) {
   const tag = kind === 'edit' ? 'image-to-image' : 'text-to-image'
   let modelRow = null
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
-    // No cached catalogue yet: try to read it from the first usable account before refusing.
-    try {
-      const acc = (await wbListAccounts()).find((a) => a.site === (picked.siteId || 'workbuddy') && wbCanAuthorize(a))
-      if (acc) {
-        const full = await wbModelCatalogAll(acc).catch(() => null)
-        if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) }
-      }
-    } catch (err2) {}
-    if (!modelRow) return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
+    return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
   }
   let upstreamBody
   try {
     upstreamBody = kind === 'edit' ? wbBuildEditBody(modelRow.id, body.prompt, body.size, body.image !== undefined ? body.image : body.images) : wbBuildImageBody(modelRow.id, body.prompt, body.size)
+    if (body.quality?.trim()) upstreamBody.quality = body.quality.trim()
   } catch (e) {
     return wbErrorResponse(e.status || 400, e.message)
   }
@@ -661,6 +661,7 @@ async function wbRelayImage(event, method, control, kind) {
     scopeModel: 'media:image',
     blockModel: modelRow.id,
     blockKind: 'image',
+    mediaTag: tag,
     liveModel: modelRow.id,
     run: async (account, target) => {
       const site = wbSite(account.site)
@@ -678,7 +679,6 @@ async function wbRelayImage(event, method, control, kind) {
           const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'request', safe: false, until: 0 } : null)
           wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [{ account: account.name || account.id, status: res.status, durationMs: Date.now() - startedAt, reason: mapped ? mapped.reason : 'stopped' }] }) }, account)
           if (mapped && mapped.reason === 'authentication' && res.account && res.account.signInGone) await wbNoteAccountError(res.account, wbErr('登录已过期', { status: 401, signInGone: true }))
-          if (mapped && mapped.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, mapped, 'image')
           return { refusal: mapped || { reason: 'upstream', scope: 'request', safe: false }, answer: wbMediaErrAnswer(f) }
         }
         const env = wbJsonParse(res.text || '')
@@ -700,31 +700,31 @@ async function wbRelayImage(event, method, control, kind) {
   return answer
 }
 
-// ---- catalog cache per build (for media/video endpoints) ---------------------
+// A site-wide list may discover a model. Only the login whose config listed
+// that capability can submit a job. Never use the provider union as a grant.
+const wbMediaCatalogs = new Map()
 
-const wbRelayCatalogMem = {}
+function wbMediaLoginModel(account, model, tag) {
+  const cached = wbMediaCatalogs.get(wbLoginKey(account))
+  return cached && Date.now() - cached.at < WB_CATALOG_TTL_MS && cached.media.find(m => m.id === model && m.tags.includes(tag))
+}
 
 async function wbRelaySiteMediaModels(siteId) {
   const wanted = siteId === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'
-  const accounts = (await wbListAccounts()).filter(a => a.site === wanted && wbCanAuthorize(a))
-  const scope = wbCatalogScope(accounts, wanted)
-  if (!accounts.length) { delete wbRelayCatalogMem[wanted]; return null }
-  if (wbRelayCatalogMem[wanted]?.scope === scope && Date.now() - wbRelayCatalogMem[wanted].at < WB_CATALOG_TTL_MS) return wbRelayCatalogMem[wanted].media
-  const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const rec = state[wanted]?.scope === scope ? state[wanted] : null
-  if (rec && rec.catalog && Array.isArray(rec.catalog.media) && rec.catalog.at && Date.now() - rec.catalog.at < WB_CATALOG_TTL_MS) {
-    wbRelayCatalogMem[wanted] = { scope, at: rec.catalog.at, media: rec.catalog.media }
-    return rec.catalog.media
+  const [{ routing }, accounts] = await Promise.all([wbLoadPrefs(true), wbListAccounts(true)])
+  const rows = new Map()
+  for (const account of accounts) {
+    if (account.site !== wanted || !wbCanAuthorize(account) || wbAuthPaused(account) || !wbRouteAccountEnabled(routing, account.id) ||
+        (routing.mode === 'manual' && routing.manual[wanted] !== account.id)) continue
+    const cached = wbMediaCatalogs.get(wbLoginKey(account))
+    const full = cached && Date.now() - cached.at < WB_CATALOG_TTL_MS ? cached : await wbModelCatalogAll(account).catch(() => null)
+    for (const m of full?.media || []) {
+      const prior = rows.get(m.id)
+      if (!prior) rows.set(m.id, m)
+      else rows.set(m.id, { ...prior, tags: [...new Set(prior.tags.concat(m.tags))], kinds: [...new Set(prior.kinds.concat(m.kinds))] })
+    }
   }
-  for (const acc of accounts) {
-    try {
-      const full = await wbModelCatalogAll(acc)
-      wbRelayCatalogMem[wanted] = { scope, at: Date.now(), media: full.media }
-      return full.media
-    } catch (e) {}
-  }
-  if (rec && rec.catalog && Array.isArray(rec.catalog.media)) return rec.catalog.media
-  return null
+  return [...rows.values()]
 }
 
 // ---- Videos (async task table persisted in plugin storage) -------------------
@@ -935,6 +935,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbErrorResponse(400, 'Invalid JSON body')
   const body = parsed.value
+  if (body.watermark != null && typeof body.watermark !== 'boolean') return wbErrorResponse(400, 'watermark must be a boolean')
   wbLiveUpdate(control.live, { kind: 'video', requestedModel: String(body.model || ''), stream: false })
   let picked
   try { picked = await wbRelayPickMedia(body, event.path || '') } catch (e) { return wbErrorResponse(e.status || 502, e.message) }
@@ -944,11 +945,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   let cached = await wbRelaySiteMediaModels(picked.siteId).catch(() => null)
   let modelRow = null
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
-    try {
-      const acc = (await wbListAccounts()).find((a) => a.site === (picked.siteId || 'workbuddy') && wbCanAuthorize(a))
-      if (acc) { const full = await wbModelCatalogAll(acc).catch(() => null); if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) } }
-    } catch (err2) {}
-    if (!modelRow) return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
+    return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
   }
   let params, upstreamBody
   try {
@@ -1022,7 +1019,7 @@ async function wbRelayVideoSubmit(event, method, control) {
       if (i >= 0) tasks.splice(i, 1)
       return wbErrorResponse(503, '无法保存视频恢复记录；未向上游提交')
     }
-    return await wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder)
+    return await wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder, tag)
   })()
   wbVideoSubmissions.set(fingerprint, submit)
   try { return await submit } finally {
@@ -1031,7 +1028,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   }
 }
 
-async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder) {
+async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder, tag) {
   // Only a transport handoff can make this attempt uncertain. Persist the boundary
   // before crossing it, so a reload before renewal/validation finishes is safe.
   let ambiguous = false
@@ -1054,6 +1051,7 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
       scopeModel: 'media:video',
       blockModel: modelRow.id,
       blockKind: 'video',
+      mediaTag: tag,
       liveModel: modelRow.id,
       run: async (account, target) => {
         try {
@@ -1070,9 +1068,8 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
             const f = wbRelayStatusError(res, 'video', refused ? 'submit' : 'response')
             if (refused) await dispatch.refused()
             const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
-            if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal, 'video')
             const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
-            return { refusal: !ambiguous && refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
+            return { refusal: !ambiguous ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
           }
           const env = wbJsonParse(res.text || '')
           let sub
@@ -1345,9 +1342,7 @@ async function wbRelayEmbeddings(event, method, control) {
 
 // ---- media models listing ----------------------------------------------------
 
-function wbRelayMediaModelsPublic(siteId) {
-  const site = wbSite(siteId)
-  const media = (wbRelayCatalogMem[siteId] && wbRelayCatalogMem[siteId].media) || []
+function wbRelayMediaModelsPublic(siteId, media) {
   const data = []
   for (const m of media) data.push({ id: siteId + ':' + m.id, object: 'media_model', owned_by: 'workbuddy', model: m.id, name: m.name, kinds: m.kinds, tags: m.tags, ...(m.videoGeneration ? { videoGeneration: m.videoGeneration } : {}) })
   for (const s of wbSpeechCatalogRows(siteId)) data.push({ id: siteId + ':' + s.id, object: 'media_model', owned_by: 'workbuddy', model: s.id, name: s.title, kinds: [s.kind], tags: s.tags, api: s.api })
@@ -1438,7 +1433,10 @@ async function wbRelayDispatchInner(event, path, method, control) {
     const wanted = (event.query && event.query.site) || ''
     const sites = wanted ? [wanted === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'] : ['workbuddy', 'workbuddy-ai']
     const data = []
-    for (const s of sites) { await wbRelaySiteMediaModels(s).catch(() => {}); for (const row of wbRelayMediaModelsPublic(s)) data.push(row) }
+    for (const s of sites) {
+      const media = await wbRelaySiteMediaModels(s).catch(() => [])
+      for (const row of wbRelayMediaModelsPublic(s, media)) data.push(row)
+    }
     return wbMediaJson(200, { object: 'list', data: data })
   }
   if (path === '/v1/audio/speech' || path === '/v1/audio/speech/') return wbRelaySpeech(event, method, control)

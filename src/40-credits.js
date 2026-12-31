@@ -4,7 +4,8 @@
 
 const WB_SLICE_LIMIT = 24
 
-function wbCreditRound(n) {
+// Meter precision is two decimals. Request usage has its own six-decimal ledger.
+function wbMeterRound(n) {
   if (!Number.isFinite(n * 100)) throw wbErr('积分数值异常')
   return Math.round(n * 100) / 100
 }
@@ -126,7 +127,7 @@ function wbPackageCredits(account, rows, summary, now) {
     if (remain > 0 && expiry && expiry <= now + WB_FAR_FUTURE && (!soonest || expiry < soonest)) soonest = expiry
     if (sliced) {
       const name = typeof row.PackageName === 'string' ? wbTaskText(row.PackageName, account).slice(0, 80) : ''
-      daily.push({ name, remain: wbCreditRound(slice?.remain ?? remain), expiresAt: slice?.end || end || null })
+      daily.push({ name, remain: wbMeterRound(slice?.remain ?? remain), expiresAt: slice?.end || end || null })
     }
   }
   // The official cycle balance can cover instances missing from the lists. It
@@ -140,8 +141,8 @@ function wbPackageCredits(account, rows, summary, now) {
     summaryRemain += remain
   }
   if (summaryComplete && summarySize > 0) total = summaryRemain
-  const credits = { total: wbCreditRound(total), soonest: total > 0 ? soonest : 0, source: 'personal-packages', at: now }
-  if (hasPoints) credits.resourcePointsRemain = wbCreditRound(points)
+  const credits = { total: wbMeterRound(total), soonest: total > 0 ? soonest : 0, source: 'personal-packages', at: now }
+  if (hasPoints) credits.resourcePointsRemain = wbMeterRound(points)
   if (daily.length) credits.dailySlicePackages = daily.sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity)).slice(0, WB_SLICE_LIMIT)
   return credits
 }
@@ -162,16 +163,21 @@ async function wbPackagePages(account, path, params, pageSize) {
 }
 
 async function wbPersonalCredits(account, site, now) {
+  let tier
   if (!site.ai) {
     try {
       const raw = await wbBillingRequest(account, site.billing, '/billing/meter/get-user-resource-summary', {})
       const data = raw?.Response?.Data || raw
+      // Do not infer a subscription from a balance, a model name or a trial.
+      if (typeof data?.IsPaidUser === 'boolean') {
+        tier = { paid: data.IsPaidUser, package: wbCatalogLabel(data.SubscriptionPackageName, account).trim().slice(0, 60) }
+      }
       const summary = Array.isArray(data?.Packages) ? data.Packages : []
       const codes = [...new Set(summary.map(p => p?.PackageCode).filter(c => typeof c === 'string' && c))]
       if (codes.length) {
         const free = await wbPackagePages(account, '/billing/meter/get-user-resource-free-packages', { PackageCodes: codes, Status: [0, 1, 2, 3] }, 200)
         const paid = await wbPackagePages(account, '/billing/meter/get-user-resource-paid-packages', { PackageCodes: codes, Status: [0, 3], NeedRenewInfo: true }, 200)
-        return wbPackageCredits(account, free.concat(paid), summary, now)
+        return { credits: wbPackageCredits(account, free.concat(paid), summary, now), tier }
       }
     } catch (e) {
       // A billing refusal or rate limit must not trigger a second endpoint.
@@ -185,5 +191,5 @@ async function wbPersonalCredits(account, site, now) {
     PackageEndTimeRangeEnd: '2036-01-01 00:00:00',
   }
   const rows = await wbPackagePages(account, '/v2/billing/meter/get-user-resource', body, 100)
-  return wbPackageCredits(account, rows, [], now)
+  return { credits: wbPackageCredits(account, rows, [], now), tier }
 }

@@ -318,6 +318,9 @@ async function wbSidebarUsageFallback() {
 }
 
 kettu.on('ui.message', async ({ view, message, frame }) => {
+  // The host provides both identifiers. Never accept an origin from a page's payload.
+  if (typeof frame !== 'string' || !frame.trim()) return
+  if (view !== 'panel' && !(view === 'live-usage' && ['usage.poll', 'live.limit'].includes(message?.type))) return
   try {
     await wbHandleUiMessage(message, frame)
   } catch (e) {

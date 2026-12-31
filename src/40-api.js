@@ -166,26 +166,29 @@ function wbFetchCredits(account) {
 async function wbReadCredits(account) {
   const site = wbSite(account.site)
   const now = Date.now()
-  let credits = null
+  let credits, tier
   if (account.enterpriseId) {
     const u = await wbBillingRequest(account, site.billing, '/billing/meter/get-enterprise-user-usage', {})
     const limit = wbMeterNum(u && u.limitNum), used = wbMeterNum(u && u.credit)
     if (!(limit >= 0 && used >= 0)) throw wbErr('企业积分接口缺少额度或用量')
     credits = {
-      total: wbCreditRound(Math.max(0, limit - used)),
-      limit: wbCreditRound(limit),
-      used: wbCreditRound(used),
+      total: wbMeterRound(Math.max(0, limit - used)),
+      limit: wbMeterRound(limit),
+      used: wbMeterRound(used),
       resets: wbCreditTime(u.cycleResetTime || u.cycleEndTime),
       enterprise: true,
       source: 'enterprise-usage',
       at: now,
     }
   } else {
-    credits = await wbPersonalCredits(account, site, now)
+    const reading = await wbPersonalCredits(account, site, now)
+    credits = reading.credits
+    tier = reading.tier
   }
   const saved = await wbUpdateAccount(account.id, (latest) => {
     if (!wbSameLogin(latest, account) || !wbCanAuthorize(latest) || latest.credits?.at > now) return false
     latest.credits = credits
+    if (tier) latest.tier = tier
     latest.updatedAt = Date.now()
     if (!latest.uncertainRefreshDigest && !latest.aheadFails) latest.lastError = ''
   })
@@ -228,12 +231,13 @@ async function wbFetchStreak(account, opts) {
 
 // "x0.11", "0.50x", "0.34 credits", "0" are rates; "" (Auto) floats with the task.
 function wbCreditsRate(credits) {
+  if (typeof credits !== 'number' && typeof credits !== 'string') return null
   const s = String(credits === undefined || credits === null ? '' : credits)
     .trim()
     .toLowerCase()
     .replace(/\s+credits?$/, '')
     .replace(/^x+|x+$/g, '')
-  if (s === '') return null
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null
   const n = Number(s)
   return Number.isFinite(n) && n >= 0 ? n : null
 }
@@ -324,10 +328,13 @@ function wbModelPromos(cfg, account = {}) {
     const ids = Array.isArray(p.modelIds) ? p.modelIds : []
     if (!ids.length) continue
     const discount = p.discount && typeof p.discount === 'object' ? p.discount : null
-    const factor = discount && discount.factor !== undefined && discount.factor !== null ? Number(discount.factor) : null
+    const factor = wbMeterNum(discount?.factor) ?? null
     const discounted = discount ? wbCreditsRate(discount.discountedCredits) : null
     const schedule = p.schedule && typeof p.schedule === 'object' ? p.schedule : null
     const date = s => typeof s === 'string' && Number.isFinite(Date.parse(s)) ? s : undefined
+    if ((p.schedule != null && (!schedule || Array.isArray(schedule))) ||
+        (schedule?.validFrom && !date(schedule.validFrom)) || (schedule?.validUntil && !date(schedule.validUntil)) ||
+        (schedule?.daily != null && !Array.isArray(schedule.daily))) continue
     const promo = {
       label: wbCatalogLabel(p.badge?.label || p.badge?.labelEn, account),
       labelEn: wbCatalogLabel(p.badge?.labelEn, account),
@@ -616,6 +623,8 @@ function wbModelCatalogAll(account) {
 }
 
 async function wbClearLoginCatalog(account, startedAt) {
+  const key = wbLoginKey(account)
+  if (wbMediaCatalogs.get(key)?.at <= startedAt) wbMediaCatalogs.delete(key)
   await wbRouteAtomic(async state => {
     const cached = state.catalogs[account.id]
     if (!cached || cached.at > startedAt || !wbSameLogin(account, await wbLoadAccount(account.id, true))) return
@@ -639,11 +648,15 @@ async function wbReadCatalog(account) {
   const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
   const capAliases = wbModelCapAliasGroups(cfg)
   if (!rows.length) await wbClearLoginCatalog(account, startedAt)
-  else if (!await wbRouteCatalog(account, rows, capAliases)) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
+  else if (!await wbRouteCatalog(account, rows, capAliases, cfg.policy)) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
   const media = wbMediaModelsFromConfig(cfg)
+  const key = wbLoginKey(account)
+  wbMediaCatalogs.delete(key)
+  wbMediaCatalogs.set(key, { at: Date.now(), media })
+  if (wbMediaCatalogs.size > 500) wbMediaCatalogs.delete(wbMediaCatalogs.keys().next().value)
   const reason = media.length ? '仅返回媒体模型，聊天模型列表为空' : cfg.reason
   const catalogError = rows.length ? '' : reason + '（HTTP ' + cfg.httpStatus + (cfg.businessCode ? '，code ' + cfg.businessCode : '') + '）'
-  return { rows, media, capAliases, catalogError }
+  return { rows, media, capAliases, catalogError, policy: cfg.policy }
 }
 
 async function wbModelCatalog(account) {

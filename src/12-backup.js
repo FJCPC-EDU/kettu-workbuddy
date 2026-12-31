@@ -342,19 +342,19 @@ async function wbBackupRun(type) {
 // Queue after synchronous script initialization and before any account edit.
 wbBackupQueue(wbBackupRecover).catch(() => console.error('账号备份回滚未完成'))
 
-// Check the host-provided view, not a field inside the untrusted message.
-// Other pages and headless calls cannot request a file or receive a reply.
-kettu.on('ui.message', async ({ view, frame, message }) => {
-  const type = message?.type
-  if (!wbBackupAction(type) || view !== 'panel' || typeof frame !== 'string' || !frame) return
+// The panel dispatcher has already checked the host's view and frame. The
+// picker has its own 90 s deadline. Finish independently of the UI listener
+// so native startup, a large restore or a rollback cannot time that hook out.
+async function wbHandleBackupMessage(message, frame) {
+  const type = message.type
   const requestId = Number.isSafeInteger(message.requestId) ? message.requestId : undefined
   let reply
   try {
     wbBackupCheck(requestId !== undefined && wbBackupShape(message, ['type', 'requestId']), 'backup_request')
     reply = { type: 'snapshot', saved: type, requestId, ...await wbBackupRun(type) }
   } catch (e) {
-    const message = WB_BACKUP_ERRORS[e?.backupCode] || WB_BACKUP_ERRORS.backup_storage
-    reply = { type: 'error', saved: type, requestId, message }
+    const code = Object.prototype.hasOwnProperty.call(WB_BACKUP_ERRORS, e?.backupCode) ? e.backupCode : 'backup_storage'
+    reply = { type: 'error', saved: type, requestId, code, message: WB_BACKUP_ERRORS[code] }
   }
   await kettu.call('ui.postMessage', reply, { frame }).catch(() => {})
-})
+}

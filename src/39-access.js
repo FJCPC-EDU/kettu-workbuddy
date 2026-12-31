@@ -17,6 +17,8 @@ const WB_RELAY_ENDPOINTS = [
   { id: 'models', method: 'GET', path: '/v1/models', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
   { id: 'responses', method: 'POST', path: '/v1/responses', zh: 'Responses 桥接', en: 'Responses bridge' },
   { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
+  { id: 'countTokens', method: 'POST', path: '/v1/messages/count_tokens', zh: '本地估算输入 Token', en: 'Local input token estimate' },
+  { id: 'balance', method: 'GET', path: '/v1/balance-summary', zh: '本地积分余额汇总', en: 'Cached credit balance' },
   { id: 'images', method: 'POST', path: '/v1/images/generations', zh: '图片生成', en: 'Image generation' },
   { id: 'edits', method: 'POST', path: '/v1/images/edits', zh: '图片编辑', en: 'Image edits' },
   { id: 'videos', method: 'POST', path: '/v1/videos', zh: '视频提交（异步）', en: 'Video submit (async)' },
@@ -97,15 +99,19 @@ function wbAccessLocal(event) {
   return !proxied || (wbLoopReverseActive() && wbAccessFromLoopback(wbReverseRealFrom(event)))
 }
 
-/** Header-presented user key: Authorization: Bearer <key> (or any scheme with the key), else X-API-Key. */
-function wbAccessHeaderKey(event) {
-  const h = (event && event.headers) || {}
-  const auth = String(h.authorization || h.Authorization || '').trim()
-  if (auth) {
-    const m = /^Bearer\s+(.+)$/i.exec(auth)
-    return (m ? m[1] : auth).trim()
+// Hub v2.9.3 accepts aliases for this same local key. Every supplied value
+// must agree, including the legacy path. No caller-selected routing ID.
+function wbAccessHeaderKey(event, pathKey = '') {
+  let found = pathKey
+  for (const [name, value] of Object.entries(event?.headers || {})) {
+    if (!/^(?:authorization|x-api-key|api-key|x-auth-token)$/i.test(name)) continue
+    if (typeof value !== 'string') return ''
+    const raw = /^authorization$/i.test(name) ? value.trim().replace(/^Bearer[ \t]+/i, '') : value.trim()
+    const key = wbAccessKeyClean(raw.replace(/^(["'])(.*)\1$/, '$2'))
+    if (!key || (found && !wbAccessKeyEqual(key, found))) return ''
+    found = key
   }
-  return String(h['x-api-key'] || h['X-API-Key'] || '').trim()
+  return found
 }
 
 /** OpenAI-shaped 401 for a missing / wrong relay key. */
@@ -183,8 +189,7 @@ async function wbAccessResolve(event, rawPath) {
   }
   if (rest !== '/v1' && rest.indexOf('/v1/') !== 0 && rest !== '/mcp' && rest.indexOf('/mcp/') !== 0) return { ok: true, path: '/v1/not-found' }
   const key = await wbAccessKey()
-  const headerKey = wbAccessHeaderKey(event)
-  const presented = headerKey || pathKey
+  const presented = wbAccessHeaderKey(event, pathKey)
   if (!key || !presented || !wbAccessKeyEqual(presented, key)) return { ok: false, answer: wbAccessUnauthorized() }
   return { ok: true, path: rest, keyId: 'local' }
 }

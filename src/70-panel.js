@@ -129,7 +129,7 @@ async function wbBuildSnapshot(preview) {
   // The account list is read once and shared with the live rows' token redaction.
   // A backup preview must not start probes, reconcile media or flush ledgers.
   const accountPromise = preview ? Promise.resolve(preview.accounts) : wbListAccounts()
-  const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows, tasksState] = await Promise.all([
+  const [settings, rawAccounts, rawLogins, savedJob, savedProviders, log, live, mediaTasks, routingState, quotaRows, tasksState] = await Promise.all([
     preview ? preview.settings : wbReadSettings(),
     accountPromise,
     wbListLogins(),
@@ -143,6 +143,7 @@ async function wbBuildSnapshot(preview) {
     accountPromise.then(wbTasksLoad),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const providerState = await wbScopedProviders(savedProviders, rawAccounts)
   const quotaNames = {}
   for (const siteId of WB_SITE_IDS) {
     const rec = providerState && providerState[siteId]
@@ -240,7 +241,7 @@ async function wbResolveAccounts(sel) {
 
 async function wbHandleUiMessage(message, frame) {
   const msg = message && typeof message === 'object' ? message : {}
-  const to = frame !== undefined && frame !== null ? { frame: frame } : { view: 'panel' }
+  const to = { frame }
   const requestId = Number.isSafeInteger(msg.requestId) ? msg.requestId : undefined
   const reply = (payload) => kettu.call('ui.postMessage', requestId === undefined ? payload : Object.assign({ requestId: requestId }, payload), to)
   const snapReply = async (extra) => {
@@ -251,8 +252,10 @@ async function wbHandleUiMessage(message, frame) {
   }
   const type = String(msg.type || '')
 
-  // Only the dedicated listener in 12-backup.js has the host's view and frame.
-  if (wbBackupAction(type)) return
+  if (wbBackupAction(type)) {
+    wbHandleBackupMessage(msg, frame).catch(() => console.error('无法回复账号备份结果'))
+    return
+  }
   if (type === 'hello' || type === 'snapshot') return await snapReply()
   if (type === 'accounts.autoRefresh') {
     // Answer immediately with the cached snapshot (the page opens instantly), then refresh
@@ -323,16 +326,22 @@ async function wbHandleUiMessage(message, frame) {
       } catch (e) { throw wbErr('无法回复当前登录面板，请重新打开面板') }
     }
     if (type === 'login.start') {
-      const { login, opened, copied } = await wbLoginStart(msg.site, wbLoginTarget(msg))
+      const { login, opened, copied } = await wbLoginStart(msg.site, wbLoginTarget(msg), frame)
       const current = login && await wbLoginForPanel(login.id, login)
-      if (current) await privateReply({ type: 'login.started', login: { ...wbPublicLogin(current), url: current.url }, opened, copied })
+      if (current && current.frame === frame) await privateReply({ type: 'login.started', login: { ...wbPublicLogin(current), url: current.url }, opened, copied })
+      else if (current) await privateReply({ type: 'login.started', login: wbPublicLogin(current), otherPanel: true })
       else await privateReply({ type: 'login.gone' })
       return await snapReply()
     }
     const id = msg.id
     if (typeof id !== 'string' || !WB_LOGIN_ID.test(id)) return await reply({ type: 'error', message: '登录请求无效' })
-    if (type === 'login.copy') return await privateReply({ type: 'login.copied', id, copied: await wbCopyLoginLink(id) })
     const login = await wbLoginForPanel(id)
+    if (login && login.frame !== frame) {
+      if (type === 'login.link') return await privateReply({ type, id, url: '', otherPanel: true })
+      if (type === 'login.copy') return await privateReply({ type: 'login.copied', id, copied: false })
+      return await reply({ type: 'error', message: '请在发起登录的面板中打开授权页' })
+    }
+    if (type === 'login.copy') return await privateReply({ type: 'login.copied', id, copied: !!login && await wbCopyLoginLink(id, null, login) })
     if (type === 'login.link') return await privateReply({ type, id, url: login?.url || '' })
     if (!login) return await reply({ type: 'error', message: '登录已过期或结束，请重新登录' })
     try {
@@ -409,6 +418,16 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply({ saved: type })
   }
 
+  if (type === 'account.endWarmup') {
+    const saved = await wbUpdateAccount(msg.id, latest => {
+      if (!wbCanAuthorize(latest) || !Number.isFinite(msg.until) || latest.loginWarmupUntil !== msg.until) return false
+      delete latest.loginWarmupUntil
+      delete latest.loginStaggerMs
+    })
+    if (!saved) return await reply({ type: 'error', message: '账号状态已变化，请刷新后重试' })
+    return await snapReply({ saved: type })
+  }
+
   if (type === 'account.toggle') {
     const id = String(msg.id || '')
     const account = await wbLoadAccount(id)
@@ -467,7 +486,7 @@ async function wbHandleUiMessage(message, frame) {
     await wbWorkBuddyStatus(true)
     return await snapReply({ saved: 'workbuddyStatus.refresh' })
   }
-  if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible') {
+  if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible' || type === 'tasks.quickCheckin') {
     try {
       await wbRunPanelTasks(msg, reply)
     } catch (e) {
@@ -621,12 +640,13 @@ async function wbHandleUiMessage(message, frame) {
       if (!Number.isFinite(n) || n < WB_LIVE_LIMIT_MIN || n > WB_LIVE_LIMIT_MAX || Math.floor(n) !== n) return await reply({ type: 'error', message: '保留条数需为 ' + WB_LIVE_LIMIT_MIN + '–' + WB_LIVE_LIMIT_MAX + ' 之间的整数' })
       patch.liveLimit = wbLiveLimitOf(n)
     }
-    for (const key of ['autoCheckin', 'autoTravel', 'notify', 'registerProviders']) {
     if ((!allowed || allowed.includes('loginWarmupMinutes')) && input.loginWarmupMinutes !== undefined) {
-      const minutes = Number(String(input.loginWarmupMinutes).trim())
-      if (!Number.isFinite(minutes) || minutes < 0 || minutes > WB_LOGIN_WARMUP_MAX_MINUTES || Math.floor(minutes) !== minutes) return await reply({ type: 'error', message: '登录预热需为 0–' + WB_LOGIN_WARMUP_MAX_MINUTES + ' 之间的整数分钟' })
+      const raw = input.loginWarmupMinutes
+      const minutes = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > WB_LOGIN_WARMUP_MAX_MINUTES) return await reply({ type: 'error', message: '登录预热需为 0–' + WB_LOGIN_WARMUP_MAX_MINUTES + ' 之间的整数分钟' })
       patch.loginWarmupMinutes = minutes
     }
+    for (const key of ['autoCheckin', 'autoTravel', 'notify', 'registerProviders']) {
       if ((!allowed || allowed.includes(key)) && input[key] !== undefined) patch[key] = input[key] === true
     }
     if ((!allowed || allowed.includes('mediaCatalog')) && input.mediaCatalog !== undefined) patch.media = { models: input.mediaCatalog === true }

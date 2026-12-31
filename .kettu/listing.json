@@ -1,7 +1,7 @@
 {
   "language": "zh-CN",
   "name": "WorkBuddy",
-  "description": "一次授权使用 WorkBuddy 模型、签到和成长任务",
+  "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
   "category": "integration",
   "tags": [
     "workbuddy",
@@ -36,11 +36,11 @@
   "locales": {
     "en": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy models, multi-account chat, check-in and rewards"
+      "description": "WorkBuddy routing, tools, images and automatic check-in"
     },
     "zh-CN": {
       "name": "WorkBuddy",
-      "description": "一次授权使用 WorkBuddy 模型、签到和成长任务"
+      "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

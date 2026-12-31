@@ -285,7 +285,7 @@ test('429 stops the submitted turn and only later sessions can use another login
   assert.equal(answer.status, 503); assert.equal(users(r).length, 0)
 })
 
-for (const code of [14018, 6004]) test('quota ' + code + ' has correct scope and unknown recovery is persistent, not a short frequency timer', async () => {
+for (const code of [14018, 6004]) test('quota ' + code + ' keeps the account or model deadline despite a shorter frequency timer', async () => {
   let opens = 0
   // Deterministic Beijing morning clock for the 6004 daily-window fallback (not near midnight).
   const bjDay = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
@@ -293,7 +293,10 @@ for (const code of [14018, 6004]) test('quota ' + code + ' has correct scope and
   const p = await boot('order', { ...(code === 6004 ? { now: morning } : {}), open: async () => ++opens === 1 ? { status: 429, headers: { 'retry-after': '2' }, handle: 'quota' } : { status: 200, handle: 'up' }, read: async h => ({ data: h === 'quota' ? JSON.stringify({ code, msg: 'quota' }) : sse({}), done: true }) })
   await send(p, 'quota')
   const key = 'a0|' + (code === 14018 ? '*' : 'model')
-  if (code === 14018) assert.equal(p.store.get('routing-state').blocks[key].until, 0)
+  if (code === 14018) {
+    const reset = Date.parse(bjDay + 'T04:00:00+08:00')
+    assert.equal(p.store.get('routing-state').blocks[key].until, reset > now ? reset : reset + 86400000)
+  }
   else {
     const nextMidnight = Date.parse(bjDay + 'T00:00:00+08:00') + 86400000
     assert.equal(p.store.get('routing-state').blocks[key].until, nextMidnight, '6004 without a body reset uses the next Beijing daily window, not Retry-After')
@@ -319,7 +322,8 @@ test('explicit quota reset stops after one upstream submission even with twelve 
   assert.deepEqual(users(p), ['x0'])
   assert.equal(answer.headers['retry-after'], '3600')
   assert.equal(JSON.parse(answer.body).error.code, '6004')
-  assert.equal(JSON.parse(answer.body).error.reset_at, now + hour)
+  assert.equal(JSON.parse(answer.body).error.reset_at, (now + hour) / 1000)
+  assert.equal(answer.headers['x-ratelimit-reset'], String(Math.ceil((now + hour) / 1000)))
   assert.deepEqual(Object.keys(p.store.get('routing-state').blocks), ['x0|model'])
   assert.equal(p.store.get('routing-state').blocks['x0|model'].until, now + hour)
   const q = await boot('smart', {}, accounts.map(a => ({ ...a, credits: { total: 0, at: now } })))
@@ -418,7 +422,8 @@ test('403 with a quota code and 429 with an exhausted balance each stop once, wi
   const failed = await send(q, 'logical')
   assert.equal(failed.status, 429)
   assert.equal(JSON.parse(failed.body).error.code, '14018')
-  assert.equal(failed.headers['retry-after'], undefined)
+  assert.equal(Number(failed.headers['retry-after']), Math.ceil((q.store.get('routing-state').blocks['a0|*'].until - now) / 1000))
+  assert.equal(JSON.parse(failed.body).error.reset_at, undefined, 'inferred deadlines are not upstream timestamps')
   assert.deepEqual(users(q), ['u0'])
   assert.equal(q.store.get('forward-live')[0].state, 'failed')
   const snap = await q.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
@@ -442,7 +447,7 @@ test('conflicting path/prefix builds are rejected before any upstream request', 
   assert.equal(answer.status, 400); assert.equal(users(p).length, 0)
 })
 
-test('equal real model facts show no-difference and an unknown quota reset emits no frequency Retry-After', async () => {
+test('equal model facts show no difference and 14018 parks until Beijing 04:00', async () => {
   const same = async (url) => String(url).includes('/v3/config') ? apiResponse(await catalogue([{ id: 'model', name: 'Model', maxInputTokens: 4000, credits: 'x2' }])) : apiResponse({})
   const equalCatalogs = Object.fromEntries(accounts.map((a) => [a.id, { at: now, identity: 'desktop', models: [{ id: 'model', contextWindow: 4000, rate: 2, promos: [] }] }]))
   const p = await boot('cheap', { fetch: same, storage: { ...storageWithAccounts(accounts), 'routing-state': { blocks: {}, catalogs: equalCatalogs } } })
@@ -450,8 +455,13 @@ test('equal real model facts show no-difference and an unknown quota reset emits
   assert.equal((await live(p))[0].routing.note, 'same-model-no-difference')
   const q = await boot('order', { open: async () => ({ status: 429, headers: { 'retry-after': '2' }, handle: 'up' }), read: async () => ({ data: JSON.stringify({ code: 14018 }), done: true }) }, [accounts[0]])
   const [answer] = await q.emit('network.request', request('unknown-reset'))
-  assert.equal(answer.status, 429); assert.equal(answer.headers['retry-after'], undefined)
+  assert.equal(answer.status, 429)
+  const next = Number(answer.headers['retry-after'])
+  assert.equal(next, Math.ceil((q.store.get('routing-state').blocks['a0|*'].until - now) / 1000))
+  assert.equal(wbClockForTest(now + next * 1000), '04:00')
 })
+
+const wbClockForTest = at => new Date(at + 8 * hour).toISOString().slice(11, 16)
 
 test('disabled accounts are skipped by routing, all-disabled returns clear error, and unqualified site picks build with enabled account', async () => {
   const cn = makeAccount({ id: 'cn0', uid: 'u-cn0', name: 'CN Disabled', site: 'workbuddy', expires: now + 86400000 })

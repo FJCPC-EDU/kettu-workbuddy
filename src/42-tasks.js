@@ -129,11 +129,11 @@ function wbTaskItem(t, a) {
 async function wbTasksLoad(list) {
   const legacy = await wbStoreGet('tasks-state', {})
   const accounts = {}
-  await Promise.all(list.filter(wbTaskEligible).map(async ({ id }) => {
+  await wbAccountMap(list.filter(wbTaskEligible), async ({ id }) => {
     const row = await wbStoreGet('tasks:v2:' + id, null)
     if (row) accounts[id] = row
     else if (legacy && legacy.accounts && legacy.accounts[id]) accounts[id] = { error: '旧版数据，请刷新任务' }
-  }))
+  })
   return { accounts }
 }
 

@@ -417,7 +417,7 @@ async function wbEnsureFresh(account, opts) {
       const deviceToken = wbBrowserDeviceToken(current)
       const headers = {
         'X-Refresh-Token': current.refresh,
-        'X-Auth-Refresh-Source': site.ai ? 'plugin' : 'workbuddy',
+        'X-Auth-Refresh-Source': 'plugin',
         'X-Domain': wbDomainOf(current),
         ...wbEnterpriseHeaders(current),
         ...await wbAuxTraceHeaders(),
@@ -532,17 +532,18 @@ function wbLoginAccountRemoved(account) {
   for (const job of wbLoginBusy.values()) if (job.site === account.site) job.removed.add(account.uid)
 }
 
-function wbLoginStart(siteId, target) {
+function wbLoginStart(siteId, target, frame) {
   if (!WB_SITE_IDS.includes(siteId)) throw wbErr('未知的 WorkBuddy 版本')
   // Double clicks and multiple panels share the pending approval for this build.
   const key = JSON.stringify([siteId, target || ''])
   const previous = wbLoginStarts.get(key)
   if (previous && !previous.cancelled && (!previous.login || previous.login.expiresAt > Date.now())) return previous.promise
   const launch = { action: ++wbLoginAction }
-  launch.promise = wbBeginLogin(wbSite(siteId), target).then(async ({ login, created }) => {
+  launch.promise = wbBeginLogin(wbSite(siteId), target, frame).then(async ({ login, created }) => {
     launch.id = login.id
     launch.login = login
     if (!await wbLoginForPanel(login.id, login) || launch.cancelled) return { login: null }
+    if (login.frame !== frame) return { login }
     let opened = false
     if (launch.action === wbLoginAction) {
       try { opened = await kettu.call('system.open', login.url) !== false } catch (e) {}
@@ -574,7 +575,7 @@ async function wbCheckLoginAccount(login) {
   return a
 }
 
-async function wbBeginLogin(site, accountId) {
+async function wbBeginLogin(site, accountId, frame) {
   const expected = await wbCheckLoginAccount({ site: site.id, accountId })
   const logins = await wbListLogins()
   for (const l of logins) if (l.expiresAt <= Date.now()) await wbRemoveLogin(l.id)
@@ -599,6 +600,7 @@ async function wbBeginLogin(site, accountId) {
   const now = Date.now()
   const login = {
     id: await wbNewId('lg_'),
+    frame,
     site: site.id,
     state: state.state,
     url: state.authUrl,

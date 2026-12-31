@@ -40,7 +40,7 @@ function assertSlotShape(item, lang) {
 }
 
 test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds system.clipboard for LAN access copies', () => {
-  assert.equal(manifest.version, '0.5.21')
+  assert.equal(manifest.version, '0.5.22')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')

@@ -162,7 +162,9 @@ test('a desktop install and cached catalogue cannot sign in an account or advert
   assert.equal(models.filter(m => m.includes('图片输入')).length, 1)
   doc.getElementById('tab-accounts').click()
   assert.equal(doc.querySelector('.account-card').querySelector('.login-start'), null)
-  assert.doesNotMatch(domTextOf(doc.getElementById('panel-accounts')), /重新登录|绑定|设备令牌|转发身份/)
+  const help = domTextOf(doc.getElementById('backup-note'))
+  assert.match(help, /新增账号需重新登录，已有账号不变/)
+  assert.doesNotMatch(domTextOf(doc.getElementById('panel-accounts')).replace(help, ''), /重新登录|绑定|设备令牌|转发身份/)
 })
 
 test('provider cards show the media version tags (China / International) and the refresh button beside the injected badge', () => {

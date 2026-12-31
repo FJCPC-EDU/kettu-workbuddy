@@ -161,7 +161,7 @@ test('an access token near its end is renewed and saved before a request', async
     const path = new URL(url).pathname
     if (path === '/v2/plugin/auth/token/refresh') {
       assert.equal(init.headers['X-Refresh-Token'], old.refresh)
-      assert.equal(init.headers['X-Auth-Refresh-Source'], 'workbuddy')
+      assert.equal(init.headers['X-Auth-Refresh-Source'], 'plugin')
       assert.equal(init.headers['X-Domain'], 'copilot.tencent.com')
       for (const field of ['X-Client-Version', 'X-Client-Platform', 'X-Client-Product']) assert.equal(init.headers[field], undefined)
       assert.match(init.headers['User-Agent'], /^kettu-workbuddy\//)

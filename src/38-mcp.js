@@ -135,7 +135,7 @@ async function wbMcpCatalogSummary() {
   let state = {}
   try {
     const saved = await wbStoreGet(WB_PROVIDER_STATE_KEY, {})
-    state = saved && typeof saved === 'object' ? saved : {}
+    state = await wbScopedProviders(saved, await wbListAccounts(true))
   } catch (e) {}
   const parts = []
   for (const siteId of WB_SITE_IDS) {
@@ -240,10 +240,25 @@ function wbMcpAnswerResult(answer, opts) {
 
 function wbMcpToolDefs(summary, delivery) {
   const relay = (...args) => wbMcpRelay(delivery, ...args)
+  const realm = { type: 'string', enum: ['cn', 'intl', 'all'] }
+  const quality = { type: 'string', description: 'Optional quality tier explicitly requested for this image. May affect the upstream price.' }
+  const cached = payload => ({ ...wbMcpToolOk(JSON.stringify(payload)), structuredContent: payload })
   const catalogNote = 'Available media models from the real /v3/config catalogue — ' + summary + '; ' + wbMcpSpeechSummary() + '. Use the model id, optionally prefixed "workbuddy:" (China) or "workbuddy-ai:" (International); omit to use the first matching catalogue model.'
   const siteProp = { type: 'string', enum: ['workbuddy', 'workbuddy-ai'], description: 'Build to use: workbuddy (China) or workbuddy-ai (International). Optional; overrides the model prefix.' }
   const imageOut = 'Returns the generated image as MCP image content (base64) when available, plus a JSON text summary with model, credit (when returned upstream) and created time.'
   return [
+    {
+      name: 'get_credit_balance',
+      description: 'Read cached WorkBuddy credit balances for enabled accounts. A null balance means no valid snapshot. No network request.',
+      inputSchema: { type: 'object', properties: { realm } },
+      async run(args) { return cached(await wbBalanceSummary(args.realm)) },
+    },
+    {
+      name: 'get_model_remaining',
+      description: 'Estimate remaining WorkBuddy tokens in observed local model windows. No account identifiers or upstream requests.',
+      inputSchema: { type: 'object', properties: { realm, model: { type: 'string' } } },
+      async run(args) { return cached(await wbModelRemaining(args.realm, args.model)) },
+    },
     {
       name: 'workbuddy_generate_image',
       description: 'Generate an image (text-to-image) with a WorkBuddy account. Uses the real /v3/config image catalogue; any signed-in account is routed by the plugin like chat relays. ' + catalogNote + ' ' + imageOut,
@@ -251,6 +266,7 @@ function wbMcpToolDefs(summary, delivery) {
         type: 'object',
         properties: {
           prompt: { type: 'string', description: 'What to draw.' },
+          quality,
           model: { type: 'string', description: 'Image model id (must be a text-to-image model in the catalogue). Optional.' },
           size: { type: 'string', description: 'Output size "WIDTHxHEIGHT", e.g. 1024x1024 (default), 1536x1024, 1024x1536. At most 4 MP.' },
           site: siteProp,
@@ -262,7 +278,7 @@ function wbMcpToolDefs(summary, delivery) {
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
         let model = wbMcpModelArg(args.model, site)
         if (!model && site) model = await wbMcpDefaultModel(site, ['text-to-image'])
-        const body = { prompt: args.prompt, size: args.size || '1024x1024', response_format: 'b64_json' }
+        const body = { prompt: args.prompt, quality: args.quality, size: args.size || '1024x1024', response_format: 'b64_json' }
         if (model) body.model = model
         const r = await relay('/v1/images/generations', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'generate'))
         return wbMcpAnswerResult(r.answer, { kind: 'image' })
@@ -276,6 +292,7 @@ function wbMcpToolDefs(summary, delivery) {
         type: 'object',
         properties: {
           prompt: { type: 'string', description: 'How to change the image.' },
+          quality,
           image: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], description: 'Input image(s): data URL(s) or public http(s) URL(s).' },
           model: { type: 'string', description: 'Edit model id (must be an image-to-image model in the catalogue). Optional.' },
           size: { type: 'string', description: 'Output size "WIDTHxHEIGHT", e.g. 1024x1024.' },
@@ -289,7 +306,7 @@ function wbMcpToolDefs(summary, delivery) {
         const images = Array.isArray(args.image) ? args.image : [args.image]
         let model = wbMcpModelArg(args.model, site)
         if (!model && site) model = await wbMcpDefaultModel(site, ['image-to-image'])
-        const body = { prompt: args.prompt, image: images, size: args.size || '1024x1024', response_format: 'b64_json' }
+        const body = { prompt: args.prompt, image: images, quality: args.quality, size: args.size || '1024x1024', response_format: 'b64_json' }
         if (model) body.model = model
         const r = await relay('/v1/images/edits', body, 'POST', (event, control) => wbRelayImage(event, 'POST', control, 'edit'))
         return wbMcpAnswerResult(r.answer, { kind: 'image' })
@@ -308,6 +325,7 @@ function wbMcpToolDefs(summary, delivery) {
           resolution: { type: 'string', description: 'Resolution label from the model, e.g. 720P / 1080P.' },
           aspect_ratio: { type: 'string', description: '16:9, 9:16 or 1:1 (text-to-video only).' },
           enable_audio: { type: 'boolean', description: 'Whether to generate audio when the model supports it.' },
+          watermark: { type: 'boolean', description: 'Ask the model to include its watermark.' },
           negative_prompt: { type: 'string', description: 'What to avoid.' },
           image: { type: 'string', description: 'First frame / reference image as a data URL or public http(s) URL (makes it image-to-video).' },
           last_image: { type: 'string', description: 'Last frame as a data URL or public http(s) URL.' },
@@ -326,7 +344,7 @@ function wbMcpToolDefs(summary, delivery) {
         }
         const body = { prompt: args.prompt }
         if (model) body.model = model
-        for (const k of ['seconds', 'resolution', 'aspect_ratio', 'enable_audio', 'negative_prompt', 'image', 'last_image', 'reference_images']) {
+        for (const k of ['seconds', 'resolution', 'aspect_ratio', 'enable_audio', 'watermark', 'negative_prompt', 'image', 'last_image', 'reference_images']) {
           if (args[k] !== undefined && args[k] !== null && args[k] !== '') body[k] = args[k]
         }
         const r = await relay('/v1/videos', body, 'POST', (event, control) => wbRelayVideoSubmit(event, 'POST', control))
@@ -378,6 +396,7 @@ function wbMcpToolDefs(summary, delivery) {
         type: 'object',
         properties: {
           text: { type: 'string', description: 'Text to read aloud.' },
+          stream_format: { type: 'string', enum: ['audio'] },
           format: { type: 'string', enum: WB_SPEECH_FORMATS, description: 'Audio format: wav (default) or pcm.' },
           site: siteProp,
         },
@@ -389,7 +408,7 @@ function wbMcpToolDefs(summary, delivery) {
         const site = wbMcpSiteArg(args.site)
         if (site === null) return wbMcpToolError('site 只能是 workbuddy 或 workbuddy-ai')
         const format = args.format === undefined ? 'wav' : args.format
-        const body = { model: wbMcpModelArg('workbuddy-tts', site), input: text, response_format: format }
+        const body = { model: wbMcpModelArg('workbuddy-tts', site), input: text, response_format: format, stream_format: args.stream_format }
         const r = await relay('/v1/audio/speech', body, 'POST', (event, control) => wbRelaySpeech(event, 'POST', control))
         if (r.answer.status >= 400) return wbMcpAnswerResult(r.answer)
         const mime = String((r.answer.headers && (r.answer.headers['content-type'] || r.answer.headers['Content-Type'])) || (format === 'pcm' ? 'audio/pcm' : 'audio/wav'))

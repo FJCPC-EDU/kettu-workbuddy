@@ -33,7 +33,7 @@ function wbCatalogLabel(value, account) {
 
 function wbCatalogId(value, account) {
   const id = typeof value === 'string' ? value.trim() : ''
-  if (!id || id.length > 128 || /[\s\x00-\x1f\x7f?#\\]/.test(id) || id.includes('://') ||
+  if (!id || id.length > 128 || /[\s\x00-\x1f\x7f?#*\\]/.test(id) || id.includes('://') ||
       Object.prototype.hasOwnProperty.call(Object.prototype, id) || wbCatalogLabel(id, account) !== id) return ''
   if (/^custom:/i.test(id) && !account.enterpriseId) return ''
   return id
@@ -94,10 +94,8 @@ function wbProductConfig(payload, options = {}) {
   const roots = [payload, payload?.data].filter(o => o && typeof o === 'object' && !Array.isArray(o))
   const { details, denied } = wbCatalogDetails(payload, account, options.custom)
   const restricted = roots.some(root => !wbCatalogAllowed(root, account))
-  const permitted = id => !restricted && !denied.has(id.toLowerCase()) && roots.every(root => {
-    const allowed = root.allowedModelIds || root.allowedModels
-    return !Array.isArray(allowed) || allowed.includes(id)
-  })
+  const lists = roots.flatMap(root => [root.allowedModelIds, root.allowedModels]).filter(Array.isArray)
+  const permitted = id => !restricted && !denied.has(id.toLowerCase()) && lists.every(list => list.includes(id))
   const active = id => permitted(id) && wbChatModelId(id, details.get(id.toLowerCase()))
   let best, hasList = false, hasAgents = false, hadIds = false, malformed = false, nonChat = false
   for (const root of roots) {
@@ -109,7 +107,14 @@ function wbProductConfig(payload, options = {}) {
       if (!Array.isArray(entry?.models)) { malformed = true; continue }
       hasList = true
       if (entry.models.length && !entry.models.some(id => typeof id === 'string')) malformed = true
-      if (!wbCatalogAllowed(entry, account)) { hadIds = true; continue }
+      if (!wbCatalogAllowed(entry, account)) {
+        hadIds = true
+        for (const raw of entry.models) {
+          const id = wbCatalogId(raw, account)
+          if (id) denied.add(id.toLowerCase())
+        }
+        continue
+      }
       const seen = new Set(), models = []
       for (const raw of entry.models) {
         const id = wbCatalogId(raw, account)
@@ -127,13 +132,13 @@ function wbProductConfig(payload, options = {}) {
       if (!best || (cli && !best.cli) || (cli === best.cli && models.length > best.models.length)) best = { name, cli, models }
     }
   }
-  const ids = best?.models || []
+  const ids = (best?.models || []).filter(permitted)
   const seen = new Set(ids.map(id => id.toLowerCase()))
   const models = []
   for (const [key, d] of details) {
     if (!permitted(d.id)) continue
     models.push(d)
-    if (!best || seen.has(key) || !active(d.id)) continue
+    if (!ids.length || seen.has(key) || !active(d.id)) continue
     // These are additions to a live list only. Never manufacture a model from
     // a price, a name suffix or the fixed speech / embedding service list.
     if (d.isDefault === true || (d.isFree !== false && (key === 'hy4flash-free' || key === 'hy4free')) ||
@@ -148,8 +153,12 @@ function wbProductConfig(payload, options = {}) {
     else reason = '聊天模型列表为空'
   }
   const modelPromotions = roots.flatMap(root => Array.isArray(root.modelPromotions) ? root.modelPromotions : [])
+  // Filtering a denied row out of the picker must never turn it into an
+  // unlisted model eligible for a direct request. Retain only filtered IDs.
+  for (const key of details.keys()) if (!ids.some(id => id.toLowerCase() === key)) denied.add(key)
   return {
     [WB_NORMALIZED_CONFIG]: true,
+    policy: { closed: restricted || !!lists.length || (hasList && !ids.length), denied: [...denied] },
     agent: hasList || restricted || denied.size || roots.some(root => Array.isArray(root.allowedModelIds || root.allowedModels))
       ? { name: best?.name, models: ids } : undefined,
     models, reason,

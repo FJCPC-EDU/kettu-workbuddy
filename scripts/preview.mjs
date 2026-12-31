@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const uiDir = join(root, 'sh.kettu', 'ui')
 const port = Number(process.env.PORT || 4183)
+// Opt in with npm run preview -- --fixture after build. Only the synthetic
+// test host runs. Reloading the browser keeps this process's in-memory store.
+const host = process.argv.includes('--fixture') ? await (await import('../test/panel-fixture.mjs')).panelFixture() : null
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' }
 const themes = JSON.parse(readFileSync(join(root, 'scripts', 'theme-tokens.json'), 'utf8'))
 const demoModels = JSON.parse(readFileSync(join(root, 'scripts', 'demo-models.json'), 'utf8'))
@@ -55,7 +58,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.21',
+  version: '0.5.22',
   workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
@@ -347,6 +350,15 @@ function installPreview(snapshot, themes) {
       const { type, requestId, site, id, accountId, accountIds, section, force, includeTravel } = message
       window.__sent ||= []
       window.__sent.push({ type, requestId, site, id, accountId, accountIds, section, force, includeTravel })
+      if (window.__fixture && this.view === 'panel') {
+        fetch('/fixture', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ frame: window.__fixture, message }) }).then(r => r.json()).then(({ replies, copies }) => {
+          window.__fixtureCopies = copies
+          for (const reply of replies) listeners.forEach(fn => fn(reply))
+          if (type === 'hello' && params.get('tab')) setTimeout(() => document.getElementById('tab-' + params.get('tab'))?.click(), 120)
+        }).catch(() => listeners.forEach(fn => fn({ type: 'error', requestId, message: preview })))
+        return
+      }
       const emit = payload => {
         const copy = structuredClone({ requestId, ...payload })
         setTimeout(() => listeners.forEach(fn => fn(copy)), 60)
@@ -359,13 +371,13 @@ function installPreview(snapshot, themes) {
         snap()
         const tab = params.get('tab')
         if (type === 'hello' && tab) setTimeout(() => document.getElementById('tab-' + tab)?.click(), 180)
-      } else if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible') {
+      } else if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible' || type === 'tasks.quickCheckin') {
         let failed = 0
         accountIds.forEach((id, index) => setTimeout(() => {
           const done = index + 1, total = accountIds.length
           const account = snapshot.accounts.find(a => a.id === id)
           if (!account || params.get('batch') === 'fail') failed++
-          else if (type === 'tasks.retryFailed') account.checkin = { day: snapshot.creditUsage.day, outcome: 'done', at: Date.now() }
+          else if (type !== 'tasks.sweepEligible') account.checkin = { day: snapshot.creditUsage.day, outcome: 'done', at: Date.now() }
           emit({ type: 'tasks.progress', data: { done, total, success: done - failed, failed, accountId: id } })
           if (done === total) snap(type)
         }, 500 * (index + 1)))
@@ -404,20 +416,24 @@ function installPreview(snapshot, themes) {
         const result = params.get('backup')
         setTimeout(() => {
           if (result === 'fail') return emit({ type: 'error', saved: type, message: preview })
+          if (result === 'timeout') return emit({ type: 'error', saved: type, code: 'backup_timeout' })
           if (result === 'cancel') return snap(type, { backup: { cancelled: true } })
           if (type === 'account.backup.export') return snap(type, { backup: {
-            count: snapshot.accounts.length, fileName: 'workbuddy-accounts-20261231-091500.json',
+            count: snapshot.accounts.length, fileName: 'workbuddy-accounts-20261231-091500.wbbackup',
           } })
           const duplicate = result === 'duplicate' || snapshot.accounts.some(a => a.id === 'demo-import')
-          const legacy = result === 'legacy'
           if (!duplicate) {
             snapshot.accounts.push({ id: 'demo-import', name: en ? 'Restored demo' : '演示还原账号', site: 'workbuddy',
-              siteShort: '国内版', enterprise: false, intl: false, needsLogin: legacy, expired: legacy,
-              routingAutoDisabled: legacy, routingEnabled: !legacy })
+              siteShort: '国内版', enterprise: false, intl: false, needsLogin: true, expired: true,
+              routingAutoDisabled: false, routingEnabled: true, tags: result === 'legacy' ? [] : ['Demo'] })
             updateAccounts()
           }
-          snap(type, { backup: { count: 1, added: duplicate ? 0 : 1, skipped: duplicate ? 1 : 0, needsLogin: !duplicate && legacy ? 1 : 0 } })
+          snap(type, { backup: { count: 1, added: duplicate ? 0 : 1, skipped: duplicate ? 1 : 0, needsLogin: duplicate ? 0 : 1 } })
         }, 450)
+      } else if (type === 'account.endWarmup') {
+        const account = snapshot.accounts.find(a => a.id === id)
+        if (account) delete account.loginWarmupUntil
+        snap(type)
       } else if (type === 'account.tags') {
         const account = snapshot.accounts.find(a => a.id === id)
         if (!account) return emit({ type: 'error', message: preview })
@@ -572,10 +588,31 @@ function installPreview(snapshot, themes) {
   };
 }
 const fixture = JSON.stringify([snapshot, themes]).replaceAll('<', '\\u003c')
-const stub = '<script>(' + installPreview.toString() + ')(...' + fixture + ')</script>'
+let frameNumber = 0
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
+  if (host && url.pathname === '/fixture') {
+    if (req.method !== 'POST' || req.headers.origin !== 'http://127.0.0.1:' + port || req.headers['content-type'] !== 'application/json') {
+      res.writeHead(403).end()
+      return
+    }
+    try {
+      let body = ''
+      req.setEncoding('utf8')
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 256 * 1024) throw Error()
+      }
+      const { frame, message } = JSON.parse(body)
+      if (!/^preview-\d+$/.test(frame) || typeof message?.type !== 'string') throw Error()
+      host.plugin.clock.now = Date.now()
+      const replies = await host.dispatch(message, frame)
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ replies, copies: host.slots.copies }))
+    } catch { res.writeHead(400).end() }
+    return
+  }
   let path = decodeURIComponent(url.pathname)
   if (path === '/') path = '/panel.html'
   const file = normalize(join(uiDir, path))
@@ -586,7 +623,11 @@ const server = createServer((req, res) => {
   }
   try {
     let body = readFileSync(file, 'utf8')
-    if (path === '/panel.html' || path === '/live-usage.html') body = body.replace('<body>', '<body>' + stub)
+    if (path === '/panel.html' || path === '/live-usage.html') {
+      const frame = host && url.searchParams.get('fixture') === '1' ? 'preview-' + ++frameNumber : ''
+      const stub = '<script>window.__fixture=' + JSON.stringify(frame) + ';(' + installPreview.toString() + ')(...' + fixture + ')</script>'
+      body = body.replace('<body>', '<body>' + stub)
+    }
     res.writeHead(200, { 'content-type': types[file.slice(file.lastIndexOf('.'))] || 'application/octet-stream' })
     res.end(body)
   } catch {

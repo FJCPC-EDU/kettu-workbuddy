@@ -24,8 +24,14 @@ const progPath = (entry) => (entry && typeof entry.path === 'string' ? join(root
 const hasWin = !!(nativeOf && Array.isArray(nativeOf.programs) && nativeOf.programs.some((p) => p.platform === 'win32' && p.arch === 'x64' && existsSync(progPath(p))))
 const hasPosix = !!(nativeOf && Array.isArray(nativeOf.programs) && nativeOf.programs.some((p) => (p.platform === 'linux' || p.platform === 'darwin') && existsSync(progPath(p))))
 const nativeFlag = process.platform === 'win32' ? hasWin : hasPosix
+// A later declaration would silently replace the first function in the joined script.
+const functions = new Map()
 const parts = files.map((name) => {
   let code = readFileSync(join(srcDir, name), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  for (const [, id] of code.matchAll(/^(?:async )?function (\w+)\(/gm)) {
+    if (functions.has(id)) throw new Error('Duplicate top-level function ' + id + ' in ' + functions.get(id) + ' and ' + name)
+    functions.set(id, name)
+  }
   if (name === '40-native.js') code = code.replace('const WB_NATIVE_BUNDLED = true', `const WB_NATIVE_BUNDLED = ${nativeFlag ? 'true' : 'false'}`)
   return `// ---- ${name} ----\n${code}\n`
 })

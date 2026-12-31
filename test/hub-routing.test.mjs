@@ -345,7 +345,8 @@ test('an unlisted request never bypasses a configured allowlist, cooldown or exp
     [{ accounts: [{ ...a, allowedModels: ['first'] }] }, 403, /Model not permitted/],
     [{ state: { blocks: { ['a|' + model]: quota } } }, 429, /模型额度/],
     [{ fetch: async () => config(['first', model], [{ id: model, disabled: true }]) }, 409, /Model unavailable/],
-    [{ fetch: async () => config(['first'], [{ id: model }]) }, 409, /Model unavailable/],
+    [{ fetch: async () => config(['first'], [{ id: model, isFree: false }]) }, 409, /Model unavailable/],
+    [{ fetch: async () => apiResponse({ allowedModelIds: ['first'], agents: { cli: { models: ['first'] } } }) }, 409, /Model unavailable/],
     [{ state: { catalogs: { a: cat(a) } }, fetch: async () => apiResponse({ changedSchema: true }) }, 409, /not confirmed/],
   ]) {
     const p = await boot({ accounts: [a], routing: policy, fetch: async () => config(['first']), ...extra })
@@ -359,6 +360,19 @@ test('an unlisted request never bypasses a configured allowlist, cooldown or exp
     assert.equal((await request(p, 'invalid-' + bad, { model: bad })).status, 403)
   }
   assert.equal(opens(p).length, 0)
+})
+
+test('only Hub confirmed-free or default metadata can supplement live membership', async () => {
+  const model = 'hy4flash-free'
+  const p = await boot({ accounts: [a], fetch: async () => config(['first'], [{ id: model }, { id: 'legacy' }]) })
+  assert.equal((await request(p, 'confirmed', { model })).status, 200)
+  await delivered(p, 'confirmed')
+  assert.equal((await preview(p, { model: 'legacy' })).selected, null)
+  assert.equal((await request(p, 'older', { model: 'legacy' })).status, 503)
+  assert.deepEqual(destinations(p), [[a.uid, model]])
+  const q = await boot({ accounts: [a], fetch: async () => config(['first'], [{ id: 'legacy' }]) })
+  assert.equal((await request(q, 'denied', { model: 'legacy' })).status, 409)
+  assert.equal(opens(q).length, 0)
 })
 
 test('fallback requires explicit configuration, actual free model access and an unpinned route', async () => {

@@ -314,7 +314,7 @@ function wbBuildVideoBody(modelId, request, params) {
   if (!modelId) throw wbMediaError('INVALID_ARGS', 'model 必填', 400)
   const req = request || {}
   const p = params || {}
-  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: false }
+  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: req.watermark === true }
   const image = req.image || req.input_reference
   if (typeof image === 'string' && image) body.image_url = image
   if (typeof req.last_image === 'string' && req.last_image) body.last_image_url = req.last_image
@@ -432,6 +432,9 @@ function wbSpokenParts(text) {
 function wbSpeechAsk(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'send {"model", "input"} as JSON, as OpenAI\'s /v1/audio/speech takes it' }
   if (typeof body.input !== 'string' || !body.input.trim()) return { error: 'input is the text to read aloud, and it is empty' }
+  if (body.stream_format != null && (typeof body.stream_format !== 'string' || !['', 'audio'].includes(body.stream_format.trim().toLowerCase()))) {
+    return { error: 'Unsupported stream_format. Only audio is supported.' }
+  }
   const requested = body.response_format
   const format = requested === undefined ? 'wav' : typeof requested === 'string' ? requested.toLowerCase() : ''
   if (!WB_SPEECH_FORMATS.includes(format)) return { error: 'Unsupported response_format; use wav (default) or pcm' }

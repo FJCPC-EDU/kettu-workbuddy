@@ -1111,6 +1111,8 @@ function loginAddress(url, site) {
 
 function renderLoginLink(login) {
   if (login.cancel || login.expiresAt <= Date.now()) return null
+  if (login.otherPanel) return el('p', { class: 'hint', text: localText('登录网址仅在发起授权的面板显示。可在原浏览器完成，或取消后重新登录。',
+    'The link is available only in the panel that started sign-in. Finish in the original browser or cancel and start again.') })
   if (!login.url && !login.linkRequested && !state.startingLogin && !panelGate.isHidden()) {
     login.linkRequested = true
     postLogin(login, 'link', { id: login.id })
@@ -1152,7 +1154,7 @@ function renderLoginCard(login) {
   const actions = el('div', { class: 'login-actions' })
   if (login) {
     actions.append(
-      el('button', { class: 'btn', type: 'button', text: t('openBrowser'), disabled: !!(login.open || login.cancel),
+      el('button', { class: 'btn', type: 'button', text: t('openBrowser'), disabled: !!(login.otherPanel || login.open || login.cancel),
         on: { click: () => sendLoginRequest(login, 'open') } }),
       el('button', { class: 'btn ghost login-cancel', type: 'button', text: t(login.cancel ? 'loginCancelling' : 'loginCancel'),
         disabled: !!login.cancel, on: { click: () => sendLoginRequest(login, 'cancel') } }),
@@ -1332,9 +1334,14 @@ function accountFields(a, tasks) {
     if (!tasks.stale && !tasks.error && tasks.open?.some(t => t.action === 'claim' && !t.pending && !t.locked)) activity.push('reward')
     if (tasks.open?.some(t => t.pending) || Object.values(tasks.sections || {}).some(s => s.pending?.length)) activity.push('pending')
   }
-  const tier = typeof a.tier === 'string' ? a.tier : a.tier?.package
+  const tier = accountTier(a)
   return { tier: [tier ? 'tier-' + displayText(tier) : a.isKey ? 'legacy' : a.enterprise ? 'enterprise' : 'personal'],
     tags: tags.length ? tags : [''], calls: [calls], status: [status], tasks: [scope], activity, channel: [a.site] }
+}
+
+function accountTier(a) {
+  if (typeof a.tier === 'string') return a.tier
+  return a.tier?.package || (typeof a.tier?.paid === 'boolean' ? a.tier.paid ? 'Paid' : 'Free' : '')
 }
 
 function optionLabel(key, value) {
@@ -1462,6 +1469,10 @@ function accountActions(a) {
     } },
   }, icon('refresh', 14), el('span', { text: refreshing ? '…' : t('refreshAccount') })))
   if (!a.isKey && !a.disabled && needsLogin(a) && !loginBusy()) row.append(loginButton(a))
+  if (a.loginWarmupUntil > state.snap.now) row.append(el('button', {
+    class: 'btn small end-warmup', type: 'button', text: localText('结束预热', 'End warm-up'),
+    on: { click: () => post({ type: 'account.endWarmup', id: a.id, until: a.loginWarmupUntil }) },
+  }))
   if (!a.isKey && !state.tagEdits.has(a.id)) row.append(el('button', {
     type: 'button', class: 'btn small ghost tags-edit', text: localText('编辑标签', 'Edit tags'),
     'aria-label': localText('编辑标签', 'Edit tags') + ' · ' + a.name,
@@ -1497,6 +1508,9 @@ function renderAccountCard(a) {
   const reserved = accountBalanceReserved(a)
   if (reserved) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
   if (a.enterprise) badges.push(el('span', { class: 'badge info', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
+  if (accountTier(a)) badges.push(el('span', { class: 'badge', text: displayText(accountTier(a)) }))
+  if (a.loginWarmupUntil > state.snap.now) badges.push(el('span', { class: 'badge info',
+    text: localText('预热至 ', 'Warm-up until ') + fmtTime(a.loginWarmupUntil) }))
   if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') }))
   for (const tag of accountTags(a)) badges.push(el('span', { class: 'badge account-tag', text: tag }))
 
@@ -1521,6 +1535,9 @@ function renderAccountCard(a) {
       el('div', { class: 'account-badges' }, badges)),
     meta.length ? el('div', { class: 'account-meta' }, meta) : null,
     dailySlicePackages(a.credits),
+    ...(a.routingBlocks || []).filter(b => b && (!b.model || !a.modelLimits?.some(r => r.blocked && r.model === b.model)))
+      .map(b => el('div', { class: 'hint routing-block', text: [b.model, routeReason(b.reason),
+        b.until && localText('恢复时间 ', 'Resumes ') + fmtTime(b.until)].filter(Boolean).join(' · ') })),
     a.lastError && hasCurrentAccess(a) && !a.authPaused ? el('div', { class: 'account-error', text: displayText(a.lastError) }) : null,
     reserved ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
     renderModelLimits(a), tagEditor(a), accountActions(a))
@@ -1609,9 +1626,11 @@ function backupReply(msg) {
   if (!error && !Object.values(BACKUP_ACTION).includes(msg.saved)) return false
   if (!op?.pending || (!error && op.type !== msg.saved) || op.requestId !== msg.requestId) return true
   op.pending = false
+  clearTimeout(op.timer)
   const summary = msg.backup
   if (msg.type !== 'snapshot' || !summary || !msg.data) {
     op.failed = true
+    op.code = msg.code
     markPanelDirty(['accounts'])
     return true
   }
@@ -1628,9 +1647,13 @@ function backupReply(msg) {
 
 function backupStatus(op) {
   const importing = op.type === BACKUP_ACTION.import
-  if (op.pending) return importing ? localText('请在系统窗口中选择账号备份…', 'Choose a backup in the system file picker…')
+  if (op.pending) return importing ? localText('请在系统窗口中选择账号备份，90 秒后超时。', 'Choose a backup in the system file picker within 90 seconds.')
     : localText('正在加密并保存到下载目录…', 'Encrypting and saving to Downloads…')
   if (op.cancelled) return importing ? localText('已取消导入', 'Import cancelled') : localText('已取消导出', 'Export cancelled')
+  if (op.failed && op.code === 'backup_timeout') return localText('操作超时。请核对账号和下载目录后重试。', 'Timed out. Check accounts and Downloads before trying again.')
+  if (op.failed && op.code === 'backup_busy') return localText('另一项备份操作正在进行，请稍后重试。', 'Another backup operation is in progress. Try again later.')
+  if (op.failed && op.code === 'backup_unavailable') return localText('请检查 Windows x64 伴随程序版本与权限。', 'Check the Windows x64 companion version and permissions.')
+  if (op.failed && op.code === 'backup_rollback') return localText('还原中断，请刷新并核对账号。', 'Restore interrupted. Refresh and verify your accounts.')
   if (op.failed) return importing ? localText('导入失败。请检查备份格式和当前 Windows 用户后重试。',
     'Import failed. Check the backup format and Windows user, then retry.')
     : localText('导出失败。请检查下载目录的写入权限后重试。', 'Export failed. Check write access to Downloads and retry.')
@@ -1654,14 +1677,19 @@ function accountBackup() {
       text: op?.pending && op.type === type ? processing : label, 'aria-describedby': 'backup-note', on: { click: () => {
         if (disabled || state.backup?.pending || panelGate.isHidden()) return
         const requestId = ++state.draftSequence
-        state.backup = { type, requestId, pending: true }
+        const timer = setTimeout(() => {
+          if (state.backup?.pending && state.backup.requestId === requestId) {
+            backupReply({ type: 'error', requestId, code: 'backup_timeout' })
+          }
+        }, 120000)
+        state.backup = { type, requestId, pending: true, timer }
         post({ type, requestId })
         render()
       } } })
   }
   return el('section', { class: 'account-backup', 'aria-label': localText('账号备份', 'Account backup') },
-    el('p', { id: 'backup-note', class: 'hint', text: localText('备份由本机当前 Windows 用户加密。旧版文件仅还原账号资料，必要时请重新授权。',
-      'Backups are encrypted for this Windows user on this PC. Older files restore profiles only. Sign in again if needed.') }),
+    el('p', { id: 'backup-note', class: 'hint', text: localText('加密的 .wbbackup 仅限原电脑同一 Windows 用户还原。旧版 v1 文件仅还原账号资料。新增账号需重新登录，已有账号不变。',
+      'Encrypted .wbbackup files require the same Windows user on the original PC. Older v1 files restore profiles only. New accounts require WorkBuddy sign-in. Existing accounts stay unchanged.') }),
     el('div', { class: 'btn-row', 'aria-busy': String(!!op?.pending) }, button('import'), button('export')),
     op && el('div', { class: 'backup-status ' + (op.failed ? 'account-error' : 'hint'), role: op.failed ? 'alert' : 'status', text: backupStatus(op) }))
 }
@@ -1727,6 +1755,10 @@ function renderAccounts(panel) {
     const rows = accounts.map(a => ({ account: a, fields: accountFields(a, byId.get(a.id)) }))
     const matches = rows.filter(row => matchesFilters(row.fields))
     kids.push(accountFilters(rows, matches.length))
+    const unchecked = matches.map(row => row.account).filter(canQuickCheckin)
+    if (unchecked.length) kids.push(el('div', { class: 'btn-row' }, batchButton('quickCheckin', unchecked),
+      taskHint(localText('仅处理当前列表中今日未签的个人账号。', 'Only unchecked personal accounts in these results.'))))
+    if (state.taskBatch?.action === 'quickCheckin') kids.push(batchProgress())
     const cards = el('div', { class: 'cards' })
     for (const row of matches) cards.append(renderAccountCard(row.account))
     if (!matches.length) cards.append(el('p', { class: 'hint', text: localText('没有符合查找条件的账号', 'No matching accounts') }))
@@ -1833,11 +1865,17 @@ function canRetryCheckin(a) {
   return job?.state !== 'running' && job?.results?.some(r => r.accountId === a.id && r.at && !r.partial && failedToday(r, job))
 }
 
+function canQuickCheckin(a) {
+  return personalAccount(a) && !a.authPaused && !a.routingAutoDisabled && !tasksPaused(a) && !a.checkinPending &&
+    (a.checkin?.day !== bjToday() || a.checkin.outcome === 'failed')
+}
+
 function canSweepRewards(a) {
   return domesticPersonal(a) && !a.routingAutoDisabled
 }
 
 function batchTitle(action) {
+  if (action === 'quickCheckin') return localText('快捷补签', 'Check in missing accounts')
   return action === 'retryFailed' ? localText('重签失败项', 'Retry failed check-ins') : localText('补领达标奖励', 'Collect eligible rewards')
 }
 
@@ -1849,7 +1887,7 @@ function batchButton(action, accounts, single = false) {
   const label = title + (running ? ' ' + batch.done + '/' + batch.total : single ? '' : ' (' + ids.size + ')')
   const button = taskButton(label, () => {
     if (taskBusy() || panelGate.isHidden()) return
-    const eligible = action === 'retryFailed' ? canRetryCheckin : canSweepRewards
+    const eligible = action === 'retryFailed' ? canRetryCheckin : action === 'quickCheckin' ? canQuickCheckin : canSweepRewards
     const accountIds = [...new Set(state.snap.accounts.filter(a => ids.has(a.id) && eligible(a)).map(a => a.id))]
     if (!accountIds.length) return
     const requestId = ++state.draftSequence
@@ -1900,6 +1938,7 @@ function batchReply(msg) {
     batch.error = msg.type === 'error'
   } else return false
   if (state.tab === 'tasks') markPanelDirty(['full'])
+  else if (state.tab === 'accounts' && batch.action === 'quickCheckin') markPanelDirty(['accounts'])
   return msg.type !== 'snapshot'
 }
 
@@ -1958,6 +1997,8 @@ function renderTaskCenter(panel) {
     const q = (state.taskQuery || '').trim().toLowerCase()
     const accounts = eligible.filter(a => (!state.taskSite || state.taskSite === a.site) && [a.name, a.siteName, editionName(a)].join(' ').toLowerCase().includes(q))
     content.replaceChildren(state.taskView === 'queue' ? taskQueue(accounts) : taskHistory(state.taskView, accounts))
+    const pending = accounts.filter(canQuickCheckin)
+    if (state.taskView === 'queue' && pending.length) content.append(el('div', { class: 'btn-row' }, batchButton('quickCheckin', pending)))
     renderTasks(categories, accounts)
   }
   for (const [key, zh, en] of [['queue', '队列', 'Queue'], ['records', '执行记录', 'Runs'], ['log', '日志', 'Log']]) {
@@ -1998,7 +2039,7 @@ function providerStatus(site, p) {
   const authorized = state.snap.accounts.filter(a => a.site === site && !a.isKey && !needsLogin(a))
   const signedIn = authorized.some(a => !a.expired)
   const linked = signedIn && p.hasAccounts === true && p.placeholder !== 'login'
-  const failed = p.catalogStale || p.catalogError || p.placeholder === 'error'
+  const failed = p.catalogStale || (!p.catalogPartial && p.catalogError) || p.placeholder === 'error'
   const cached = !!(p.available?.length || p.media?.length) && (!linked || !!failed)
   const status = (key, cls, count = 0) => ({ text: t(key), cls, signedIn, linked, cached, count })
   if (!p.enabled) return status('providerOff', '')
@@ -2381,12 +2422,13 @@ function routeModelError(id) {
   if (!/^[a-z0-9][a-z0-9._+@/-]{0,149}$/i.test(id)) return localText(
     '模型 ID 须为 1–150 位，以英文字母或数字开头，其余可含 . _ + @ / -。请去掉站点前缀。',
     'Use 1–150 characters without a site prefix. Start with a letter or digit and use only A–Z, a–z, 0–9 or . _ + @ / -.')
-  if (/^(?:auto(?:-chat)?|(?:deep|balanced|fast|primary|default)-model|constructor|prototype)$/i.test(id) ||
+  if (/^(?:auto(?:-chat)?|(?:deep|balanced|fast|primary|default)-model|constructor|prototype|lite|wb-lite|quick-answer)$/i.test(id) ||
+    /^(?:codewise-|completion-|default-)|-(?:image-alpha(?:-edit)?|taco-completion)$/i.test(id) ||
     ['workbuddy-login', 'workbuddy-no-model', 'workbuddy-catalog-error'].includes(id)) {
     return localText('请使用具体聊天模型 ID。自动别名、保留名和占位符不能用于回退。',
       'Use a concrete chat model ID. Aliases, reserved names and placeholders cannot be used for fallback.')
   }
-  if (/^(?:workbuddy-tts$|workbuddy-transcribe$|bge-|hunyuan-image|kling-video|minimax-video|video-|image-)/i.test(id)) {
+  if (/^(?:workbuddy-tts$|workbuddy-transcribe$|bge-|hy-image-3\.5$|hunyuan-image|kling-video|minimax-video|video-|image-)/i.test(id)) {
     return localText('回退只支持聊天模型。请移除图片、视频、语音或嵌入模型。',
       'Fallback requires chat models. Remove image, video, audio or embedding models.')
   }
@@ -2705,8 +2747,8 @@ function routePreviewCard() {
   model.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) run() })
   return el('section', { class: 'card routing-card' },
     el('h2', { class: 'section-title', text: localText('只读试算', 'Route preview') }),
-    el('p', { class: 'hint', text: localText('使用当前草稿试算，不保存设置、不发起模型请求。',
-      'Check this draft without saving it or calling a model.') }),
+    el('p', { class: 'hint', text: localText('使用当前草稿和本机目录试算新对话，不保存设置、不发起模型请求。发送前会再核对模型权限和费用。',
+      'Preview a new chat using the draft and local catalogue without saving or calling a model. Access and cost are checked again before dispatch.') }),
     el('div', { class: 'route-preview-fields' }, model, list,
       select('site', t('liveRouteSite'), [['', localText('自动选择站点', 'Automatic site')], ['workbuddy', t('liveChina')], ['workbuddy-ai', t('liveIntl')]]),
       select('keyId', localText('试算入口', 'Preview entry'), [['', localText('全局顺序', 'Global order')], ['local', localText('已认证本机 Key', 'Authenticated local key')]]),
@@ -3129,6 +3171,7 @@ const PREF_DEFAULTS = {
   notify: true,
   registerProviders: true,
   mediaCatalog: true,
+  loginWarmupMinutes: '0',
 }
 
 function prefsFromSnapshot(snap) {
@@ -3138,6 +3181,7 @@ function prefsFromSnapshot(snap) {
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
     mediaCatalog: s.mediaCatalog !== false,
+    loginWarmupMinutes: String(s.loginWarmupMinutes || 0),
   }
 }
 
@@ -3225,11 +3269,26 @@ function renderSettings(panel, section = 'general') {
   if (section === 'models') {
     genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
     genCard.append(switchRow('mediaCatalog', 'providerMediaToggle', 'providerMediaToggleDesc'))
+    const label = localText('新登录账号预热（分钟）', 'Sign-in warm-up (minutes)')
+    const input = el('input', { class: 'input auto-time', type: 'number', id: 'login-warmup', 'aria-label': label,
+      value: draft.loginWarmupMinutes, min: '0', max: '10080', step: '1' })
+    input.addEventListener('input', () => {
+      draft.loginWarmupMinutes = input.value
+      state.prefsDirtyKeys.add('loginWarmupMinutes')
+    })
+    genCard.append(el('label', { class: 'pref-row', for: 'login-warmup' }, el('div', { class: 'pref-text' },
+      el('div', { class: 'pref-title', text: label }), el('div', { class: 'pref-desc', text: localText(
+        '0 表示关闭。预热期间新对话优先分配给其他可用账号，不影响签到。可在账号页提前结束。',
+        'Set 0 to disable. New chats prefer other available accounts during warm-up. Check-ins continue. You can end it on Accounts.') })), input))
     kids.push(genCard)
   }
 
-  const fields = section === 'checkin' ? ['checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
+  const fields = section === 'checkin' ? ['checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
   const save = () => {
+    if (section === 'models' && (!/^\d+$/.test(draft.loginWarmupMinutes) || Number(draft.loginWarmupMinutes) > 10080)) {
+      showToast(localText('预热分钟数应为 0–10080 的整数。', 'Enter a whole number from 0 to 10080 minutes.'), 'error')
+      return document.getElementById('login-warmup')?.focus()
+    }
     const res1 = /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(String(draft.checkinTime || '').trim())
     if (section === 'checkin' && !res1) {
       showToast(t('timeInvalid'), 'error')
@@ -3777,6 +3836,8 @@ function liveRouteSection(row) {
 
 function routeReason(reason) {
   const dispatch = {
+    warming: ['新登录账号预热中', 'Sign-in warm-up'], 'same-session': ['沿用会话账号', 'Session affinity'],
+    'model-fallback': ['模型备选', 'Model fallback'], 'realm-fallback': ['站点备选', 'Site fallback'],
     'model-not-permitted': ['无该模型的使用权限', 'Model not permitted'], 'model-offline': ['模型已下线', 'Model offline'],
     'unlisted-fallback': ['未确认备选模型可用', 'Fallback unavailable in account catalogue'],
     'paid-fallback': ['未确认备选模型免费', 'Free fallback not verified'],
@@ -4541,6 +4602,7 @@ function loginReply(msg) {
       active.accountId = login.accountId || active.accountId
       active.error = msg.opened === false ? 'pendingHintClosed' : ''
       active.link = null
+      active.otherPanel = msg.otherPanel === true
       active.url = loginAddress(msg.login.url, active.site)
       active.linkRequested = !!msg.login.url
       active.copyStatus = msg.copied === true ? 'auto' : msg.copied === false ? 'autoFailed' : ''
@@ -4550,6 +4612,7 @@ function loginReply(msg) {
     login.error = 'loginCancelFailed'
     login.linkRequested = false
   } else if (action === 'link') {
+    login.otherPanel = msg.otherPanel === true
     login.url = msg.type === 'login.link' && msg.id === login.id ? loginAddress(msg.url, login.site) : ''
   } else if (action === 'copy') {
     login.copyStatus = msg.type === 'login.copied' && msg.id === login.id && msg.copied === true ? 'copied' : 'failed'

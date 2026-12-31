@@ -130,7 +130,8 @@ function wbRouteAtomic(fn) {
   const task = wbRouteQueue.then(async () => {
     if (!wbRouteData) {
       const saved = await wbStoreGet('routing-state', {}, true)
-      wbRouteData = { blocks: saved.blocks || {}, cursors: {}, catalogs: saved.catalogs || {}, speed: saved.speed || {}, capAliases: saved.capAliases || {}, quotaResets: saved.quotaResets || {}, holds: saved.holds || {} }
+      wbRouteData = { blocks: saved.blocks || {}, cursors: {}, catalogs: saved.catalogs || {}, speed: saved.speed || {},
+        capAliases: saved.capAliases || {}, aliasOwners: saved.aliasOwners || {}, quotaResets: saved.quotaResets || {}, holds: saved.holds || {} }
     }
     return fn(wbRouteData)
   })
@@ -181,39 +182,52 @@ async function wbRoutePersist(d) {
   const resets = d.quotaResets && typeof d.quotaResets === 'object' ? d.quotaResets : {}
   for (const k of Object.keys(resets)) if (!(Number(resets[k]) > 0)) delete resets[k]
   while (Object.keys(resets).length > 500) delete resets[Object.keys(resets).sort((a, b) => resets[a] - resets[b])[0]]
-  await wbStoreSet('routing-state', { blocks: d.blocks, catalogs: d.catalogs, speed: d.speed, capAliases: aliases, quotaResets: resets, holds: d.holds })
+  await wbStoreSet('routing-state', { blocks: d.blocks, catalogs: d.catalogs, speed: d.speed, capAliases: aliases,
+    aliasOwners: d.aliasOwners, quotaResets: resets, holds: d.holds })
 }
 
-async function wbRouteCatalog(account, models, aliasGroups) {
+async function wbRouteCatalog(account, models, aliasGroups, policy) {
   if (!account || !account.id) return
   const list = Array.isArray(models) ? models : []
+  const owner = await wbCatalogOwner(account)
   return wbRouteAtomic(async (d) => {
     const latest = await wbLoadAccount(account.id, true)
     if (!wbSameLogin(account, latest) || !wbAccessValid(latest)) return false
     let changed = false
     if (list.length) {
       d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
+      d.catalogs[account.id].owner = owner
+      if (policy) d.catalogs[account.id].policy = policy.denied.length > 200 ? { closed: true } : policy
       changed = true
     }
     if (Array.isArray(aliasGroups)) {
       const site = account.site || 'workbuddy'
       const map = {}
       for (const group of aliasGroups.slice(0, 100)) {
-        const ids = (Array.isArray(group) ? group : []).filter((x) => typeof x === 'string' && x).slice(0, 8)
+        const ids = (Array.isArray(group) ? group : []).filter(x => typeof x === 'string' && x &&
+          wbCatalogId(x, account) === x && wbAccessScrub(x) === x).slice(0, 8)
         if (ids.length < 2) continue
         for (const id of ids) map[id] = ids.slice()
       }
-      d.capAliases = d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
-      try {
-        if (JSON.stringify(d.capAliases[site] || {}) !== JSON.stringify(map)) {
-          d.capAliases[site] = map
-          changed = true
-        }
-      } catch (e) {}
+      // Keep the 0.5.21 site projection for upgrades, but use the login's own
+      // alias groups. A second login cannot replace the first one's window.
+      if (list.length) d.catalogs[account.id].aliases = map
+      d.capAliases[site] = map
+      d.aliasOwners[site] = account.id
+      changed = true
     }
     if (changed) await wbRoutePersist(d)
     return true
   })
+}
+
+function wbQuotaAliases(d, account) {
+  const cached = d?.catalogs?.[account.id]
+  if (cached?.aliases && cached.site === account.site && cached.loginAt === (account.loginAt || 0)) {
+    return { [account.site]: cached.aliases }
+  }
+  const owner = d?.aliasOwners?.[account.site]
+  return owner && owner !== account.id ? {} : d?.capAliases || {}
 }
 
 function wbRouteHeader(headers, name) {
@@ -294,6 +308,7 @@ function wbRouteRefusal(status, headers, text) {
   const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
   const reset = wbRoutePickReset(parsed.ok ? parsed.value : null, now) || wbRouteResetFromText(text || '', now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
+  if (status >= 500) return null
   if (status >= 400 && wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
   if (status >= 400 && wbVerificationError(env)) return { reason: 'verification', scope: 'request', safe: false }
   if (status === 401) {
@@ -305,7 +320,13 @@ function wbRouteRefusal(status, headers, text) {
     const wave = status === 403 && (String(code) === '11140' || /unusual activity|账号存在异常行为|已被限制/i.test(text))
     return { reason: 'restricted', until: 0, scope: 'account', safe: false, wave }
   }
-  if (String(code) === '14018') return { reason: 'balance-exhausted', until: reset, scope: 'account' }
+  if (String(code) === '14018') {
+    // Hub parks an exhausted account at the next 04:00 Beijing time. An
+    // explicit later deadline wins. A new positive meter reading can lift it.
+    const offset = 4 * 3600000
+    const morning = wbRouteNextBeijingMidnight(now - offset) + offset
+    return { reason: 'balance-exhausted', until: Math.max(until, reset || morning), scope: 'account', resetSource: reset ? 'upstream' : 'window' }
+  }
   if (String(code) === '6004') {
     // 6004 is per account × model only. Its reset is the upstream instant in the body, or the
     // next Beijing daily window when the body names none — never a permanent block or a short
@@ -325,7 +346,7 @@ function wbRouteRefusal(status, headers, text) {
 // ---- per-model quota windows (estimated, local usage, 5% reserve) --------------------------
 
 function wbQuotaModelBase(model) {
-  const s = String(model || '')
+  const s = String(model || '').toLowerCase()
   const i = s.lastIndexOf('@')
   return i > 0 ? s.slice(0, i) : s
 }
@@ -471,7 +492,7 @@ async function wbQuotaUsageSeedFromLive() {
 
 function wbQuotaUsageAddSync(data, account, site, model, tokens, at, d, now) {
   if (!data || !account || !account.id) return false
-  const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
+  const aliases = wbQuotaAliases(d, account)
   const win = wbQuotaWindowFor(site, model, aliases)
   if (!win || win.site !== account.site) return false
   // API-key accounts have no personal quota window; their calls are not counted here.
@@ -506,7 +527,7 @@ function wbQuotaPrune(data, now) {
 
 /** Records token usage for the quota window before/at the live row ends (batched, never per token). */
 function wbQuotaUsageRecord(account, site, model, tokens, at) {
-  if (!account || !account.id || tokens <= 0 || !wbQuotaWindowFor(site, model, wbRouteData && wbRouteData.capAliases)) return Promise.resolve()
+  if (!account || !account.id || tokens <= 0 || !wbQuotaWindowFor(site, model, wbQuotaAliases(wbRouteData, account))) return Promise.resolve()
   return wbQuotaLedger.add((data) => wbQuotaUsageAddSync(data, account, site, model, tokens, at, wbRouteData, Date.now()))
 }
 
@@ -552,7 +573,7 @@ function wbQuotaNaturalWindow(now, spanMs) {
 }
 
 function wbQuotaBounds(account, win, d, at) {
-  const aliases = d && d.capAliases || {}
+  const aliases = wbQuotaAliases(d, account)
   const block = wbQuotaActiveBlockFor(d, account, wbQuotaWindowIds(win, account.site, aliases), at)
   if (block && block.reason === 'model-quota') {
     const end = Number(block.until), start = Math.max(0, Number(block.windowStart) || end - win.spanMs)
@@ -566,7 +587,7 @@ function wbQuotaBounds(account, win, d, at) {
 
 function wbQuotaAccountState(account, win, usage, d, now) {
   if (!account || !win) return null
-  const aliases = d && d.capAliases || {}
+  const aliases = wbQuotaAliases(d, account)
   const ids = wbQuotaWindowIds(win, account.site, aliases)
   const block = wbQuotaActiveBlockFor(d, account, ids, now)
   const bounds = wbQuotaBounds(account, win, d, now)
@@ -602,14 +623,14 @@ function wbQuotaAccountState(account, win, usage, d, now) {
 
 /** Creates a model-quota-reserve block when local usage reached 95% of the window. */
 async function wbRouteApplyQuotaReserves(d, accounts, site, model, now, preview) {
-  const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
-  const win = wbQuotaWindowFor(site, model, aliases)
-  if (!win) return false
-  const usage = preview ? await wbQuotaLedger.get() : await wbQuotaUsageSnapshot(accounts, true)
-  let changed = false
+  let changed = false, usage
   for (const a of accounts || []) {
-    if (!a || a.site !== win.site || a.expired) continue
+    if (!a || a.site !== site || a.expired) continue
     if (typeof wbIsKeyAccount === 'function' && wbIsKeyAccount(a)) continue
+    const aliases = wbQuotaAliases(d, a)
+    const win = wbQuotaWindowFor(site, model, aliases)
+    if (!win) continue
+    if (!usage) usage = preview ? await wbQuotaLedger.get() : await wbQuotaUsageSnapshot(accounts, true)
     const ids = wbQuotaWindowIds(win, a.site, aliases)
     if (wbQuotaActiveBlockFor(d, a, ids, now)) continue
     // Never overwrite another active model block (e.g. model-offline) with the reserve.
@@ -623,6 +644,7 @@ async function wbRouteApplyQuotaReserves(d, accounts, site, model, now, preview)
     if (!state || !state.reserveReached || !(state.resetAt > now)) continue
     d.blocks[a.id + '|' + win.model] = {
       reason: 'model-quota-reserve',
+      aliases: ids.slice(0, 8),
       until: state.resetAt,
       at: now,
       balanceAt: Number((a.credits || {}).at) || 0,
@@ -740,7 +762,7 @@ async function wbQuotaUsageSnapshot(accounts, required) {
 }
 
 async function wbChatRefused(account, model, refusal, answer) {
-  if (refusal.scope === 'request' || refusal.revoked || (answer.status === 401 && refusal.reason !== 'rate-limit')) return
+  if (refusal.scope === 'request' || refusal.reason === 'model-unavailable' || refusal.revoked || (answer.status === 401 && refusal.reason !== 'rate-limit')) return
   if (['rate-limit', 'balance-exhausted', 'model-quota'].includes(refusal.reason)) {
     if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
     else delete answer.headers['retry-after']
@@ -756,11 +778,21 @@ async function wbRouteBlock(account, model, refusal, kind) {
     return
   }
   return wbRouteAtomic(async (d) => {
-    const aliases = d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
+    const latest = await wbLoadAccount(account.id, true)
+    if (!wbSameLogin(latest, account)) return
+    const aliases = wbQuotaAliases(d, account)
     const keyModel = refusal.scope === 'model' ? wbRouteScopeModel(account, model, refusal, aliases) : '*'
     const block = { reason: refusal.reason, until: refusal.until || 0, at: Date.now(), balanceAt: Number((account.credits || {}).at) || 0, loginAt: account.loginAt || 0 }
     if (refusal.resetSource) block.resetSource = refusal.resetSource
     if (refusal.wave) {
+      // Only explicit chat/media restrictions can stop all work. A task
+      // refusal stays on the independent task clock, never reaching here.
+      await wbUpdateAccount(account.id, current => {
+        if (!wbSameLogin(account, current)) return false
+        current.accountBanned = true
+        current.lastError = 'WorkBuddy 已限制此账号（403 / 11140），已停止请求和任务'
+        current.lastErrorAt = block.at
+      })
       // Hub pauses a site after two distinct restricted logins in fifteen minutes.
       block.wave = account.site
       if (Object.entries(d.blocks).some(([key, b]) => b.wave === account.site && key !== account.id + '|*' && block.at - b.at < 15 * 60000)) {
@@ -769,6 +801,7 @@ async function wbRouteBlock(account, model, refusal, kind) {
     }
     if (kind) block.kind = String(kind).slice(0, 32)
     if (refusal.scope === 'model' && refusal.reason === 'model-quota' && block.until) {
+      block.aliases = wbQuotaModelKeys(account, model, aliases).slice(0, 8)
       const win = wbQuotaWindowFor(account.site, model, aliases)
       if (win) {
         block.windowStart = Math.max(0, block.until - win.spanMs)
@@ -778,7 +811,11 @@ async function wbRouteBlock(account, model, refusal, kind) {
         d.quotaResets[account.id + '|' + keyModel] = block.until
       }
     }
-    d.blocks[account.id + '|' + keyModel] = block
+    const key = account.id + '|' + keyModel
+    const previous = d.blocks[key]
+    if (previous && previous.loginAt === block.loginAt && !block.wave &&
+        (previous.wave || previous.until > block.until && (previous.reason === block.reason || block.reason === 'rate-limit'))) return
+    d.blocks[key] = block
     await wbRoutePersist(d)
   })
 }
@@ -849,6 +886,8 @@ function wbRouteActiveBlocks(routingState, accounts, now) {
   for (const a of accounts || []) {
     if (!a || !a.id) continue
     const list = []
+    if (routingState?.holds?.[a.site] > now) list.push({ model: '', reason: 'restriction-hold',
+      label: wbRouteReasonLabel('restriction-hold'), until: routingState.holds[a.site], at: 0 })
     for (const key of Object.keys(blocks)) {
       const cut = key.indexOf('|')
       if (cut < 0 || key.slice(0, cut) !== a.id) continue
@@ -890,9 +929,17 @@ function wbRouteBlocksText(blocks, now) {
 
 function wbRouteCheckBlocked(d, a, model, now) {
   if (d.holds?.[a.site] > now) return { block: { reason: 'restriction-hold', until: d.holds[a.site] }, changed: false }
-  const aliases = d && d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
+  const aliases = wbQuotaAliases(d, a)
   const keys = [a.id + '|*']
   for (const k of wbQuotaModelKeys(a, model, aliases)) keys.push(a.id + '|' + k)
+  // A catalogue refresh can omit a pairing. Keep the aliases observed at the
+  // start of a quota window until that window actually resets.
+  const base = wbQuotaModelBase(model)
+  for (const key of Object.keys(d.blocks)) {
+    if (!key.startsWith(a.id + '|') || keys.includes(key)) continue
+    const group = d.blocks[key]?.aliases
+    if (Array.isArray(group) && group.some(id => wbQuotaModelBase(id) === base)) keys.push(key)
+  }
   let changed = false
   for (const key of keys) {
     const b = d.blocks[key]
@@ -981,6 +1028,10 @@ function wbChatModelLike(model) {
 }
 
 function wbRouteDefaultSite(all, p) {
+  if (p.mode === 'manual') {
+    const site = WB_SITE_IDS.find(id => all.some(a => a.site === id && a.id === p.manual[id] && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)))
+    if (site) return site
+  }
   return all.some((a) => a.site === 'workbuddy' && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && wbCanAuthorize(a)) ? 'workbuddy' : 'workbuddy-ai'
 }
 
@@ -997,6 +1048,9 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
       if (preview) wbRoutePublicInput(picked.model, all)
       const p = preview ? wbRouteDraft(prefs.routing, options.draft, all) : prefs.routing
       const d = preview ? { ...data, blocks: { ...data.blocks } } : data
+      if (!options.ignoreCatalog) {
+        await wbAccountMap(all.filter(a => d.catalogs[a.id]?.owner), wbCatalogOwner)
+      }
       const health = preview && !wbChatHealthSeeded ? new Map(wbChatHealth) : wbChatHealth
       if (options.chat) {
         const logins = new Map(all.map(a => [a.id, a.loginAt || 0]))
@@ -1063,12 +1117,14 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
 
 async function wbRoutePool(ctx, site, model) {
   const { options, all, prefs, p, d, now, tried, busy, retry, bound, owner, needed, slow } = ctx
-  const pool = all.filter(a => a.site === site), candidates = [], skips = []
+  const pool = all.filter(a => a.site === site), skips = []
+  let candidates = []
   const backup = model !== ctx.model || site !== ctx.site
   const synthetic = options.ignoreCatalog === true
   const smartChat = options.chat && p.mode === 'smart'
   if (await wbRouteApplyQuotaReserves(d, all, site, model, now, options.preview)) ctx.dirty = true
-  const knownHere = !synthetic && pool.some(a => wbRouteModels(d, a, now)?.some(m => m.id === model))
+  const knownHere = !synthetic && pool.some(a => wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id) &&
+    wbRouteModels(d, a, now)?.some(m => m.id === model))
   const channel = wbSlowSites.get(site)
   let next = 0, allowModel = false, allowRealm = false
   for (const a of pool) {
@@ -1085,8 +1141,10 @@ async function wbRoutePool(ctx, site, model) {
     if (!wbCanAuthorize(a)) reason = 'expired'
     else if (wbAuthPaused(a)) reason = 'authentication'
     else if (!opt.enabled) reason = 'disabled'
-    else if (!synthetic && (!wbChatModelLike(model.toLowerCase()) || model.includes('*') || !wbRouteAllowsModel(prefs, a, model))) reason = 'model-not-permitted'
+    else if (!synthetic && (!wbChatModelLike(model.toLowerCase()) || !wbChatModelId(model) || model.includes('*') ||
+      [WB_MODEL_PLACEHOLDER_LOGIN, WB_MODEL_PLACEHOLDER_NONE, WB_MODEL_PLACEHOLDER_ERROR].includes(model) || !wbRouteAllowsModel(prefs, a, model))) reason = 'model-not-permitted'
     else if (p.mode === 'manual' && a.id !== p.manual[site]) reason = 'manual-other'
+    else if (options.mediaTag && !wbMediaLoginModel(a, model, options.mediaTag)) reason = 'model-unavailable'
     else if (block) reason = block.reason
     else if (paused && paused.loginAt === (a.loginAt || 0) && paused.until > now) reason = 'authentication'
     else if (tried.has(a.id)) reason = 'already-attempted'
@@ -1094,7 +1152,7 @@ async function wbRoutePool(ctx, site, model) {
     else if (balance !== null && balance < WB_BALANCE_RESERVE) reason = 'balance-reserve'
     else if (backup && !row) reason = 'unlisted-fallback'
     else if (backup && wbRouteBackupReason(row, model, now)) reason = 'paid-fallback'
-    else if (known && !row && (knownHere || !wbRouteConcreteModel(model) || /-(?:sg|paid)(?:@|$)/i.test(model))) reason = 'model-unavailable'
+    else if (known && !row && (knownHere || wbUnlistedDenied(d.catalogs[a.id].policy, model))) reason = 'model-unavailable'
     else if (wbChatUnsupported(row, options)) reason = 'unsupported-content'
     else if (capacity && capacity < needed) reason = 'context-too-small'
     if (options.preview) ctx.previewRows.push({ accountId: a.id, site, model, eligible: !reason, reason })
@@ -1117,6 +1175,19 @@ async function wbRoutePool(ctx, site, model) {
     // Free tier expiry: a free live promotion's end; a permanently free model counts as free without an end.
     const freeUntil = promo && promo.free && promo.until > now ? promo.until : 0
     candidates.push({ a, unlisted: !!known && !row, opt, balance, expiry, healthy: !!health, capacity, price: price, free: free, hasFree: free, freeUntil: freeUntil, pace: balance !== null && expiry ? balance / Math.max((expiry - now) / 3600000, 1 / 60) : null, speed: speed && now - speed.at < 86400000 ? speed : null })
+  }
+  // Login warm-up is a preference. A pinned conversation, manual choice or
+  // active slow-mode login stays fixed and the last eligible login still works.
+  if (options.chat && !owner && !slow && p.mode !== 'manual') {
+    const mature = candidates.filter(c => !(c.a.loginWarmupUntil > now))
+    if (mature.length) {
+      for (const { a } of candidates) if (a.loginWarmupUntil > now) {
+        skips.push({ account: wbDisplayName(a, all), reason: 'warming', until: a.loginWarmupUntil })
+        const item = ctx.previewRows.find(r => r.accountId === a.id && r.model === model)
+        if (item) Object.assign(item, { eligible: false, reason: 'warming' })
+      }
+      candidates = mature
+    }
   }
   const trace = { mode: p.mode, reason: '', candidates: candidates.length, skips: skips.slice(0, 30), attempts: [] }
   if (!candidates.length) return { siteId: site, model, trace, allowModel, allowRealm, ...wbRouteDenied(skips, next, now) }

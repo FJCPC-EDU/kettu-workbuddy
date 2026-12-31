@@ -549,7 +549,13 @@ test('/v1/messages translates domestic Chat models and refuses the unsupported i
   assert.equal(intl.status, 400)
   assert.ok(intl.body.includes('/v1/chat/completions'))
   const [ct] = await p.emit('network.request', { id: 'm3', method: 'POST', path: '/v1/messages/count_tokens', body: '{}' })
-  assert.equal(ct.status, 404)
+  assert.equal(ct.status, 400)
+  assert.equal(JSON.parse(ct.body).error.type, 'invalid_request_error')
+  const [count] = await p.emit('network.request', { method: 'POST', path: '/v1/messages/count_tokens',
+    body: JSON.stringify({ model: 'glm-5.3', messages: [{ role: 'user', content: '你好' }] }) })
+  assert.equal(count.status, 200)
+  assert.equal(count.headers['x-workbuddy-estimated'], 'true')
+  assert.ok(JSON.parse(count.body).input_tokens > 0)
 })
 
 for (const refused of [false, true]) for (const stream of [undefined, false, true]) test(`Messages downstream mode ${stream} handles SSE and stops on refusal (refused=${refused})`, async () => {

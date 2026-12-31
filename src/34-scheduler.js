@@ -13,7 +13,7 @@ function wbRouteConcreteModel(id) {
   return typeof id === 'string' && /^[a-z0-9][a-z0-9._+@/-]{0,149}$/i.test(id) &&
     !/^(?:auto(?:-chat)?|(?:deep|balanced|fast|primary|default)-model|constructor|prototype)$/i.test(id) &&
     ![WB_MODEL_PLACEHOLDER_LOGIN, WB_MODEL_PLACEHOLDER_NONE, WB_MODEL_PLACEHOLDER_ERROR].includes(id) &&
-    wbChatModelLike(id.toLowerCase()) && wbAccessScrub(id) === id
+    wbChatModelLike(id.toLowerCase()) && wbChatModelId(id) && wbAccessScrub(id) === id
 }
 
 // Stored preferences can predate these fields. Reject malformed drafts without echoing input.
@@ -210,6 +210,7 @@ function wbRouteAllowsModel(prefs, a, model) {
 function wbRouteModels(d, a, now) {
   const cat = d.catalogs[a.id]
   if (!Array.isArray(cat?.models) || !(now - cat.at < WB_CATALOG_TTL_MS)) return null
+  if (cat.owner && cat.owner !== wbOwnerHashes.get(wbLoginKey(a))) return null
   if (cat.site === a.site && cat.loginAt === (a.loginAt || 0)) return cat.models
   return !a.source && cat.identity === 'desktop' && cat.at >= (a.loginAt || 0) ? cat.models : null
 }
@@ -219,30 +220,26 @@ function wbRouteFree(row, now) {
 }
 
 async function wbRouteChatCatalog(target, route, body) {
-  const site = wbSite(target.siteId)
-  const cfg = await wbGet(target.account, '/v3/config', { noRetry: true, optionalCatalog: true })
-  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
-  if (!await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))) {
-    return { denied: wbErrorResponse(409, 'WorkBuddy 登录已变化，请重新发起请求') }
-  }
-  return { rows, denied: wbRouteCatalogCheck(cfg, target, rows, route, body) }
+  // Share the parser with provider sync. Do not batch independent chat
+  // admissions by account, which would undo smooth weighted dispatch.
+  const { rows, policy } = await wbReadCatalog(target.account)
+  return { rows, denied: wbRouteCatalogCheck(policy, target, rows, route, body) }
+}
+
+function wbUnlistedDenied(policy, model) {
+  return policy?.closed || policy?.denied?.includes(model.toLowerCase()) || !wbRouteConcreteModel(model) || /-(?:sg|paid)(?:@|$)/i.test(model)
 }
 
 // An omitted ID is only a direct request. A listed-but-filtered model, a
 // disabled entry and a missing response are never fallback authorizations.
-function wbRouteCatalogCheck(cfg, target, rows, route, body) {
-  const { siteId, model } = target
+function wbRouteCatalogCheck(policy, target, rows, route, body) {
+  const { model } = target
   const row = rows.find(m => m.id === model)
-  const agent = wbConfigAgent(cfg, siteId)
-  let status
-  if (typeof wbCatalogModelStatus === 'function') status = wbCatalogModelStatus(cfg, siteId, model, rows)
-  else if (row) status = 'listed'
-  else if (agent?.models?.includes(model) || (Array.isArray(cfg?.models) && cfg.models.some(m => m?.id === model))) status = 'denied'
-  else status = rows.length ? 'unlisted' : 'unknown'
-  if (status === 'denied' || (status === 'unlisted' && (!wbRouteConcreteModel(model) || /-(?:sg|paid)(?:@|$)/i.test(model)))) {
+  if (!row && (policy?.closed || policy?.denied?.includes(model.toLowerCase()) ||
+      (rows.length && wbUnlistedDenied(policy, model)) || (/^custom:/i.test(model) && !target.account.enterpriseId))) {
     return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
   }
-  if ((target.unlisted && status === 'unknown') || (target.backup && (status !== 'listed' || wbRouteBackupReason(row, model, Date.now())))) {
+  if ((target.unlisted && !rows.length) || (target.backup && wbRouteBackupReason(row, model, Date.now()))) {
     return wbErrorResponse(409, '无法确认模型授权或费用 / Model permission or cost not confirmed')
   }
   if (wbChatUnsupported(row, route)) return wbErrorResponse(409, 'Model does not support this request', { code: 'unsupported-content' })
@@ -278,7 +275,8 @@ function wbRouteDenied(skips, until, now) {
 
 function wbRouteUnavailable(target, messages) {
   const status = target.conflict ? 409 : target.status || 503
-  const answer = messages ? wbAnthropicError(status, target.error) : wbErrorResponse(status, target.error)
+  const fields = status === 429 ? { type: 'rate_limit_error', retry_after: target.retryAfter || undefined } : undefined
+  const answer = messages ? wbAnthropicError(status, target.error, undefined, fields) : wbErrorResponse(status, target.error, fields)
   if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
   return answer
 }
@@ -324,6 +322,7 @@ function wbRoutePreviewResult(ctx, target, busy) {
 
 async function wbRoutePreview(msg) {
   if (msg.site && !WB_SITE_IDS.includes(msg.site)) throw wbErr('请选择有效的 WorkBuddy 站点')
+  if (msg.keyId && msg.keyId !== 'local') throw wbErr('请选择全局或已验证的本机密钥入口')
   const model = typeof msg.model === 'string' ? msg.model.trim() : ''
   if (!model || model.length > 256) throw wbErr('请填写模型名称')
   const path = msg.site === 'workbuddy' ? '/v1/cn/' : msg.site ? '/v1/intl/' : '/v1/'

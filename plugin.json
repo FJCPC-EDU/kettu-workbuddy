@@ -1,7 +1,7 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.21",
-  "description": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。Windows x64 原生伴随程序（Tier 3）只核验桌面安装信息及提供本机网络辅助，不读取应用登录数据，也不能代办设备验证。服务要求重新登录、设备验证或拒绝访问时，请按官方提示操作。\n\n按所选站点将登录与请求发送至 copilot.tencent.com 或 www.workbuddy.ai，国内资源用量通过共享账务服务 www.codebuddy.cn 查询。支持多账号并行、会话归属、内联图片与调用方执行的函数。首次安装需在插件设置保存预填的回环地址，再为智能体启用供应商。\n\n按北京时间签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接受任务、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。媒体 MCP 注册在本机，仅显式请求会提交媒体任务。局域网访问默认关闭，开启后仅支持健康检查。",
+  "version": "0.5.22",
+  "description": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。点击登录会打开浏览器，并尝试自动复制一次该次授权网址。网址仅在发起登录的面板显示，请勿分享。访问受限时请按官方提示操作。\n\n登录和模型请求按站点发往 copilot.tencent.com 或 www.workbuddy.ai。国内版通过共享账务服务 www.codebuddy.cn 查询积分和提交签到。首次安装需保存预填的回环地址。支持工具调用、内联图片、按站点慢速排队、临期积分优先、本机密钥路由顺序、只读试算与最近 24 小时统计。\n\n按北京时间自动签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接取、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。支持快捷补签、失败重签与达标补领。媒体生成仅按显式请求提交，可能消耗积分。局域网访问默认关闭，开启后仅支持健康检查。\n\nWindows x64 原生伴随程序（Tier 3）提供安装检测、回环网络辅助和账号资料备份。加密的 .wbbackup 仅限原电脑同一 Windows 用户还原。选择文件限时 90 秒。旧版 v1 仅还原资料，新增账号需重新登录，已有账号不变。不读取应用登录数据，也不代办设备验证。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",
   "homepage": "https://github.com/FJCPC-EDU",
@@ -23,13 +23,13 @@
   "locales": {
     "zh-CN": {
       "title": "WorkBuddy",
-      "description": "一次授权使用 WorkBuddy 模型、签到和成长任务",
-      "about": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。Windows x64 原生伴随程序（Tier 3）只核验桌面安装信息及提供本机网络辅助，不读取应用登录数据，也不能代办设备验证。服务要求重新登录、设备验证或拒绝访问时，请按官方提示操作。\n\n按所选站点将登录与请求发送至 copilot.tencent.com 或 www.workbuddy.ai，国内资源用量通过共享账务服务 www.codebuddy.cn 查询。支持多账号并行、会话归属、内联图片与调用方执行的函数。首次安装需在插件设置保存预填的回环地址，再为智能体启用供应商。\n\n按北京时间签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接受任务、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。媒体 MCP 注册在本机，仅显式请求会提交媒体任务。局域网访问默认关闭，开启后仅支持健康检查。\n\n设置 → 状态是 Kettu 原生状态视图。本机默认 127.0.0.1:57675。升级保留原地址、账号、设置与用量。/workbuddy 路径使用可改的访问密钥，/v1/models 列出已授权目录。模型页支持搜索、查找。保留 20 积分预留与 quota-usage 账本。在会话侧栏查看实时用量，选择「固定到输入框下方」即可在 statusbar.item 查看积分。"
+      "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+      "about": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。点击登录会打开浏览器，并尝试自动复制一次该次授权网址。网址仅在发起登录的面板显示，请勿分享。访问受限时请按官方提示操作。\n\n登录和模型请求按站点发往 copilot.tencent.com 或 www.workbuddy.ai。国内版通过共享账务服务 www.codebuddy.cn 查询积分和提交签到。首次安装需保存预填的回环地址。支持工具调用、内联图片、按站点慢速排队、临期积分优先、本机密钥路由顺序、只读试算与最近 24 小时统计。\n\n按北京时间自动签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接取、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。支持快捷补签、失败重签与达标补领。媒体生成仅按显式请求提交，可能消耗积分。局域网访问默认关闭，开启后仅支持健康检查。\n\nWindows x64 原生伴随程序（Tier 3）提供安装检测、回环网络辅助和账号资料备份。加密的 .wbbackup 仅限原电脑同一 Windows 用户还原。选择文件限时 90 秒。旧版 v1 仅还原资料，新增账号需重新登录，已有账号不变。不读取应用登录数据，也不代办设备验证。\n\n设置 → 状态是 Kettu 原生状态视图。本机默认 127.0.0.1:57675。升级保留原地址、账号、设置与用量。/workbuddy 路径使用可改的访问密钥。/v1/models 按账号授权和选择列出模型。模型页支持搜索、查找。保留 20 积分和 5% 模型窗口预留，额度账本为 quota-usage。资源点与积分分开显示。可在会话侧栏的实时用量中选择「固定到输入框下方」，通过 statusbar.item 查看积分。"
     },
     "en": {
       "title": "WorkBuddy",
-      "description": "WorkBuddy models, multi-account chat, check-in and rewards",
-      "about": "Sign in once per account on the official WorkBuddy page. Models and tasks use the same renewable grant. The Windows x64 native companion (Tier 3) checks desktop installation metadata and supports local networking. It cannot sign you in, read application logins or complete device checks. Follow WorkBuddy's instructions if verification or a new sign-in is required.\n\nAuthentication and requests go to copilot.tencent.com or www.workbuddy.ai for the selected site. China balance queries use the shared billing service at www.codebuddy.cn. Use multiple accounts in parallel with session affinity, inline images and caller-executed functions. Save the prefilled loopback origin once after the first install and enable the provider for your agent.\n\nCheck-ins use Beijing time. Every 15 minutes the plugin checks eligible personal accounts in China for tasks and rewards. Accepting tasks, collecting rewards, cat trips, boxes, draws and streak redemption depend on server eligibility and may spend energy, chances, makeup cards and streak vouchers. The media MCP server registers locally. Media jobs require an explicit request. LAN access defaults off and supports health checks only.\n\nSettings → Status is Kettu's native status view. The loopback relay defaults to 127.0.0.1:57675. Upgrades keep URLs, accounts, preferences and usage. The /workbuddy path requires an editable access key. /v1/models lists the authorized catalogue. Routing reserves 20 credits and tracks quota windows in quota-usage. Choose Pin under composer in Live Usage for the Under composer credit summary (statusbar.item)."
+      "description": "WorkBuddy routing, tools, images and automatic check-in",
+      "about": "Sign in once per account on the official WorkBuddy page. Models and tasks share the same renewable grant. Clicking Sign in opens the browser and attempts to copy the sign-in link once. Only the initiating panel can display it. Keep the URL private. Follow WorkBuddy’s instructions if verification is required.\n\nRequests use copilot.tencent.com or www.workbuddy.ai for the chosen site. The China edition uses www.codebuddy.cn for shared billing and check-in submissions. Save the prefilled loopback origin on first install. Use caller-executed tools, inline images, optional slow queues per site, expiring credits first, a separate routing order for the local key, read-only previews and 24-hour statistics.\n\nCheck-in uses Beijing time. Every 15 minutes the plugin checks eligible personal accounts in China for growth tasks and rewards. Cat trips, boxes, draws, makeup check-ins and streak rewards can spend energy, chances, makeup cards or vouchers. Retry failed check-ins or collect earned rewards by account. Explicit media requests can cost credits. LAN access defaults off and supports health checks only.\n\nThe Windows x64 native companion (Tier 3) checks installation metadata, supports local networking and backs up profiles. Encrypted .wbbackup files require the original PC and Windows user. The file picker times out after 90 seconds. Legacy v1 files restore profiles only. New accounts require WorkBuddy sign-in. Existing accounts are unchanged. The companion cannot read app logins or perform device checks.\n\nSettings → Status is Kettu's native status view. The loopback relay defaults to 127.0.0.1:57675. Upgrades keep addresses, accounts, settings and usage. The /workbuddy path requires the editable access key. /v1/models lists authorized selections. Routing reserves 20 credits and 5% of model windows tracked in quota-usage. Resource points are separate from credits. In Live Usage, choose Pin under composer for the Under composer credit summary (statusbar.item)."
     }
   },
   "extensions": {
@@ -41,9 +41,9 @@
         "zh-CN": "WorkBuddy"
       },
       "description": {
-        "zh": "一次授权使用 WorkBuddy 模型、签到和成长任务",
-        "zh-CN": "一次授权使用 WorkBuddy 模型、签到和成长任务",
-        "en": "WorkBuddy models, multi-account chat, check-in and rewards"
+        "zh": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+        "zh-CN": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+        "en": "WorkBuddy routing, tools, images and automatic check-in"
       },
       "category": "integration",
       "tags": [
@@ -115,8 +115,8 @@
             "zh-CN": "WorkBuddy"
           },
           "description": {
-            "en": "Accounts, check-in, usage and the WorkBuddy model provider",
-            "zh-CN": "账号、签到、用量与 WorkBuddy 模型供应商"
+            "en": "Accounts, routing, check-in, models and usage",
+            "zh-CN": "账号、路由调度、签到、模型与用量"
           },
           "icon": "sparkles",
           "entry": "./sh.kettu/ui/panel.html",
