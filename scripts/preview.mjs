@@ -76,7 +76,9 @@ const snapshot = {
       id: 'wb_demo1', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
       routingEnabled: true, name: '演示个人 · 演示账号', uidTail: 'demo01', enterprise: false, enterpriseName: '',
       expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
-      credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
+      tags: ['Demo', 'Studio'], credits: { total: 128.5, soonest: now + 4 * 86400000, at: now, resourcePointsRemain: 16,
+        dailySlicePackages: [{ name: 'Demo', remain: 28.5, expiresAt: now + 4 * 86400000 }] },
+      checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
       streak: { days: 12, nextTier: '14d', remaining: 2, makeup: 1, active: true, at: now }, lastError: '', lastErrorAt: 0,
       modelLimits: [{
         model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', aliases: ['deepseek-v4.1-flash-sg'],
@@ -90,7 +92,7 @@ const snapshot = {
       id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
       routingEnabled: false, name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '',
       expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
-      credits: { total: 42, soonest: 0, at: now }, checkin: null,
+      tags: ['Demo'], credits: { total: 42, soonest: 0, at: now }, checkin: { day: bjDay, outcome: 'failed', at: now },
       streak: { days: 3, nextTier: '14d', remaining: 11, makeup: 0, active: false, at: now }, lastError: '', lastErrorAt: 0,
       modelLimits: [{
         model: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', aliases: [],
@@ -116,6 +118,10 @@ const snapshot = {
   ],
   logins: [],
   log: [
+    { at: now - 90000, level: 'warn', text: 'HTTP 429' },
+    { at: now - 180000, level: 'warn', text: 'HTTP 429' },
+    { at: now - 240000, level: 'error', text: 'HTTP 503' },
+    { at: now - 600000, level: 'warn', text: '6004' },
     { at: now, level: 'ok', accountId: 'wb_demo1', accountName: '演示个人 · 演示账号', text: '签到成功，+100 积分，连续 12 天' },
     { at: now - 36000000, level: 'error', accountId: 'wb_demo3', accountName: '旧账号', text: '登录已过期，请重新登录' },
   ],
@@ -142,7 +148,13 @@ const snapshot = {
 snapshot.settings.routing = { mode: 'smart', accounts: {
   wb_demo2: { enabled: false, order: 0, weight: 1 },
   wb_demo3: { enabled: false, autoDisabled: true, order: 1, weight: 2 },
-}, manual: {} }
+}, manual: {}, slowMode: { enabled: false, preferExpiring: false, maxConcurrent: 1 },
+order: ['model_fallback', 'realm_fallback'], keyOrders: {}, modelFallbacks: {}, realmFallback: false }
+snapshot.routingCenter = {
+  stats24h: { requests: 48, successes: 45, failures: 3, modelFallbacks: 2, realmFallbacks: 0, queued: 7 },
+  channels: [{ site: 'workbuddy', active: 1, waiting: 0, accountId: '' },
+    { site: 'workbuddy-ai', active: 0, waiting: 0, accountId: '' }],
+}
 snapshot.live[0].cacheObserved = true
 snapshot.live[0].usage.cached_tokens = 400000
 snapshot.live[0].routing = { mode: 'smart', reason: 'smart', candidates: 2, skips: [{ account: '旧账号', reason: 'expired', until: 0 }], attempts: [{ account: '示例账号 · 演示团队', status: 429, durationMs: 120, reason: 'balance-exhausted', until: 0 }, { account: snapshot.live[0].accountName, status: 200, durationMs: 640, reason: 'accepted', until: 0 }] }
@@ -170,7 +182,8 @@ snapshot.live.sort((a, b) => b.startedAt - a.startedAt)
 
 // This host is injected only by the loopback preview. All state lives in the page.
 // ?empty=1 starts without accounts. ?login=pending|error|expired controls the
-// next simulated authorization. ?opened=0 exercises the browser fallback.
+// next simulated authorization. ?opened=0&copied=0 exercises manual recovery.
+// ?backup=legacy|duplicate|cancel|fail simulates native replies without touching files.
 function installPreview(snapshot, themes) {
   const params = new URLSearchParams(location.search)
   const mode = params.get('theme') === 'dark' ? 'dark' : 'light'
@@ -184,6 +197,10 @@ function installPreview(snapshot, themes) {
   document.addEventListener('DOMContentLoaded', () => document.querySelector('.brand-sub')?.append(' · ' + preview))
   const loginResult = params.get('fail') === '1' ? 'error' : params.get('login')
   let sequence = 0
+  if (params.get('queue') === '1') {
+    snapshot.settings.routing.slowMode.enabled = true
+    Object.assign(snapshot.routingCenter.channels[0], { waiting: 2, accountId: 'wb_demo1' })
+  }
   if (params.get('renewing') === '1') Object.assign(snapshot.accounts[2], { needsLogin: false, hasRefresh: true, routingAutoDisabled: false, expiredReason: '等待 WorkBuddy 续期' })
   const catalogues = structuredClone(snapshot.providers)
   const demoKey = 'preview-only-demo'
@@ -193,6 +210,7 @@ function installPreview(snapshot, themes) {
     snapshot.job = null
     snapshot.live = []
     snapshot.settings.routing.accounts = {}
+    delete snapshot.routingCenter
     snapshot.creditUsage = { day: snapshot.creditUsage.day, total: 0, estimated: 0, count: 0, byAccount: {} }
     snapshot.usage = { day: snapshot.creditUsage.day, total: 0, callsTotal: 0, accounts: [], models: [], kinds: [], history: [] }
   }
@@ -256,8 +274,10 @@ function installPreview(snapshot, themes) {
   function newLogin(site, accountId) {
     const createdAt = Date.now()
     return { id: 'demo-login-' + ++sequence, accountId, site, siteName: snapshot.providers[site].name,
-      url: 'https://example.invalid/preview', createdAt, expiresAt: createdAt + 300000 }
+      createdAt, expiresAt: createdAt + 300000 }
   }
+  const previewLink = login => 'https://' + (login.site === 'workbuddy' ? 'copilot.tencent.com' : 'www.workbuddy.ai') +
+    '/login?offline-preview=' + login.id + '&example=' + 'synthetic'.repeat(12)
   if (params.get('confirm') === '0') {
     for (const p of Object.values(snapshot.providers)) { p.registered = false; p.needsRelayOrigin = true; p.placeholder = ''; p.models = 0; p.source = ''; }
   }
@@ -331,14 +351,24 @@ function installPreview(snapshot, themes) {
         const copy = structuredClone({ requestId, ...payload })
         setTimeout(() => listeners.forEach(fn => fn(copy)), 60)
       }
-      const snap = saved => {
+      const snap = (saved, extra) => {
         snapshot.now = Date.now()
-        emit({ type: 'snapshot', data: snapshot, saved })
+        emit({ type: 'snapshot', data: snapshot, saved, ...extra })
       }
       if (['hello', 'snapshot', 'accounts.autoRefresh'].includes(type)) {
         snap()
         const tab = params.get('tab')
         if (type === 'hello' && tab) setTimeout(() => document.getElementById('tab-' + tab)?.click(), 180)
+      } else if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible') {
+        let failed = 0
+        accountIds.forEach((id, index) => setTimeout(() => {
+          const done = index + 1, total = accountIds.length
+          const account = snapshot.accounts.find(a => a.id === id)
+          if (!account || params.get('batch') === 'fail') failed++
+          else if (type === 'tasks.retryFailed') account.checkin = { day: snapshot.creditUsage.day, outcome: 'done', at: Date.now() }
+          emit({ type: 'tasks.progress', data: { done, total, success: done - failed, failed, accountId: id } })
+          if (done === total) snap(type)
+        }, 500 * (index + 1)))
       } else if (type === 'tasks.refresh') {
         const at = Date.now()
         for (const row of snapshot.tasks.accounts) {
@@ -370,6 +400,29 @@ function installPreview(snapshot, themes) {
         snap()
       } else if (type === 'usage.poll') {
         emit(usageMessage())
+      } else if (type === 'account.backup.import' || type === 'account.backup.export') {
+        const result = params.get('backup')
+        setTimeout(() => {
+          if (result === 'fail') return emit({ type: 'error', saved: type, message: preview })
+          if (result === 'cancel') return snap(type, { backup: { cancelled: true } })
+          if (type === 'account.backup.export') return snap(type, { backup: {
+            count: snapshot.accounts.length, fileName: 'workbuddy-accounts-20261231-091500.json',
+          } })
+          const duplicate = result === 'duplicate' || snapshot.accounts.some(a => a.id === 'demo-import')
+          const legacy = result === 'legacy'
+          if (!duplicate) {
+            snapshot.accounts.push({ id: 'demo-import', name: en ? 'Restored demo' : '演示还原账号', site: 'workbuddy',
+              siteShort: '国内版', enterprise: false, intl: false, needsLogin: legacy, expired: legacy,
+              routingAutoDisabled: legacy, routingEnabled: !legacy })
+            updateAccounts()
+          }
+          snap(type, { backup: { count: 1, added: duplicate ? 0 : 1, skipped: duplicate ? 1 : 0, needsLogin: !duplicate && legacy ? 1 : 0 } })
+        }, 450)
+      } else if (type === 'account.tags') {
+        const account = snapshot.accounts.find(a => a.id === id)
+        if (!account) return emit({ type: 'error', message: preview })
+        account.tags = [...message.tags]
+        snap(type)
       } else if (type === 'account.toggle') {
         const account = snapshot.accounts.find(a => a.id === id)
         const enabled = message.enabled === true
@@ -382,8 +435,14 @@ function installPreview(snapshot, themes) {
       } else if (type === 'login.start') {
         const login = newLogin(site, accountId)
         snapshot.logins.push(login)
-        emit({ type: 'login.started', login, opened: params.get('opened') !== '0' })
+        emit({ type: 'login.started', login: { ...login, url: previewLink(login) },
+          opened: params.get('opened') !== '0', copied: params.get('copied') !== '0' })
         snap()
+      } else if (type === 'login.link' || type === 'login.copy') {
+        const login = snapshot.logins.find(l => l.id === id && l.expiresAt > Date.now())
+        if (!login) return emit({ type: 'error', message: preview })
+        if (type === 'login.link') emit({ type, id, url: previewLink(login) })
+        else emit({ type: 'login.copied', id, copied: params.get('copy') !== 'fail' })
       } else if (type === 'login.open') {
         emit({ type: 'toast', tone: 'ok', message: preview })
       } else if (type === 'login.cancel') {
@@ -469,8 +528,29 @@ function installPreview(snapshot, themes) {
       } else if (message.type === 'statusbar.pin') {
         snapshot.settings.statusbarPin = message.enabled === true;
         emit({ type: 'snapshot', data: snapshot });
+      } else if (type === 'routing.preview') {
+        const { keyId, routing, model } = message
+        const order = routing.keyOrders[keyId] || routing.order
+        const fixed = ['alias', 'unified', 'hard_gate', 'pinned', 'restriction', 'credit', 'account']
+        const target = site || 'workbuddy'
+        const reasons = { unified: target, credit: '预留 20 积分和 5% 模型额度',
+          account: routing.slowMode.enabled ? '慢速模式' : routing.mode,
+          realm_fallback: !site && routing.realmFallback ? '允许使用另一站点的已授权免费模型' : '限当前站点',
+          model_fallback: Object.keys(routing.modelFallbacks).some(k => k.toLowerCase() === model.toLowerCase())
+            ? '仅使用已授权且确认免费的备选模型' : '未启用' }
+        const steps = [...fixed, ...order].map(id => ({ id, label: id, locked: fixed.includes(id), reason: reasons[id] || '' }))
+        const candidates = snapshot.accounts.filter(a => a.site === target).map(a => {
+          const reason = a.expired ? 'expired' : !a.routingEnabled ? 'disabled'
+            : routing.mode === 'manual' && routing.manual[a.site] !== a.id ? 'manual-other' : ''
+          return { accountId: a.id, site: a.site, model, reason, eligible: !reason }
+        })
+        const selected = candidates.find(row => row.eligible) || null
+        emit({ type, data: { steps, candidates, selected } })
       } else if (message.type === 'routing.save') {
         snapshot.settings.routing = JSON.parse(JSON.stringify(message.routing));
+        if (!message.routing.slowMode.enabled && snapshot.routingCenter) {
+          for (const channel of snapshot.routingCenter.channels) Object.assign(channel, { accountId: '', waiting: 0 })
+        }
         for (const a of snapshot.accounts) {
           const opt = snapshot.settings.routing.accounts && snapshot.settings.routing.accounts[a.id];
           a.routingEnabled = !opt || opt.enabled !== false;

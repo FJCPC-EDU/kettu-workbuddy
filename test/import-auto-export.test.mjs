@@ -22,7 +22,7 @@ for (const type of ['account.importAuto', 'account.import', 'account.importPath'
   })
 }
 
-// The panel accepts only a browser sign-in, including for an existing installation.
+// The native host owns backups. The panel never receives file contents or asks for a path.
 
 const panelCode = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
 
@@ -94,14 +94,66 @@ function panelSnapshot(extra) {
   }, extra || {})
 }
 
-test('account toolbar never scans local profiles or requests a credential file', () => {
+test('the account toolbar offers native backups without scanning local profiles or collecting credentials', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(panelSnapshot())
   clock.advance(80)
   const accounts = doc.getElementById('panel-accounts')
   assert.equal(accounts.querySelector('textarea'), null)
   assert.equal(accounts.querySelector('input'), null)
-  assert.doesNotMatch(domTextOf(accounts), /一键导入|导入账号|一键导出|粘贴凭证/)
+  assert.ok(buttonWith(accounts, '一键导入'))
+  assert.ok(buttonWith(accounts, '一键导出'))
+  assert.match(domTextOf(accounts), /Windows 用户加密.*旧版文件仅还原账号资料/)
+  assert.doesNotMatch(domTextOf(accounts), /粘贴凭证|导入路径|扫描账号/)
   buttonWith(accounts, '登录 WorkBuddy').click()
   assert.deepEqual(host.requests().map(m => m.type), ['hello', 'accounts.autoRefresh', 'login.start'])
+})
+
+test('native backup actions are one-shot and keep progress through refresh, cancellation, duplicates and errors', () => {
+  const { doc, clock, host } = bootPanel()
+  const panel = doc.getElementById('panel-accounts')
+  const send = message => { host.emit(message); clock.advance(80) }
+  const snap = panelSnapshot()
+  const original = snap.data.accounts[0]
+  snap.data.accounts = []
+  send(snap)
+  assert.equal(buttonWith(panel, '一键导出').disabled, true)
+  const request = (label, type) => {
+    const before = host.requests(type).length
+    const button = buttonWith(panel, label)
+    button.click()
+    button.click()
+    assert.equal(host.requests(type).length, before + 1)
+    const msg = host.requests(type).at(-1)
+    assert.deepEqual(msg, { type, requestId: msg.requestId })
+    assert.ok(Number.isSafeInteger(msg.requestId))
+    return { saved: msg.type, requestId: msg.requestId }
+  }
+  const first = request('一键导入', 'account.backup.import')
+  send(snap)
+  assert.match(domTextOf(panel), /导入中/)
+  send({ ...snap, ...first, backup: { cancelled: true } })
+  assert.match(domTextOf(panel), /已取消导入/)
+  const second = request('一键导入', 'account.backup.import')
+  send({ ...snap, ...first, backup: { count: 5, added: 5 } })
+  assert.match(domTextOf(panel), /导入中/)
+  snap.data.accounts = [{ ...original, needsLogin: true, expired: true }]
+  send({ ...snap, ...second, backup: { count: 1, added: 1, skipped: 0, needsLogin: 1 } })
+  assert.match(domTextOf(panel), /新增 1.*需重新登录 1/)
+  assert.ok(panel.querySelector('.account-card').querySelector('.login-start'))
+  const again = request('一键导入', 'account.backup.import')
+  send({ ...snap, ...again, backup: { count: 1, added: 0, skipped: 1, needsLogin: 0 } })
+  assert.match(domTextOf(panel), /没有新增账号.*重复或跳过 1/)
+  const failed = request('一键导出', 'account.backup.export')
+  assert.equal(buttonWith(panel, '一键导入').disabled, true)
+  send({ type: 'error', ...failed, message: 'fixture-private.json raw credential text' })
+  assert.match(domTextOf(panel), /导出失败/)
+  assert.doesNotMatch(domTextOf(doc.documentElement), /fixture-private|raw credential/)
+  const exported = request('一键导出', 'account.backup.export')
+  send({ ...snap, ...exported, backup: { count: 1, fileName: 'workbuddy-accounts-20261231-091500.json' } })
+  assert.match(domTextOf(panel), /下载目录.*1 个账号.*workbuddy-accounts-20261231-091500.json/)
+  host.setLocale('en')
+  assert.match(domTextOf(panel), /Older files restore profiles only.*Exported to Downloads · 1 account ·/)
+  assert.doesNotMatch(JSON.stringify(host.requests()), /fileName|path|workbuddy-accounts|credential|fixture-private/)
+  assert.equal(host.requests('login.start').length, 0)
 })
