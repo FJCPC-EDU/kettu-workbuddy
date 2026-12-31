@@ -74,7 +74,7 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
       assert.equal(init.headers.Authorization, 'Bearer ' + token)
       return apiResponse({ uid: 'u-1', nickname: '小明', type: 'personal' })
     }
-    if (path === '/billing/meter/get-user-resource') {
+    if (path === '/v2/billing/meter/get-user-resource') {
       return apiResponse({ Response: { Data: { Accounts: [{ PackageName: '赠送', CapacityUnit: 'credit', CapacityRemain: 12.5, CycleEndTime: '2099-01-01 00:00:00' }] } } })
     }
     if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
@@ -271,7 +271,7 @@ test('accounts tool lists accounts without tokens', async () => {
   assert.ok(!text.includes(account.refresh))
 })
 
-test('long-lived sign-ins actually renew after a day, backing off on temporary failure', async () => {
+test('long-lived sign-ins renew after a day, backing off on a confirmed pre-send failure', async () => {
   const now = Math.floor(Date.now() / 1000) * 1000
   const day = 86400000
   const account = makeAccount({ accessIssuedAt: now - day, accessLifeMs: 28 * day, expires: now + 27 * day })
@@ -279,7 +279,7 @@ test('long-lived sign-ins actually renew after a day, backing off on temporary f
   const p = loadPlugin({ now, storage: storageWithAccounts([account]), prefs: { registerProviders: false, autoCheckin: false },
     fetch: async url => {
       if (!url.endsWith('/auth/token/refresh')) return apiResponse({})
-      if (++calls === 1) return apiError(503, { msg: 'unavailable' })
+      if (++calls === 1) throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' })
       return apiResponse({ accessToken: 'new-access', refreshToken: 'rotated',
         expiresAt: (now + 28 * day) / 1000, refreshExpiresAt: (now + 30 * day) / 1000 })
     } })

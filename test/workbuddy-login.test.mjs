@@ -31,7 +31,7 @@ async function boot({ accounts = [], storage, prefs, answer } = {}) {
         case '/v2/plugin/auth/token': return apiResponse(grant)
         case '/v2/plugin/login/account': return apiResponse(profile)
         case '/v3/config': return apiResponse(catalog)
-        case '/billing/meter/get-user-resource': return apiResponse({ Accounts: [{ CapacityRemain: 80 }] })
+        case '/v2/billing/meter/get-user-resource': return apiResponse({ Accounts: [{ CapacityRemain: 80 }] })
         case '/v2/billing/meter/checkin-activity-status': return apiResponse({ active: true, today_checked_in: false })
         case '/v2/activity/growth/tasks': return apiResponse({ tasks: [] })
         default: return apiResponse({})
@@ -299,6 +299,11 @@ test('panel login request IDs distinguish start, reopen, pending, cancellation, 
     assert.deepEqual(cancelled.data.logins, [])
     assert.equal((await panel(p, { type: 'login.poll', id }))[0].type, 'login.gone')
   }
+  const [limited] = await panel(p, card)
+  assert.equal(limited.type, 'error')
+  assert.match(limited.message, /30 分钟/)
+  assert.equal(p.opened.length, 6)
+  p.clock.now += 30 * 60000
   const [started] = await panel(p, card)
   p.clock.now = started.login.expiresAt
   const [expired, snap] = await panel(p, { type: 'login.poll', id: started.login.id })
@@ -361,10 +366,10 @@ for (const action of ['cancel', 'expire', 'remove', 'relogin', 'change-site', 'c
   })
 }
 
-test('panel retains the target after a transient error and confirms the correct account on retry', async () => {
+test('panel retains the target after an unsent request and confirms the correct account on retry', async () => {
   let attempts = 0
   const p = await boot({ accounts: [legacy], answer: path => {
-    if (path === '/v2/plugin/auth/token' && !attempts++) throw Error('private-state-hidden')
+    if (path === '/v2/plugin/auth/token' && !attempts++) throw Object.assign(Error('private-state-hidden'), { code: 'ENOTFOUND' })
   } })
   const [started] = await panel(p, card)
   const pollRequest = { type: 'login.poll', id: started.login.id }

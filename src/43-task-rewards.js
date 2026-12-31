@@ -21,7 +21,7 @@ async function wbTaskRewards(a, row, section, force) {
       const account = await wbTaskAccount(a)
       const opts = { ...WB_TASK_OPTIONS, base }
       const data = post ? await wbRequest(account, 'POST', path, { ...opts, body: {} }) : await wbGet(account, path, opts)
-      if (!data || typeof data !== 'object') throw wbErr('未返回状态')
+      if (!data || typeof data !== 'object' || !wbTaskOwned(data, account)) throw wbErr('未返回本账号的状态')
       project(data)
       if (!wbTaskAllowed(data, section === 'box' ? 'energy' : null) && !path.endsWith('/travel/status')) {
         for (const i of items.slice(start)) i.disabled = true
@@ -106,7 +106,7 @@ async function wbTaskRewards(a, row, section, force) {
           const code = matches.length <= 1 && (matches.length || 'claimed_at' in t) ? wbRewardId(t.task_code, a) : null
           const target = num(t.target_count), progress = num(p.progress)
           const ready = wbTaskTime(p.completed_at) > 0 || (target > 0 && progress >= target)
-          items.push({ type: 'campaign', disabled: !wbTaskAllowed(t) || !wbTaskAllowed(p), campaign, code, expiresAt: find(campaign).end || 0, name: clean(t.title || t.name || t.task_code), done: !!(p.claimed_at || t.claimed_at),
+          items.push({ type: 'campaign', disabled: !wbTaskOwned(t, a) || !wbTaskOwned(p, a) || !wbTaskAllowed(t) || !wbTaskAllowed(p), campaign, code, expiresAt: find(campaign).end || 0, name: clean(t.title || t.name || t.task_code), done: !!(p.claimed_at || t.claimed_at),
             progress, target, credit: num(t.reward_credit), chances: num(t.reward_chance), state: ready ? 'claimable' : 'manual' })
         }
       }, billing)

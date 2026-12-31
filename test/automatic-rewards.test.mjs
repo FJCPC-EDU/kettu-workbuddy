@@ -134,8 +134,14 @@ test('unconfirmed consumption survives restart and midnight, a 429 pauses all ta
   assert.equal(opens, 0)
   p.clock.now += 600000
   await wake(p)
+  assert.equal(reads, 1, 'a task refusal now pauses this account through the Beijing day')
+  assert.equal(opens, 0)
+  const midnight = Date.parse('2026-12-25T00:00:00+08:00')
+  assert.equal(p.store.get('tasks:v2:' + account.id).pauseUntil, midnight)
+  const resumed = await boot(fetch, midnight, p)
+  await wake(resumed)
   assert.equal(opens, 1)
-  await wake(await boot(fetch, now + 86400000, p))
+  await wake(await boot(fetch, midnight + 86400000, resumed))
   assert.equal(opens, 1)
 })
 

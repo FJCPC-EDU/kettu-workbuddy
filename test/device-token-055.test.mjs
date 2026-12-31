@@ -64,7 +64,7 @@ for (const installed of [metadata, { ...metadata, found: [], count: 0 }, null]) 
         if (path === '/v2/plugin/auth/token') return apiResponse({ accessToken: 'fixture-auth-one', refreshToken: 'fixture-auth-renew', expiresIn: 7200 })
         if (path === '/v2/plugin/login/account') return apiResponse({ uid: 'u-one', nickname: 'One', type: 'personal' })
         if (path === '/v3/config') return apiResponse({ agents: [{ name: 'workbuddy', models: ['vision'] }], models: [{ id: 'vision', supportsImages: true, supportsToolCall: true }] })
-        if (path === '/billing/meter/get-user-resource') return apiResponse({ Accounts: [{ CapacityRemain: 88 }] })
+        if (path === '/v2/billing/meter/get-user-resource') return apiResponse({ Accounts: [{ CapacityRemain: 88 }] })
         if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: true, today_credit: 4 })
         if (path === '/v2/activity/growth/tasks') return apiResponse({ tasks: [{ task_code: 'ai_chat', status: 'completed', title: 'Eligible' }] })
         if (path.endsWith('/travel/status')) return apiResponse({ state: 'traveling' })
@@ -102,7 +102,14 @@ for (const installed of [metadata, { ...metadata, found: [], count: 0 }, null]) 
       if (path.startsWith('/v2/plugin/auth/')) { assert.equal(init.headers.Authorization, undefined); continue }
       assert.equal(init.headers.Authorization, 'Bearer fixture-auth-one')
       if (path !== '/v2/plugin/login/account') assert.equal(init.headers['X-User-Id'], 'u-one')
-      if (init.method !== 'GET') assert.ok(['/billing/meter/get-user-resource', '/v2/billing/meter/checkin-activity-status', '/v2/chat/completions'].includes(path), path)
+      if (init.method !== 'GET') {
+        assert.equal(init.method, 'POST')
+        assert.ok(['https://www.codebuddy.cn/billing/meter/get-user-resource-summary',
+          'https://www.codebuddy.cn/v2/billing/meter/get-user-resource',
+          'https://copilot.tencent.com/v2/billing/meter/checkin-activity-status',
+          'https://copilot.tencent.com/v2/chat/completions'].includes(url), path)
+        if (path.endsWith('get-user-resource-summary')) assert.deepEqual(JSON.parse(init.body), {})
+      }
     }
     assertNoPrivateAccess(p)
   })

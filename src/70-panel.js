@@ -145,7 +145,7 @@ async function wbBuildSnapshot() {
   const quotaNames = {}
   for (const siteId of WB_SITE_IDS) {
     const rec = providerState && providerState[siteId]
-    const rows = rec && rec.catalog && Array.isArray(rec.catalog.models) ? rec.catalog.models : []
+    const rows = rec?.scope === wbCatalogScope(rawAccounts, siteId) && Array.isArray(rec.catalog?.models) ? rec.catalog.models : []
     const map = {}
     for (const row of rows) if (row && row.id) map[row.id] = row.title || row.name || row.id
     quotaNames[siteId] = map
@@ -164,7 +164,7 @@ async function wbBuildSnapshot() {
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
   const job = wbPublicJob(wbJob || savedJob)
-  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
+  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now, rawAccounts))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
   const workbuddyStatus = await wbWorkBuddyStatus()
@@ -344,7 +344,6 @@ async function wbHandleUiMessage(message, frame) {
     } catch (e) {
       const text = wbScrubText((e && (e.said || e.message)) || String(e), null)
       const dropped = wbDropped(e)
-      if (!dropped) await wbRemoveLogin(login.id)
       await wbLog('登录失败：' + text, 'error')
       await reply({ type: 'login.error', id: login.id, message: text, retryable: dropped })
       return await snapReply()
@@ -379,6 +378,19 @@ async function wbHandleUiMessage(message, frame) {
       await wbEnsureProviders(true).catch(() => {})
     }
     return await snapReply()
+  }
+
+  if (type === 'account.tags') {
+    const accounts = await wbListAccounts(true)
+    const account = accounts.find(a => a.id === msg.id)
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    const tags = wbAccountTags(msg.tags, accounts, true)
+    const saved = await wbUpdateAccount(account.id, latest => {
+      if (!wbSameLogin(latest, account)) return false
+      latest.tags = tags
+    })
+    if (!saved) return await reply({ type: 'error', message: '账号已变化或无法保存标签，请刷新' })
+    return await snapReply({ saved: type })
   }
 
   if (type === 'account.toggle') {
@@ -438,6 +450,14 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'workbuddyStatus.refresh') {
     await wbWorkBuddyStatus(true)
     return await snapReply({ saved: 'workbuddyStatus.refresh' })
+  }
+  if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible') {
+    try {
+      await wbRunPanelTasks(msg, reply)
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e.message) })
+    }
+    return await snapReply({ saved: type })
   }
   if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {

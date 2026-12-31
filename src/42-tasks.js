@@ -8,7 +8,28 @@ const WB_TASK_WRITE = { ...WB_TASK_OPTIONS, timeoutMs: 20000 }
 const WB_TASK_PAUSE_MS = 15 * 60 * 1000
 
 function wbPauseTaskAuth(row, error) {
-  if (error.taskAuthRefusal) row.pauseUntil = Date.now() + WB_TASK_PAUSE_MS
+  if (error.taskPauseUntil) row.pauseUntil = Math.max(row.pauseUntil || 0, error.taskPauseUntil)
+  else if (error.taskAuthRefusal) row.pauseUntil = wbRouteNextBeijingMidnight(Date.now())
+}
+
+function wbTasksPaused(a) {
+  return a?.taskPauseUntil > Date.now() || (a?.checkin?.day === wbDay() &&
+    (a.checkin.outcome === 'blocked' || a.checkin.authRefused === true))
+}
+
+// A task refusal applies to this account's check-in and rewards only. Enforce
+// it for the tool, panel, scheduler and queued requests, even after a restart.
+async function wbTaskRefusal(a, e) {
+  if (e.blocked || e.taskAuthRefusal || e.restricted || e.limited || e.status === 403 || e.code === 11140) {
+    e.taskPauseUntil = Math.max(wbRouteNextBeijingMidnight(Date.now()), e.retryAt || 0)
+    const saved = await wbUpdateAccount(a.id, latest => {
+      if (!wbSameCredentials(a, latest) || latest.expired) return false
+      latest.taskPauseUntil = Math.max(latest.taskPauseUntil || 0, e.taskPauseUntil)
+    })
+    if (!saved) throw wbErr('账号已变化或无法保存任务暂停状态', { stopped: true, authChanged: true })
+    e.message += '，任务已暂停至北京时间 ' + wbDay(saved.taskPauseUntil) + ' ' + wbClock(saved.taskPauseUntil)
+  }
+  throw e
 }
 
 async function wbWithTaskLock(id, work) {
@@ -24,6 +45,7 @@ function wbTaskEligible(a) {
 async function wbTaskAccount(expected) {
   const a = await wbLoadAccount(expected.id, true)
   if (!wbSameLogin(a, expected)) throw wbErr('WorkBuddy 登录已变化，请刷新任务', { authChanged: true })
+  if (wbTasksPaused(a)) throw wbErr('该账号任务已暂停，请次日再试', { stopped: true })
   if (!wbTaskEligible(a)) throw wbErr('需要登录 WorkBuddy 国内个人账号或检查设备状态', { stopped: true })
   return a
 }
@@ -43,14 +65,16 @@ function wbTaskTime(v) {
 
 // Reject paid or ambiguous overrides to fixed task-only costs.
 function wbTaskAllowed(data, unit) {
-  if (!data || data.enabled === false || data.eligible === false || data.daily_limit_reached === true || data.limit_reached ||
+  if (!data || data.enabled === false || data.disabled || data.eligible === false || data.daily_limit_reached === true || data.limit_reached ||
       data.can_claim === false || data.is_free === false || data.paid || data.locked || data.requires_payment || data.requires_purchase || data.cooldown ||
       (data.cooldown_seconds !== undefined && wbTaskNumber(data.cooldown_seconds) !== 0) || (data.cooldown_until && !(wbTaskTime(data.cooldown_until) <= Date.now()))) return false
   for (const [key, value] of Object.entries(data)) {
     const field = key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()
-    if (['requires_payment', 'requires_purchase', 'is_paid', 'pay_required'].includes(field)) {
+    if (['requires_payment', 'requires_purchase', 'is_paid', 'pay_required'].includes(field) || /(^|_)trial($|_)/.test(field)) {
       if (value !== false && value !== 0) return false
-    } else if (field === 'is_free' && value !== true) return false
+    } else if (['can_claim', 'is_eligible', 'can_receive'].includes(field) && value !== true) return false
+    else if (['expired', 'is_expired', 'is_locked'].includes(field) && value !== false) return false
+    else if (field === 'is_free' && value !== true) return false
     else if (unit === 'voucher' && key === 'voucher_cost') {
       const cost = wbTaskNumber(value), available = wbTaskNumber(data.voucher_balance)
       if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(available) || cost > available) return false
@@ -65,6 +89,13 @@ function wbTaskAllowed(data, unit) {
   return true
 }
 
+function wbTaskOwned(data, account) {
+  return data && typeof data === 'object' && !Array.isArray(data) &&
+    [data.uid, data.user_id, data.userId, data.owner_uid, data.ownerUid, data.owner_id, data.ownerId].every(id => id == null || String(id) === account.uid) &&
+    [data.accountId, data.account_id].every(id => id == null || String(id) === account.id || String(id) === account.uid) &&
+    (!data.site || data.site === account.site) && !(data.enterprise_id || data.enterpriseId)
+}
+
 function wbTaskItem(t, a) {
   if (!t) return null
   const code = String(t.task_code || t.taskCode || '')
@@ -72,18 +103,21 @@ function wbTaskItem(t, a) {
   const description = wbTaskText(t.description || t.task_desc, a)
   if (!/^[\w.-]+$/.test(code) || code !== wbScrubText(code, a) ||
       /^(wb_wechat_oa_subscribe_task|Expert_Philanthropy|wb_finder_follow|black_cat)$/i.test(code) ||
-      /公众号|视频号|公益|捐赠|捐款|邀请好友/.test(name + description)) return null
+      /公众号|视频号|公益|捐赠|捐款|邀请好友|试用|开通会员|购买|trial/i.test(code + name + description)) return null
   const p = t.progress || t
   const current = wbTaskNumber(p.current), target = wbTaskNumber(p.target)
   const states = [t.accept_status || t.acceptStatus, t.status].map(s => String(s || '').toLowerCase())
   const has = (...values) => states.some(s => values.includes(s))
-  const done = has('claimed', 'finished', 'done', 'already_claimed') || !!t.claimed_at
-  const endsAt = wbTaskTime(t.valid_end)
-  const locked = !wbTaskAllowed(t) || !wbTaskAllowed(p) || has('locked', 'expired', 'disabled') || (!!t.valid_end && !(endsAt > Date.now()))
+  const done = has('claimed', 'finished', 'done', 'already_claimed') || !!t.claimed_at || t.claimed === true || t.already_claimed === true
+  const until = t.valid_end || t.expires_at || t.expiresAt
+  const endsAt = wbTaskTime(until)
+  const locked = !wbTaskOwned(t, a) || !wbTaskOwned(p, a) || !wbTaskAllowed(t) || !wbTaskAllowed(p) ||
+    has('locked', 'expired', 'disabled', 'ineligible', 'restricted') || (!!until && !(endsAt > Date.now())) ||
+    (!!t.valid_start && !(wbTaskTime(t.valid_start) <= Date.now()))
   const manual = /^(Buddy_App|RichMeow_Chat|skill_share|Sequential_Tasks_|school_season|app$|invite|desktop)/i.test(code) || /桌面|手机|小程序|授权|分享/.test(name + description)
   const known = /^(ai_chat|expert|first_buddy|create_canvas|template_5|expert_5|Expert_team_use_3|skill_1|automation_1|playbook_prompt|Expert_lighthouse|WorkBuddy_Valorant|workstation_expert|expert_use_[\w.-]+|Hp_Appearance|Library_read|chat_5|Model_chat_GLM5.2)$/i.test(code)
   const ready = has('completed', 'claimable', 'complete') || (target > 0 && current >= target)
-  const auto = code === 'first_buddy' || has('auto') || t.task_type === 'auto' || t.auto === true
+  const auto = code === 'first_buddy' || has('auto') || /^auto$/i.test(t.task_type || t.taskType) || t.auto === true
   const claimable = !done && !locked && (known || (manual && has('completed', 'claimable', 'complete'))) && ready
   const accept = t.can_accept !== false && known && !manual && !auto && !locked && has('not_accepted') && !has('accepted')
   return { code, name, description, current, target, endsAt, manual, locked, done, claimable,
@@ -115,9 +149,13 @@ function wbTasksPublic(state, accounts) {
   return { at: Math.max(0, ...rows.map(r => r.at)), accounts: rows }
 }
 
-async function wbTaskSave(account, row) {
-  if (!wbSameLogin(account, await wbLoadAccount(account.id, true))) throw wbErr('账号已变化，请刷新任务', { authChanged: true })
-  if (!await wbStoreSet('tasks:v2:' + account.id, row)) throw wbErr('任务缓存保存失败')
+function wbTaskSave(account, row, receipts = false) {
+  return wbAccountWrite(async () => {
+    if (!wbSameLogin(account, await wbLoadAccount(account.id, true))) throw wbErr('账号已变化，请刷新任务', { authChanged: true })
+    if (!await wbStoreSet((receipts ? 'tasks:receipts:' : 'tasks:v2:') + account.id, row)) {
+      throw wbErr(receipts ? '无法保存领取记录，已停止提交' : '任务缓存保存失败')
+    }
+  })
 }
 
 function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, action]) }
@@ -125,7 +163,7 @@ function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, acti
 async function wbTaskList(a, row, receipts) {
   const data = await wbGet(await wbTaskAccount(a), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
   if (!data || !Array.isArray(data.tasks)) throw wbErr('任务列表不完整，请刷新')
-  const allowed = wbTaskAllowed(data)
+  const allowed = wbTaskOwned(data, a) && wbTaskAllowed(data)
   const seen = new Map()
   for (const raw of data.tasks) {
     const t = wbTaskItem(raw, a)
@@ -172,13 +210,13 @@ async function wbTaskRun(a, msg, result) {
     if (receipts[k].confirmed && Date.now() - receipts[k].at > 7 * 86400000) delete receipts[k]
   }
   async function persist() {
-    if (!await wbStoreSet(key, receipts)) throw wbErr('无法保存领取记录，已停止提交')
+    await wbTaskSave(a, receipts, true)
   }
   let claimedHere = false
   async function submit(items, action) {
-    if (msg.scheduled) {
+    if (msg.scheduled || msg.type === 'tasks.sweepEligible') {
       const latest = await wbTaskList(a, row, receipts)
-      items = items.filter(t => latest.some(i => i.action === action && (action === 'claim' || !i.manual) && i.code === t.code && i.period === t.period))
+      items = items.map(t => latest.find(i => i.action === action && (action === 'claim' || !i.manual) && i.code === t.code && i.period === t.period)).filter(Boolean)
       if (!items.length) return
     }
     const account = await wbTaskAccount(a)
@@ -188,7 +226,7 @@ async function wbTaskRun(a, msg, result) {
     await persist()
     try {
       const path = accept ? '/v2/activity/growth/tasks/accept' : '/activity/growth/tasks/' + encodeURIComponent(codes[0]) + '/claim'
-      const data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, body: accept ? { task_codes: codes } : {} })
+      const data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, taskDay: day, body: accept ? { task_codes: codes } : {} })
       for (const t of items) {
         const k = wbReceiptKey(t, action)
         if (accept) {
@@ -198,11 +236,13 @@ async function wbTaskRun(a, msg, result) {
           else if (r.status === 'already_accepted') result.alreadyAccepted++
           else {
             delete receipts[k]
-            result.errors.push(t.name + ' ' + wbTaskText(r.message || r.status, a))
+            result.errors.push(t.name + ' 接取未成功，请刷新')
             continue
           }
-        } else if (data && (data.already_claimed || data.status === 'already_claimed')) result.alreadyClaimed++
-        else if (data && (wbTaskNumber(data.credit) !== null || wbTaskNumber(data.energy) !== null || data.buddy || data.claimed === true)) {
+        } else if (!wbTaskOwned(data, account) || data.ok === false || data.success === false || data.claimed === false ||
+            (data.task_code && data.task_code !== t.code)) { result.pending++; continue }
+        else if (data.already_claimed === true || data.status === 'already_claimed') result.alreadyClaimed++
+        else if (wbTaskNumber(data.credit) !== null || wbTaskNumber(data.energy) !== null || data.buddy || data.claimed === true) {
           claimedHere = true
           result.claimed++
           if (wbTaskNumber(data.credit) === null) result.unknownCredit++
@@ -212,7 +252,7 @@ async function wbTaskRun(a, msg, result) {
         receipts[k].confirmed = true
       }
     } catch (e) {
-      if (e.status === 429 || e.status === 400 || e.status === 401 || Number(e.code) === 12153) for (const t of items) delete receipts[wbReceiptKey(t, action)]
+      if (e.notSent || e.status === 429 || e.status === 400 || e.status === 401 || Number(e.code) === 12153) for (const t of items) delete receipts[wbReceiptKey(t, action)]
       else result.pending += items.length
       await persist()
       if (wbTaskStop(e)) throw e
@@ -234,7 +274,17 @@ async function wbTaskRun(a, msg, result) {
     const tasks = await wbTaskList(a, row, receipts)
     await persist()
     if (msg.type === 'tasks.refresh') return
-    if (msg.type !== 'tasks.sweep') {
+    if (msg.type === 'tasks.sweepEligible') {
+      // Claim only. Use the server's current eligibility on every submission.
+      for (const t of tasks) {
+        const previous = receipts[wbReceiptKey(t, 'claim')]
+        if (t.pending && previous && !previous.confirmed) { result.pending++; continue }
+        if (!t.claimable) continue
+        await submit([t], 'claim')
+        if (result.pending || result.errors.length) break
+      }
+      if (!claimedHere && !result.pending && !result.errors.length) return
+    } else if (msg.type !== 'tasks.sweep') {
       const item = tasks.find(t => t.code === msg.code)
       if (!item || !['claim', 'accept'].includes(item.action) || msg.type !== 'tasks.' + item.action) {
         if (item && msg.type === 'tasks.accept' && item.action === 'progress' && !item.locked) result.skipped++
@@ -274,7 +324,7 @@ async function wbTaskRun(a, msg, result) {
     await wbTaskList(a, row, receipts)
     await persist()
     if (claimedHere && !msg.scheduled) {
-      await wbTaskRewards(a, row, 'streak', true)
+      if (msg.type !== 'tasks.sweepEligible') await wbTaskRewards(a, row, 'streak', true)
       await wbFetchCredits(await wbTaskAccount(a)).catch(() => { result.balanceStale = true })
     }
   } catch (e) {
@@ -307,7 +357,7 @@ async function wbTasksBatch(msg, progress) {
       else {
         const run = wbWithTaskLock(a.id, async () => {
           const row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
-          if (row.pauseUntil > Date.now()) throw wbErr('任务暂时暂停，请稍后刷新')
+          if (wbTasksPaused(a) || row.pauseUntil > Date.now()) throw wbErr('任务暂时暂停，请稍后刷新')
           return msg.type === 'tasks.reward' ? wbRewardSubmit(a, msg, result) : wbTaskRun(a, msg, result)
         })
         if (msg.type === 'tasks.refresh') wbTaskReads.set(key, run)
