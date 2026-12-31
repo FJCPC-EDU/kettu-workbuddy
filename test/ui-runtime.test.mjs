@@ -305,8 +305,7 @@ test('panel runtime: hidden pushes defer DOM work, visible bursts coalesce, rest
   // An in-flight snapshot reply arriving hidden does not render or lock the page.
   host.clearPosted()
   doc.getElementById('refresh-btn').click()
-  assert.equal(host.requests('snapshot').length,1,'manual refresh reads the local snapshot')
-  assert.equal(host.requests('refresh.run').length,0)
+  assert.equal(host.requests('refresh.run').length, 1, 'manual refresh posts refresh.run')
   doc.hidden = true
   doc.dispatch('visibilitychange')
   doc.resetMetrics()
@@ -319,31 +318,39 @@ test('panel runtime: hidden pushes defer DOM work, visible bursts coalesce, rest
   assert.ok(doc.metrics.nodes > 0, 'the hidden snapshot renders once on restore')
 })
 
-test('accounts restore the cached snapshot once per visible transition without polling',()=>{
-  const {doc,clock,host}=bootPanel()
-  assert.equal(host.requests('hello').length,1)
+test('panel accounts auto refresh: opening the accounts tab asks once, visibility and tab switches are throttled to 60 s', () => {
+  let now = Date.parse('2026-12-26T10:00:00+08:00')
+  const { doc, clock, host } = bootPanel({ dateNow: () => now })
+  assert.equal(host.requests('hello').length, 1, 'panel still speaks hello on load')
+  assert.equal(host.requests('accounts.autoRefresh').length, 1, 'opening on the accounts tab asks once')
+
+  // A hidden page posts nothing; becoming visible on the accounts tab asks again.
+  doc.hidden = true
+  doc.dispatch('visibilitychange')
+  now += 61000
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  assert.equal(host.requests('accounts.autoRefresh').length, 2, 'visible restore on accounts asks once')
+
+  // Switching to another tab does not ask; coming back inside 60 s is coalesced, after 60 s it asks again.
   host.emit(panelSnapshot())
   clock.advance(80)
-  doc.hidden=true
-  doc.dispatch('visibilitychange')
-  clock.advance(180000)
-  assert.equal(host.requests('snapshot').length,0)
-  doc.hidden=false
-  doc.dispatch('visibilitychange')
-  assert.equal(host.requests('snapshot').length,1)
-  doc.getElementById('tab-log').click()
+  doc.getElementById('tab-tasks').click()
+  assert.equal(host.requests('accounts.autoRefresh').length, 2)
   doc.getElementById('tab-accounts').click()
-  clock.advance(180000)
-  assert.equal(host.requests('snapshot').length,1)
-  for(const type of ['login.poll','accounts.autoRefresh','refresh.run'])assert.equal(host.requests(type).length,0)
+  assert.equal(host.requests('accounts.autoRefresh').length, 2, 'throttled inside 60 s')
+  now += 61000
+  doc.getElementById('tab-accounts').click()
+  assert.equal(host.requests('accounts.autoRefresh').length, 3, 'after 60 s the accounts tab asks again')
 })
 
-test('hidden accounts boot waits for visibility before hello and never renews',()=>{
-  const {doc,host}=bootPanel({hidden:true})
-  assert.deepEqual(host.posted,[])
-  doc.hidden=false
+test('panel accounts auto refresh: a hidden boot waits until the page becomes visible', () => {
+  let now = Date.parse('2026-12-26T10:00:00+08:00')
+  const { doc, host } = bootPanel({ hidden: true, dateNow: () => now })
+  assert.equal(host.requests('accounts.autoRefresh').length, 0, 'hidden boot asks nothing')
+  doc.hidden = false
   doc.dispatch('visibilitychange')
-  assert.deepEqual(host.posted,[{type:'hello'}])
+  assert.equal(host.requests('accounts.autoRefresh').length, 1, 'becoming visible asks once')
 })
 
 function domTextOf(node) {
@@ -384,26 +391,26 @@ test('panel accounts card: limited-model list appears under the account and hide
   assert.equal(doc.querySelector('.account-model-limits'), null)
 })
 
-test('account cards show routing once and ignore legacy streaks', () => {
+test('account cards show routing and streak once and retain the streak before check-in', () => {
   const { doc, clock, host } = bootPanel()
   const snap = panelSnapshot()
   const account = snap.data.accounts[0]
-  account.codebuddy={enabled:true,status:'ready'}
   account.credits.total = 100
   account.streak = { days: 12 }
   account.checkin = { day: snap.data.creditUsage.day, outcome: 'claimed', streak: 12, credit: 5 }
   host.emit(snap)
   clock.advance(80)
   const card = doc.querySelector('.account-card')
-  assert.equal(domTextOf(card.querySelector('.routing-toggle')), '路由已启用')
+  assert.equal(domTextOf(card.querySelector('.routing-toggle')), '已启用')
   assert.equal(domTextOf(card).match(/已启用/g).length, 1)
-  assert.doesNotMatch(domTextOf(card),/连续|连登|签到/)
+  assert.equal(domTextOf(card).match(/连登 12 天/g).length, 1)
+  assert.ok(domTextOf(card).includes('今日已签到 +5'))
   host.emit({ ...snap, data: { ...snap.data, accounts: [{ ...account, checkin: null }] } })
   clock.advance(80)
-  assert.doesNotMatch(domTextOf(doc.querySelector('.account-card')), /连登|签到/)
+  assert.match(domTextOf(doc.querySelector('.account-card')), /连登 12 天/)
 })
 
-test('panel accounts toolbar: pin toggle, acknowledgements and CodeBuddy login coexist', () => {
+test('panel accounts toolbar: pin toggle sits after Add API key, toggles statusbar.pin, syncs snapshots and keeps other buttons working', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(panelSnapshot())
   clock.advance(80)
@@ -411,16 +418,22 @@ test('panel accounts toolbar: pin toggle, acknowledgements and CodeBuddy login c
   const buttonWith = (root, label) => root.querySelectorAll('button').find((b) => domTextOf(b).includes(label))
   const keyBtn = buttonWith(accounts, '添加 API Key')
   const pinBtn = accounts.querySelector('.pin-toggle')
-  assert.equal(keyBtn,undefined)
-  assert.ok(pinBtn)
-  assert.ok(buttonWith(accounts,'登录 CodeBuddy'))
+  assert.ok(keyBtn && pinBtn, 'both toolbar buttons render')
+  assert.equal(keyBtn.parentNode, pinBtn.parentNode, 'pin toggle shares the toolbar row with Add API key')
+  const row = keyBtn.parentNode.children
+  assert.equal(row[row.indexOf(keyBtn) + 1], pinBtn, 'pin toggle comes right after Add API key')
   assert.equal(pinBtn.getAttribute('role'), 'switch')
   assert.equal(pinBtn.getAttribute('aria-checked'), 'true', 'default on')
   assert.equal(domTextOf(pinBtn), '固定到输入框下方')
-  assert.equal(pinBtn.getAttribute('title'), '在输入框下方显示账号数与今日消耗')
+  assert.equal(pinBtn.getAttribute('title'), '关闭后输入框下方不再显示 WorkBuddy 积分条')
   assert.ok(pinBtn.classList.contains('is-on'))
   assert.equal(accounts.querySelectorAll('.pin-toggle-dot').length, 1, 'one compact state dot')
-  assert.ok(pinBtn.classList.contains('btn') && pinBtn.classList.contains('ghost'))
+  // Same button classes as its toolbar neighbours: no `small` or other size override.
+  assert.deepEqual(
+    [...pinBtn.classList.set].filter((c) => c !== 'pin-toggle' && c !== 'is-on' && c !== 'is-off').sort(),
+    [...keyBtn.classList.set].sort(),
+    'pin toggle shares the base button classes of the Add API key button',
+  )
   assert.ok(!pinBtn.classList.contains('small'), 'no compact size class')
   // panel.css adds no size/spacing overrides for the pin toggle; only the 6px dot is its own.
   const css = read('sh.kettu/ui/panel.css')
@@ -428,6 +441,12 @@ test('panel accounts toolbar: pin toggle, acknowledgements and CodeBuddy login c
   for (const rule of css.matchAll(/\.pin-toggle(?![\w-])[^{]*\{([^}]*)\}/g)) {
     assert.ok(!/(height|padding|font-size|font-weight|border-radius|gap|line-height)\s*:/.test(rule[1]), 'pin toggle styles do not resize the button: ' + rule[0])
   }
+
+  // Other toolbar buttons keep working with the pin toggle beside them.
+  keyBtn.click()
+  assert.ok(doc.getElementById('panel-accounts').querySelector('.key-card'), 'Add API key still opens the key form')
+  buttonWith(doc.getElementById('panel-accounts'), '添加 API Key').click()
+  assert.equal(doc.getElementById('panel-accounts').querySelector('.key-card'), null, 'Add API key still closes the key form')
 
   // Clicking the pin toggles immediately, renders the off state and posts statusbar.pin.
   host.clearPosted()
@@ -459,7 +478,7 @@ test('panel accounts toolbar: pin toggle, acknowledgements and CodeBuddy login c
   host.setLocale('en')
   btn = doc.getElementById('panel-accounts').querySelector('.pin-toggle')
   assert.equal(domTextOf(btn), 'Pin under composer')
-  assert.equal(btn.getAttribute('title'), 'Show account count and usage today under the composer')
+  assert.equal(btn.getAttribute('title'), 'When off, the WorkBuddy credits row is hidden under the composer')
   host.clearPosted()
   btn.click()
   assert.deepEqual(host.requests('statusbar.pin'), [{ type: 'statusbar.pin', enabled: false, locale: 'en' }])

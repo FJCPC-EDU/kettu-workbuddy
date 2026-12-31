@@ -1,7 +1,5 @@
 // Local preview of the panel with demo data and a stand-in kettu page API.
 // For development only: node scripts/preview.mjs  →  http://127.0.0.1:4183
-import './build.mjs'
-import { loadCodeBuddy, makeAccount, cliSnapshot, assertLocalOnly } from '../test/helpers.mjs'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { dirname, join, normalize } from 'node:path'
@@ -15,143 +13,377 @@ const themes = JSON.parse(readFileSync(join(root, 'scripts', 'theme-tokens.json'
 const demoModels = JSON.parse(readFileSync(join(root, 'scripts', 'demo-models.json'), 'utf8'))
 const demoSelected = ['deepseek-v4.1-flash', 'kimi-k3.1-pro', 'minimax-m4']
 
-// Build the public snapshot using the same in-memory Kettu and CLI doubles as
-// the offline tests. This server never reads an installation or starts a CLI.
 const now = Date.now()
-const accounts = ['Demo Alpha','Demo Beta','Demo Gamma'].map((name,i)=>makeAccount({
-  id:'demo-'+i,uid:'demo-synthetic-'+i,name,site:'workbuddy',source:'codebuddy',access:'',refresh:'',
-}))
-const live = Array.from({length:32},(_,i)=>{
-  const owner=accounts[i%2], model=demoSelected[i%3], tools=i%3===1?0:24
-  const startedAt=now-8000-i*84000, durationMs=1200+i*270
-  const prompt=2100+i*137, completion=300+i*53
-  const failed=i===4
-  return {id:'demo-turn-'+i,model,requestedModel:model,site:owner.site,accountId:owner.id,accountName:owner.name,
-    startedAt,endedAt:startedAt+durationMs,durationMs,tPreparedMs:124,tOpenMs:217,tFirstByteMs:802,tEndMs:durationMs,
-    status:failed?429:200,state:failed?'failed':'done',stage:failed?'open':'complete',error:failed?'Rate limit':'',
-    path:'/v1/cn/chat/completions',source:'http',kind:'chat',localCLI:true,cliOnly:true,stream:true,messages:6+i,tools,
-    context:{system:320,tools:tools*100,conversation:prompt,toolResults:40,total:prompt+360+tools*100,estimated:true,messageCount:6+i,toolCount:tools},
-    routing:{mode:'smart',reason:i%3?'same-session':'cli-only',candidates:2,skips:[],attempts:[{account:owner.name,status:failed?429:200,reason:failed?'rate-limit':'accepted',durationMs}]},
-    ...(failed?{}:{credits:(i%7+1)/10,creditSource:'upstream',usage:{prompt_tokens:prompt,completion_tokens:completion,total_tokens:prompt+completion,cached_tokens:1010}})}
-})
-const p = loadCodeBuddy({
-  accounts:accounts.slice(0,2),
-  prefs:{registerProviders:true,models:{workbuddy:demoSelected}},
-  settings:{relay_origin:'http://127.0.0.1:57675'},listener:{url:'http://127.0.0.1:57675/demo-path'},
-  models:demoModels.map((m,i)=>({id:m.id,name:m.name,credits:String(m.rate),maxInputTokens:m.contextWindow,
-    maxOutputTokens:m.maxOutputTokens,supportsImages:i%2===0,supportsToolCall:i!==4,supportsReasoning:m.reasoning})),
-  cli:{info:{hostname:'Demo PC',primary:'192.168.1.20',lanIps:[{ip:'192.168.1.20'},{ip:'10.0.0.20'}]}},
-  storage:{'forward-live':live,'account-index':accounts.map(a=>a.id),'account:demo-2':accounts[2],
-    log:[{at:now-20000,level:'info',text:'Demo Alpha · CodeBuddy'},{at:now-50000,level:'info',text:'Demo Beta · CodeBuddy'}]},
-})
-await p.waitFor(()=>p.providers.has('cn'))
-const snapshot=await cliSnapshot(p)
-const usage=await p.sendFromPanel({type:'usage.poll'},m=>m.type==='usage')
-const {data:access}=await p.sendFromPanel({type:'access.get'},m=>m.type==='access')
-assertLocalOnly(p)
-
-function installPreview(snapshot, usage, access, themes) {
-  const params = new URLSearchParams(location.search)
-  const mode = params.get('theme') === 'dark' ? 'dark' : 'light'
-  const locale = params.get('lang') === 'en' ? 'en' : 'zh-CN'
-  const en = locale === 'en'
-  document.documentElement.lang = locale
-  document.title = 'CodeBuddy · ' + (en ? 'Preview' : '合成预览')
-  for (const [k,v] of Object.entries(themes[mode])) document.documentElement.style.setProperty(k,v)
-  const ready = { status:'ready', enabled:true }
-  const listeners = []
-  const provider = snapshot.providers.workbuddy
-  const sample = snapshot.accounts[0]
-  if (params.get('cli') === 'off') snapshot.codebuddy.available=false
-  if (params.get('cli') === 'multi') snapshot.accounts=snapshot.accounts.slice(0,2)
-  if (params.get('empty') === '1') {
-    snapshot.accounts=[]
-    snapshot.live=[]
-    snapshot.usage=null
-    snapshot.creditUsage=usage.creditUsage={total:0,count:0}
-    Object.assign(usage,{accounts:[],rows:[],byModel:[],byAccount:[],byKind:[],hourly:[],hourlyRows:0,live:{running:0,done:0,failed:0,tokens:{total:0}}})
-  }
-  if (params.get('confirm') === '0') Object.assign(provider,{registered:false,needsRelayOrigin:true})
-  if (params.get('pending') === '1') snapshot.codebuddy.pending=true
-  let sequence=0, keySequence=0
-  window.__sent=[]
-  window.kettu={
-    view:location.pathname.includes('live-usage')?'live-usage':'panel',params:{},locale,theme:{mode,tokens:themes[mode]},
-    onLocale(){},onTheme(){},onMessage(fn){listeners.push(fn)},
-    postMessage(message){
-      const {type,requestId,id}=message
-      window.__sent.push({type})
-      const emit=msg=>{
-        const reply=structuredClone({requestId,...msg})
-        setTimeout(()=>listeners.forEach(fn=>fn(reply)),40)
-      }
-      const snap=saved=>emit({type:'snapshot',saved,data:snapshot})
-      const account=snapshot.accounts.find(a=>a.id===id)
-      if(type==='usage.poll') return emit(usage)
-      if(type==='hello'){
-        snap()
-        const tab=params.get('tab')
-        if(tab) setTimeout(()=>document.getElementById('tab-'+tab)?.click(),130)
-        return
-      }
-      if(type==='codebuddy.login'){
-        const seq=++sequence
-        snapshot.codebuddy.pending=true
-        if(account) account.codebuddy={status:'pending',enabled:false}
-        snap()
-        setTimeout(()=>{
-          if(seq!==sequence)return
-          snapshot.codebuddy.pending=false
-          if(params.get('fail')==='1'){
-            if(account)account.codebuddy={status:'login',enabled:false}
-            emit({type:'error',saved:type,message:en?'Demo approval failed':'模拟授权失败'})
-          }else if(account)Object.assign(account,{codebuddy:ready,expired:false})
-          else snapshot.accounts.push({...sample,id:'demo-new-'+seq,name:'Demo '+(snapshot.accounts.length+1),codebuddy:ready,modelLimits:[]})
-          snap(type)
-        },1800)
-        return
-      }
-      if(type==='codebuddy.cancel'){
-        sequence++
-        snapshot.codebuddy.pending=false
-        for(const a of snapshot.accounts)if(a.codebuddy.status==='pending')a.codebuddy={status:'login',enabled:false}
-      }
-      if(type==='account.remove')snapshot.accounts=snapshot.accounts.filter(a=>a.id!==id)
-      if(type==='account.toggle' && account)account.routingEnabled=message.enabled
-      if(type==='routing.save')snapshot.settings.routing=message.routing
-      if(type==='statusbar.pin')snapshot.settings.statusbarPin=message.enabled
-      if(type==='log.clear')snapshot.log=[]
-      if(type==='prefs.save')Object.assign(snapshot.settings,message.prefs)
-      if(type==='models.save'){
-        provider.selected=message.ids
-        provider.models=message.ids?.length??provider.available.length
-        provider.placeholder=provider.models?'':'no-model'
-      }
-      if(type.startsWith('live.')){
-        if(type==='live.clear')snapshot.live=[]
-        if(type==='live.limit')snapshot.liveLimit=message.limit
-        return emit({type:'live',saved:type,rows:snapshot.live,liveLimit:snapshot.liveLimit,usage:snapshot.usage,creditUsage:snapshot.creditUsage})
-      }
-      if(type==='access.copy')return emit({type:'toast',tone:'ok',message:en?'Demo only':'仅供预览'})
-      if(type.startsWith('access.')){
-        if(type==='access.save'){
-          if(message.key)access.key=message.key
-          if(message.lanIp!==undefined)access.lanIp=message.lanIp
-          if(message.lan!==undefined)access.enabled=message.lan
-        }
-        if(type==='access.regenerate')access.key='demo-preview-'+(++keySequence)
-        access.fixed={ active:access.enabled, lan:access.enabled && access.lanIp ? 'http://' + access.lanIp + ':57675/health' : '' }
-        access.keyTail=access.key.slice(-4)
-        for(const k of ['keyTail','lanIp','enabled'])snapshot.access[k]=access[k]
-        emit({type:'access',data:access,saved:type})
-        if(type==='access.get')return
-      }
-      snap(type)
-    },
-  }
+const bjDay = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
+const demoMedia = [
+  { id: 'hunyuan-image-alpha', name: 'Hunyuan Image', title: 'Hunyuan Image', dev: 'other', tags: ['text-to-image'], kinds: ['文生图'] },
+  { id: 'hunyuan-image-alpha-edit', name: 'Hunyuan Image Edit', title: 'Hunyuan Image Edit', dev: 'other', tags: ['image-to-image'], kinds: ['改图'] },
+  { id: 'kling-video-v3', name: 'Kling Video V3', title: 'Kling Video V3', dev: 'other', tags: ['text-to-video', 'image-to-video'], kinds: ['文生视频', '图生视频'], videoGeneration: { resolutions: ['720P', '1080P'], defaultResolution: '720P', defaultSeconds: 5, minSeconds: 4, maxSeconds: 15, defaultAspectRatio: '16:9', aspectRatios: ['16:9', '9:16'] } },
+]
+const demoServices = [
+  { id: 'workbuddy-tts', name: 'WorkBuddy TTS', title: 'WorkBuddy TTS', dev: 'workbuddy', kind: 'tts', api: '/v1/audio/speech', tags: ['tts'], desc: '文生语音：/v1/audio/speech（WAV / 24k PCM）' },
+  { id: 'workbuddy-transcribe', name: 'WorkBuddy speech recognition', title: 'WorkBuddy Transcribe', dev: 'workbuddy', kind: 'asr', api: '/v1/audio/transcriptions', tags: ['asr'], desc: '语音转文字：/v1/audio/transcriptions（json / text）' },
+  { id: 'bge-m3', name: 'bge-m3', title: 'BGE-M3 Embeddings', dev: 'workbuddy', kind: 'embedding', api: '/v1/embeddings', tags: ['embedding'], desc: '文本嵌入：/v1/embeddings（1024 维）' },
+]
+const demoUsage = {
+  day: bjDay, total: 3.65, estimated: 0.5, count: 4, callsTotal: 9, tokensTotal: 52000, mediaCalls: 2, mediaCredits: 1.1,
+  accounts: [
+    { name: '示例账号 · 演示团队', site: 'workbuddy', siteShort: '国内版', intl: false, credits: 2.75, estimated: 0.5, calls: 6 },
+    { name: '演示个人 · 演示账号', site: 'workbuddy', siteShort: '国内版', intl: false, credits: 0.65, estimated: 0, calls: 2 },
+    { name: 'Demo AI Account', site: 'workbuddy-ai', siteShort: '国际版', intl: true, credits: 0.25, estimated: 0, calls: 1 },
+  ],
+  models: [
+    { model: 'deepseek-v4.1-flash', kind: 'chat', media: false, credits: 1.95, estimated: 0.5, calls: 4, tokens: 42000 },
+    { model: 'glm-5.3', kind: 'chat', media: false, credits: 0.6, estimated: 0, calls: 2, tokens: 8000 },
+    { model: 'kimi-k3.1-pro', kind: 'chat', media: false, credits: 0.5, estimated: 0, calls: 1, tokens: 2000 },
+    { model: 'hunyuan-image-alpha', kind: 'image', media: true, credits: 0.85, estimated: 0, calls: 1, tokens: 0 },
+    { model: 'glm-5.3-flash', kind: 'chat', media: false, credits: 0.5, estimated: 0, calls: 1, tokens: 0 },
+  ],
+  kinds: [
+    { kind: 'chat', credits: 2.55, calls: 7, tokens: 52000 },
+    { kind: 'image', credits: 0.85, calls: 1, tokens: 0 },
+    { kind: 'tts', credits: 0, calls: 1, tokens: 0 },
+  ],
+  sources: { http: { credits: 2.15, calls: 6 }, mcp: { credits: 1.5, calls: 3 } },
+  history: [
+    { day: '2026-12-24', total: 1.8, count: 3 },
+    { day: '2026-12-25', total: 4.2, count: 5 },
+    { day: bjDay, total: 3.65, count: 9 },
+  ],
 }
-const fixture = JSON.stringify([snapshot,usage,access,themes]).replaceAll('<','\\u003c')
-const stub = '<script>(' + installPreview.toString() + ')(...' + fixture + ')</script>'
+const snapshot = {
+  version: '0.5.15',
+  now,
+  busy: false,
+  liveLimit: 200,
+  usage: demoUsage,
+  mcp: { name: 'workbuddy-media', registered: true, error: '' },
+  creditUsage: { day: bjDay, total: 3.65, estimated: 0.5, count: 4, byAccount: { '演示个人 · 演示账号': 1.9, '示例账号 · 演示团队': 1.5, 'Demo AI Account': 0.25 } },
+  live: [
+    { id: 'live-demo-6', startedAt: now - 8000, endedAt: now - 3200, durationMs: 4800, tPreparedMs: 240, tOpenMs: 760, tFirstByteMs: 1260, tEndMs: 4800, state: 'done', stage: 'complete', requestedModel: 'workbuddy:deepseek-v4.1-flash', model: 'deepseek-v4.1-flash', site: 'workbuddy', accountName: '演示个人 · 演示账号', uidTail: 'demo01', path: '/v1/cn/chat/completions', status: 200, messages: 24, tools: 12, stream: true, maxTokens: 8192, context: { system: 9800, tools: 5600, toolResults: 55300, conversation: 4300, total: 75000, estimated: true, messageCount: 24, toolCount: 12 }, usage: { prompt_tokens: 442394, completion_tokens: 536, total_tokens: 442936 }, credits: 0.4, creditSource: 'upstream', error: '' },
+    { id: 'live-demo-3', startedAt: now - 1500, state: 'running', stage: 'response', requestedModel: 'workbuddy:glm-5.3-flash', model: 'glm-5.3-flash', site: 'workbuddy', accountName: '示例账号 · 演示团队', uidTail: 'a1b2c3', path: '/v1/cn/chat/completions', status: 200, messages: 8, tools: 3, stream: true, maxTokens: 4096, tPreparedMs: 180, tOpenMs: 640, tFirstByteMs: 1130, context: { system: 2100, tools: 1400, toolResults: 3200, conversation: 900, total: 7600, estimated: true, messageCount: 8, toolCount: 3 }, usage: {} },
+    { id: 'live-demo-2', startedAt: now - 15000, endedAt: now - 12500, durationMs: 2500, tPreparedMs: 210, tOpenMs: 890, tFirstByteMs: 1120, tEndMs: 2500, state: 'done', stage: 'complete', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy-ai', accountName: 'Demo AI Account', uidTail: 'd4e5f6', path: '/v1/intl/chat/completions', status: 200, messages: 4, tools: 1, stream: false, maxTokens: 2048, context: { system: 320, tools: 180, toolResults: 0, conversation: 640, total: 1140, estimated: true, messageCount: 4, toolCount: 1 }, usage: { prompt_tokens: 1280, completion_tokens: 320, total_tokens: 1600 }, credits: 0.25, creditSource: 'upstream' },
+    { id: 'live-demo-1', startedAt: now - 25000, endedAt: now - 24500, durationMs: 500, tPreparedMs: 160, tOpenMs: 500, tEndMs: 500, state: 'failed', stage: 'open', requestedModel: 'glm-5.3-flash', model: 'glm-5.3-flash', site: 'workbuddy', accountName: '示例账号 · 演示团队', path: '/v1/chat/completions', status: 429, messages: 2, tools: 0, stream: true, error: 'Too many requests', context: { system: 120, tools: 0, toolResults: 0, conversation: 420, total: 540, estimated: true, messageCount: 2, toolCount: 0 }, usage: {} },
+    { id: 'live-demo-error', startedAt: now - 35000, endedAt: now - 29000, durationMs: 6000, tPreparedMs: 230, tOpenMs: 1200, tFirstByteMs: 1950, tEndMs: 6000, state: 'failed', stage: 'response', requestedModel: 'deepseek-v4.1-flash', model: 'deepseek-v4.1-flash', site: 'workbuddy', accountName: '演示个人 · 演示账号', path: '/v1/cn/chat/completions', status: 200, messages: 8, tools: 2, stream: true, maxTokens: 4096, context: { system: 1600, tools: 900, toolResults: 8400, conversation: 1300, total: 12200, estimated: true, messageCount: 8, toolCount: 2 }, error: 'response: WorkBuddy 回答未完成（upstream EOF） · Incomplete upstream response before completion marker', usage: { prompt_tokens: 12000, completion_tokens: 150 } },
+    { id: 'live-demo-expired', startedAt: now - 45000, endedAt: now - 44800, durationMs: 200, tPreparedMs: 200, tEndMs: 200, state: 'failed', stage: 'open', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy-ai', accountName: 'Demo AI Account', path: '/v1/intl/chat/completions', status: 401, messages: 1, tools: 0, stream: false, error: 'Sign-in expired; please sign in again', usage: {} },
+  ],
+  accounts: [
+    {
+      id: 'wb_demo1', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
+      identity: 'desktop', routingEnabled: true,
+      name: '示例账号 · 演示团队', uidTail: 'a1b2c3', enterprise: true, enterpriseName: '演示团队', userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0',
+      expired: false, expiredReason: '', expiresAt: now + 20 * 86400000, hasRefresh: true,
+      credits: { total: 128.5, soonest: now + 4 * 86400000, at: now }, checkin: { day: bjDay, outcome: 'claimed', credit: 100, streak: 12, at: now },
+      streak: { days: 12, nextTier: '14d', remaining: 2, makeup: 1, active: true, at: now }, lastError: '', lastErrorAt: 0,
+      modelLimits: [{
+        model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', aliases: ['deepseek-v4.1-flash-sg'],
+        quota: 200000000, used: 86800000, calls: 152, percent: 43.4, estimated: true, quotaSource: 'estimated', usedSource: 'local',
+        spanMs: 86400000, windowStart: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000,
+        resetAt: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + 86400000,
+        resetSource: 'window', reservePercent: 5, reserveAt: 190000000, blocked: false, blockReason: '', upstreamLimited: false,
+      }],
+    },
+    {
+      id: 'wb_demo2', site: 'workbuddy-ai', siteName: 'WorkBuddy AI 国际版', siteShort: '国际版', intl: true,
+      identity: 'vscode', routingEnabled: false,
+      name: 'Demo AI Account', uidTail: 'd4e5f6', enterprise: false, enterpriseName: '', userAgent: 'VSCode/1.151.1 CodeBuddy/4.12.44272834',
+      expired: false, expiredReason: '', expiresAt: now + 5 * 86400000, hasRefresh: true,
+      credits: { total: 42, soonest: 0, at: now }, checkin: null,
+      streak: { days: 3, nextTier: '14d', remaining: 11, makeup: 0, active: false, at: now }, lastError: '', lastErrorAt: 0,
+      modelLimits: [{
+        model: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', aliases: [],
+        quota: 25000000, used: 5000000, calls: 4, percent: 20, estimated: true, quotaSource: 'estimated', usedSource: 'local',
+        spanMs: 18000000,
+        windowStart: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + Math.floor(((now + 8 * 3600000) % 86400000) / 18000000) * 18000000,
+        resetAt: Math.floor((now + 8 * 3600000) / 86400000) * 86400000 - 8 * 3600000 + Math.floor(((now + 8 * 3600000) % 86400000) / 18000000) * 18000000 + 18000000,
+        resetSource: 'window', reservePercent: 5, reserveAt: 23750000, blocked: false, blockReason: '', upstreamLimited: false,
+      }],
+    },
+    {
+      id: 'wb_demo3', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
+      identity: 'cli', routingEnabled: true,
+      name: '旧账号', uidTail: '998877', enterprise: false, enterpriseName: '',
+      expired: true, expiredReason: '续期令牌被 WorkBuddy 拒绝', expiresAt: now - 2 * 86400000, hasRefresh: true,
+      credits: null, checkin: null, streak: null, lastError: 'WorkBuddy 拒绝了续期令牌，请重新登录：旧账号', lastErrorAt: now - 3600000,
+    },
+  ],
+  logins: [],
+  log: [
+    { at: now - 3600000, level: 'ok', accountId: 'wb_demo1', accountName: '示例账号 · 演示团队', text: '签到成功，+100 积分，连续 12 天' },
+    { at: now - 36000000, level: 'error', accountId: 'wb_demo3', accountName: '旧账号', text: 'WorkBuddy 拒绝了续期令牌，请重新登录' },
+  ],
+  relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
+  tasks: { accounts: [{
+    id: 'wb_demo', name: '示例账号', siteName: 'WorkBuddy 国内版', at: now,
+    open: [{ code: 'demo-open', name: '示例进行中任务', description: '用于预览任务卡片内的说明、进度与操作间距。', target: 3, current: 1, rewardCredit: 10 }],
+    done: [{ code: 'demo-done', name: '示例已完成任务', rewardCredit: 10 }],
+  }] },
+  access: { running: true, enabled: false, hasKey: true, keyTail: 'demo', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '192.168.1.20', lanIps: ['192.168.1.20', '192.168.1.21', '10.0.0.20'], lanOrigin: 'http://192.168.1.20:57675', listenerName: 'WorkBuddy models' },
+  forward: { running: true, address: 'http://127.0.0.1:57675', port: 57675, defaultOrigin: 'http://127.0.0.1:57675', stats: { started: 12, finished: 12, failed: 0, lastAt: now, lastAccount: '示例账号', lastModel: 'glm-5.3', lastError: '' } },
+  providers: {
+    workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', baseUrl: 'https://copilot.tencent.com/v2', enabled: true, registered: true, viaRelay: true, placeholder: '', hasAccounts: true, models: demoSelected.length, available: demoModels, media: demoMedia, services: demoServices, selected: demoSelected, source: 'catalog', updatedAt: now - 7200000, availableAt: now - 7200000, catalogAt: now - 7200000, catalogAttemptAt: now - 7200000, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
+    'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', baseUrl: 'https://www.workbuddy.ai/v2', enabled: true, registered: true, viaRelay: true, placeholder: 'login', hasAccounts: false, models: 0, available: [], media: [], services: demoServices, selected: null, source: '', updatedAt: now - 7200000, availableAt: 0, catalogAt: 0, catalogAttemptAt: 0, catalogError: '', catalogStale: false, catalogTtlMinutes: 60, lastError: '', needsRelayOrigin: false, keyOnly: false },
+  },
+  mediaTasks: [],
+  settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true },
+  schedule: { nextCheckin: { at: now + 18 * 3600000, clock: '09:05' } },
+  actions: [],
+  sites: [],
+}
+
+// Synthetic route/cache examples, never a real account request.
+snapshot.settings.routing = { mode: 'smart', accounts: { wb_demo2: { enabled: false, order: 0, weight: 1, models: {} } }, manual: {} }
+snapshot.live[0].cacheObserved = true
+snapshot.live[0].usage.cached_tokens = 400000
+snapshot.live[0].routing = { mode: 'smart', reason: 'smart', candidates: 2, skips: [{ account: '旧账号', reason: 'expired', until: 0 }], attempts: [{ account: '示例账号 · 演示团队', status: 429, durationMs: 120, reason: 'balance-exhausted', until: 0 }, { account: snapshot.live[0].accountName, status: 200, durationMs: 640, reason: 'accepted', until: 0 }] }
+snapshot.live[1].startedAt = now - 12000
+// Earlier-today demo rows so the hourly chart has a realistic spread (same shape as real live rows).
+const bjDayStart = Math.floor((now + 8 * 3600 * 1000) / 86400000) * 86400000 - 8 * 3600 * 1000
+const bjHourNow = Math.floor((now - bjDayStart) / 3600000)
+const earlier = [
+  ['07', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.4, 18000, 900],
+  ['09', 'glm-5.3', 'Demo AI Account', 'workbuddy-ai', 0.25, 4200, 640],
+  ['09', 'glm-5.3-flash', '示例账号 · 演示团队', 'workbuddy', 0.1, 8600, 1200],
+  ['11', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.35, 52000, 2400],
+  ['12', 'kimi-k3.1-pro', '示例账号 · 演示团队', 'workbuddy', 0.5, 31000, 1800],
+  ['12', 'deepseek-v4.1-flash', '示例账号 · 演示团队', 'workbuddy', 0.6, 48000, 2100],
+  ['12', 'glm-5.3-flash', 'Demo AI Account', 'workbuddy-ai', 0.1, 5600, 800],
+  ['12', 'deepseek-v4.1-flash', '演示个人 · 演示账号', 'workbuddy', 0.3, 26000, 1100],
+  ['12', 'minimax-m4', '示例账号 · 演示团队', 'workbuddy', 0.2, 12000, 1500],
+  ['12', 'glm-5.3', '示例账号 · 演示团队', 'workbuddy', 0.2, 7000, 500],
+]
+earlier.filter(([h]) => Number(h) < bjHourNow).forEach(([h, model, accountName, site, credits, prompt, completion], i) => {
+  const startedAt = bjDayStart + Number(h) * 3600000 + (5 + i * 4) * 60000
+  snapshot.live.push({ id: 'live-demo-h' + i, startedAt, endedAt: startedAt + 2600 + i * 400, durationMs: 2600 + i * 400, tPreparedMs: 180, tOpenMs: 700, tFirstByteMs: 1150, tEndMs: 2600 + i * 400, state: i === 4 ? 'failed' : 'done', stage: i === 4 ? 'open' : 'complete', requestedModel: 'workbuddy:' + model, model, site, accountName, uidTail: 'd0e001', path: '/v1/chat/completions', status: i === 4 ? 429 : 200, messages: 6 + i, tools: 2, stream: true, error: i === 4 ? 'Too many requests' : '', usage: i === 4 ? {} : { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }, credits: i === 4 ? undefined : credits, creditSource: i === 4 ? undefined : 'upstream' })
+})
+snapshot.live.sort((a, b) => b.startedAt - a.startedAt)
+
+const stub = `
+<script>
+(() => {
+  const snapshot = ${JSON.stringify(snapshot)};
+  const THEMES = ${JSON.stringify(themes)};
+  const params = new URLSearchParams(location.search);
+  if (params.get('tab') === 'tasks') {
+    const a = snapshot.accounts[0];
+    Object.assign(a, { name: '演示个人账号', enterprise: false, enterpriseName: '' });
+    const section = (...items) => ({ at: Date.now(), revision: 'demo', items });
+    snapshot.tasks = { accounts: [{ id: a.id, name: a.name, siteName: a.siteName, open: snapshot.tasks.accounts[0].open, done: snapshot.tasks.accounts[0].done, sections: {
+      travel: section({ type: 'travel', state: 'idle' }, { type: 'destination', name: '杭州', action: 'depart' }),
+      box: section({ type: 'travel', state: 'idle' }, { type: 'energy', energy: 28 }, { type: 'quota', cost: 8, balance: 28, affordable: 3, limit: 5, action: 'open' }),
+      streak: section({ type: 'tier', days: 7, done: true }, { type: 'tier', days: 14, action: 'redeem' }, { type: 'lottery', enabled: true, chances: 1, action: 'draw' }),
+      benefits: section({ type: 'compensation', state: 'claimable', action: 'compensation' })
+    } }] };
+  }
+  const mode = params.get('theme') === 'dark' ? 'dark' : 'light';
+  const locale = params.get('lang') === 'en' ? 'en' : 'zh-CN';
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.lang = locale;
+  for (const [k, v] of Object.entries(THEMES[mode])) document.documentElement.style.setProperty(k, v);
+  if (params.get('confirm') === '0') {
+    for (const p of Object.values(snapshot.providers)) { p.registered = false; p.needsRelayOrigin = true; p.placeholder = ''; p.models = 0; p.source = ''; }
+  }
+  if (params.get('pending') === '1') {
+    snapshot.logins = [{ id: 'lg_demo', site: 'workbuddy', siteName: 'WorkBuddy 国内版', url: 'https://copilot.tencent.com/login?state=demo', createdAt: Date.now(), expiresAt: Date.now() + 300000 }];
+  }
+  const listeners = [];
+  // Same shape as the script's usage.poll (src/70-panel.js wbSidebarUsage).
+  function usageMessage() {
+    const round = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+    const day = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const credit = snapshot.creditUsage && snapshot.creditUsage.day === day ? snapshot.creditUsage : { day, total: 0, estimated: 0, count: 0, byAccount: {} };
+    const rows = snapshot.live || [];
+    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, routingEnabled: a.routingEnabled !== false }));
+    const live = { running: 0, done: 0, failed: 0, successRate: null, avgDurationMs: null, tokens: { prompt: 0, completion: 0, cached: 0, total: 0 } };
+    const byModel = {}, byAccount = {};
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, calls: 0, ok: 0, credits: 0, tokens: 0 }));
+    let hourlyRows = 0, timed = 0, durationSum = 0;
+    for (const r of rows) {
+      if (r.state === 'running') live.running++;
+      else if (r.state === 'done') live.done++;
+      else if (r.state === 'failed') live.failed++;
+      if (r.state !== 'running' && typeof r.durationMs === 'number') { timed++; durationSum += r.durationMs; }
+      const usage = r.usage || {};
+      const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0;
+      const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
+      const cached = typeof usage.cached_tokens === 'number' ? usage.cached_tokens : 0;
+      const total = typeof usage.total_tokens === 'number' ? usage.total_tokens : prompt + completion;
+      if (typeof r.startedAt === 'number' && new Date(r.startedAt + 8 * 3600 * 1000).toISOString().slice(0, 10) === day) {
+        const bucket = hourly[new Date(r.startedAt + 8 * 3600 * 1000).getUTCHours()];
+        hourlyRows++; bucket.calls++;
+        if (r.state === 'done') { bucket.ok++; bucket.credits = round(bucket.credits + (typeof r.credits === 'number' ? r.credits : 0)); bucket.tokens += total; }
+      }
+      if (r.state === 'done') {
+        live.tokens.prompt += prompt; live.tokens.completion += completion; live.tokens.cached += cached; live.tokens.total += total;
+        const model = String(r.model || r.requestedModel || '').trim();
+        if (model) {
+          const m = byModel[model] || (byModel[model] = { model, calls: 0, credits: 0, tokens: 0 });
+          m.calls++; m.credits = round(m.credits + (typeof r.credits === 'number' ? r.credits : 0)); m.tokens += total;
+        }
+      }
+      const accountName = String(r.accountName || '').trim();
+      if (accountName) {
+        const a = byAccount[accountName] || (byAccount[accountName] = { account: accountName, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 });
+        a.calls++;
+        if (r.state === 'done') { a.ok++; a.credits = round(a.credits + (typeof r.credits === 'number' ? r.credits : 0)); a.tokens += total; }
+        else if (r.state === 'failed') a.failed++;
+      }
+    }
+    for (const key of Object.keys(credit.byAccount || {})) {
+      const name = String(key).trim();
+      if (!name) continue;
+      const a = byAccount[name] || (byAccount[name] = { account: name, calls: 0, ok: 0, failed: 0, credits: 0, tokens: 0 });
+      if (!a.credits) a.credits = round(credit.byAccount[key]);
+    }
+    live.successRate = live.done + live.failed ? Math.round((live.done / (live.done + live.failed)) * 1000) / 10 : null;
+    live.avgDurationMs = timed ? Math.round(durationSum / timed) : null;
+    const sortUsage = (list) => list.sort((a, b) => b.credits - a.credits || b.tokens - a.tokens || b.calls - a.calls).slice(0, 8);
+    return { type: 'usage', version: snapshot.version, now: Date.now(), day, liveLimit: snapshot.liveLimit, forward: snapshot.forward, accounts, creditUsage: { day: credit.day, total: credit.total, estimated: credit.estimated, count: credit.count, byAccount: credit.byAccount || {} }, live, byModel: sortUsage(Object.keys(byModel).map((k) => byModel[k])), byAccount: sortUsage(Object.keys(byAccount).map((k) => byAccount[k])), hourly, hourlyRows, rows: rows.slice(0, 60) };
+  }
+  window.kettu = {
+    view: location.pathname.indexOf('live-usage') >= 0 ? 'live-usage' : 'panel', params: {}, locale, theme: { mode, tokens: THEMES[mode] },
+    onLocale(fn) { return () => {} },
+    onTheme(fn) { return () => {} },
+    postMessage(message) {
+      window.__sent = window.__sent || [];
+      window.__sent.push(message);
+      // Match the real page IPC: the panel must not share mutable host objects.
+      const emit = (msg) => { const copy = JSON.parse(JSON.stringify(msg)); setTimeout(() => listeners.forEach((fn) => fn(copy)), 60); };
+      if (message.type === 'hello' || message.type === 'snapshot') {
+        emit({ type: 'snapshot', data: snapshot });
+        const tab = params.get('tab');
+        if (tab) setTimeout(() => { const btn = document.querySelector('[data-tab="' + tab + '"]'); if (btn) btn.click() }, 160);
+      }
+      else if (message.type.startsWith('tasks.')) {
+        emit({ type: 'snapshot', data: snapshot, saved: message.type });
+      }
+      else if (message.type === 'live.clear') {
+        snapshot.live = [];
+        emit({ type: 'live', rows: [], creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: snapshot.liveLimit });
+      }
+      else if (message.type === 'live.poll') {
+        emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: snapshot.liveLimit });
+      }
+      else if (message.type === 'live.limit') {
+        const n = Number(message.limit);
+        if (!(n >= 50 && n <= 2000)) emit({ type: 'error', message: '保留条数需为 50–2000 之间的整数' });
+        else {
+          snapshot.liveLimit = n; snapshot.settings.liveLimit = n;
+          snapshot.live = snapshot.live.slice(0, n);
+          emit({ type: 'live', rows: snapshot.live, creditUsage: snapshot.creditUsage, usage: snapshot.usage, liveLimit: n });
+        }
+      }
+      else if (message.type === 'provider.refresh') {
+        emit({ type: 'toast', tone: 'ok', message: '模型目录已刷新（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'account.import') {
+        emit({ type: 'toast', tone: 'ok', message: '已导入 1 个账号（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'key.add') {
+        snapshot.accounts.push({ id: 'wb_keydemo', site: message.site || 'workbuddy', siteName: message.site === 'workbuddy-ai' ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版', siteShort: message.site === 'workbuddy-ai' ? '国际版' : '国内版', intl: message.site === 'workbuddy-ai', identity: 'desktop', routingEnabled: true, isKey: true, keyTail: String(message.key || '').slice(-4), name: '演示 API Key 账号', uidTail: 'key', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: 0, hasRefresh: false, credits: null, checkin: null, streak: null, lastError: '', lastErrorAt: 0 });
+        emit({ type: 'toast', tone: 'ok', message: '已添加 API Key 账号（预览）' });
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'usage.poll') {
+        if (params.get('empty') === '1') { snapshot.live = []; snapshot.creditUsage = { day: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, byAccount: {} }; }
+        emit(usageMessage());
+      }
+      else if (message.type === 'account.identity') {
+        const account = snapshot.accounts.find((a) => a.id === message.id);
+        if (account) { account.identity = message.identity; }
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'account.toggle') {
+        const account = snapshot.accounts.find((a) => a.id === message.id);
+        const on = message.enabled === true;
+        if (account) account.routingEnabled = on;
+        snapshot.settings.routing.accounts = snapshot.settings.routing.accounts || {};
+        snapshot.settings.routing.accounts[message.id] = Object.assign({ order: 0, weight: 1, models: {} }, snapshot.settings.routing.accounts[message.id] || {}, { enabled: on });
+        emit({ type: 'snapshot', data: snapshot });
+      }
+      else if (message.type === 'login.start') {
+        const login = { id: 'lg_demo', site: message.site, siteName: message.site === 'workbuddy' ? 'WorkBuddy 国内版' : 'WorkBuddy AI 国际版', url: 'https://copilot.tencent.com/login?state=demo', createdAt: Date.now(), expiresAt: Date.now() + 300000 };
+        snapshot.logins = [login];
+        emit({ type: 'login.started', login, opened: true });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'login.poll') {
+        emit({ type: 'login.pending', id: message.id });
+      } else if (message.type === 'login.cancel') {
+        snapshot.logins = []; emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'checkin.run' || message.type === 'refresh.run') {
+        const job = Object.assign({}, snapshot.job, { id: 'job_run', state: 'running', progress: { done: 0, total: 2 }, results: [], kind: message.type === 'checkin.run' ? 'checkin' : 'refresh', message: '' });
+        snapshot.job = job; snapshot.busy = true;
+        emit({ type: 'job', job });
+        setTimeout(() => { job.progress = { done: 1, total: 2 }; emit({ type: 'job', job }); }, 400);
+        setTimeout(() => { job.state = 'done'; job.progress = { done: 2, total: 2 }; job.finishedAt = Date.now(); job.message = '签到：2 个成功。示例账号：签到成功，+100 积分；Demo AI Account：今日已签到'; job.results = [{ accountId: 'wb_demo1', accountName: '示例账号 · 演示团队', siteShort: '国内版', ok: true, text: '签到成功，+100 积分' }, { accountId: 'wb_demo2', accountName: 'Demo AI Account', siteShort: '国际版', ok: true, text: '今日已签到' }]; snapshot.busy = false; emit({ type: 'job', job }); emit({ type: 'snapshot', data: snapshot }); }, 1100);
+      } else if (message.type === 'provider.sync') {
+        emit({ type: 'toast', tone: 'ok', message: '已重新同步模型供应商与模型目录' });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'access.get' || message.type === 'access.save' || message.type === 'access.regenerate') {
+        if (message.type === 'access.save' && typeof message.lan === 'boolean') { snapshot.access.enabled = message.lan; snapshot.settings.accessLan = message.lan; }
+        if (message.type === 'access.save' && typeof message.lanIp === 'string') { snapshot.access.lanIp = message.lanIp; snapshot.access.lanOrigin = message.lanIp ? 'http://' + message.lanIp + ':57675' : ''; emit({ type: 'toast', tone: 'ok', message: message.lanIp ? '已保存本机局域网 IP' : '已清除本机局域网 IP' }); }
+        if (message.type === 'access.save' && typeof message.key === 'string' && /^[A-Za-z0-9._-]{8,64}$/.test(message.key)) { snapshot.access.keyTail = message.key.slice(-4); emit({ type: 'toast', tone: 'ok', message: '设置已保存' }); }
+        if (message.type === 'access.regenerate') { snapshot.access.keyTail = '9f3a'; emit({ type: 'toast', tone: 'ok', message: '已重新生成密钥，旧密钥已失效' }); }
+        const key = 'wk-' + 'demo0key0demo0key0demo0key0demo';
+        const root = 'http://127.0.0.1:57675/demo-not-a-secret';
+        const lanIp = snapshot.access.lanIp || '';
+        const lanRoot = lanIp ? 'http://' + lanIp + ':57675/demo-not-a-secret' : '';
+        const eps = (r) => [
+          { id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: r ? r + '/workbuddy/v1/chat/completions' : '', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
+          { id: 'models', method: 'GET', path: '/workbuddy/v1/models', url: r ? r + '/workbuddy/v1/models' : '', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
+          { id: 'responses', method: 'POST', path: '/workbuddy/v1/responses', url: r ? r + '/workbuddy/v1/responses' : '', zh: 'Responses 桥接', en: 'Responses bridge' },
+          { id: 'messages', method: 'POST', path: '/workbuddy/v1/messages', url: r ? r + '/workbuddy/v1/messages' : '', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
+          { id: 'images', method: 'POST', path: '/workbuddy/v1/images/generations', url: r ? r + '/workbuddy/v1/images/generations' : '', zh: '图片生成', en: 'Image generation' },
+          { id: 'edits', method: 'POST', path: '/workbuddy/v1/images/edits', url: r ? r + '/workbuddy/v1/images/edits' : '', zh: '图片编辑', en: 'Image edits' },
+          { id: 'videos', method: 'POST', path: '/workbuddy/v1/videos', url: r ? r + '/workbuddy/v1/videos' : '', zh: '视频提交（异步）', en: 'Video submit (async)' },
+          { id: 'videoGet', method: 'GET', path: '/workbuddy/v1/videos/{id}', url: r ? r + '/workbuddy/v1/videos/{id}' : '', zh: '视频查询', en: 'Video status' },
+          { id: 'videoCancel', method: 'POST', path: '/workbuddy/v1/videos/{id}/cancel', url: r ? r + '/workbuddy/v1/videos/{id}/cancel' : '', zh: '视频取消', en: 'Video cancel' },
+          { id: 'tts', method: 'POST', path: '/workbuddy/v1/audio/speech', url: r ? r + '/workbuddy/v1/audio/speech' : '', zh: '语音合成（TTS）', en: 'Text to speech (TTS)' },
+          { id: 'asr', method: 'POST', path: '/workbuddy/v1/audio/transcriptions', url: r ? r + '/workbuddy/v1/audio/transcriptions' : '', zh: '语音转写（ASR）', en: 'Speech to text (ASR)' },
+          { id: 'embeddings', method: 'POST', path: '/workbuddy/v1/embeddings', url: r ? r + '/workbuddy/v1/embeddings' : '', zh: '文本嵌入（Embeddings）', en: 'Embeddings' },
+          { id: 'media', method: 'GET', path: '/workbuddy/v1/media/models', url: r ? r + '/workbuddy/v1/media/models' : '', zh: '媒体模型列表', en: 'Media model list' },
+          { id: 'mcp', method: 'POST', path: '/workbuddy/mcp', url: r ? r + '/workbuddy/mcp' : '', zh: 'MCP 端点（给智能体用，非 OpenAI 协议）', en: 'MCP endpoint (for agents; not OpenAI protocol)' },
+        ];
+        emit({ type: 'access', data: { running: true, enabled: snapshot.access.enabled, hasKey: true, keyTail: snapshot.access.keyTail, key: key, keyValid: true, port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: lanIp, lanOrigin: lanIp ? 'http://' + lanIp + ':57675' : '', base: { loopback: root + '/workbuddy/v1', lan: lanRoot ? lanRoot + '/workbuddy/v1' : '' }, authHeader: 'Authorization: Bearer ' + key, endpoints: { loopback: eps(root), lan: eps(lanRoot) }, keyPath: '/u/' + key + '/v1', prefix: '/workbuddy' } });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'access.copy') {
+        emit({ type: 'toast', tone: 'ok', message: '已复制到剪贴板' });
+      } else if (message.type === 'prefs.save') {
+        Object.assign(snapshot.settings, message.prefs || {});
+        emit({ type: 'toast', tone: 'ok', message: '设置已保存' });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'statusbar.pin') {
+        snapshot.settings.statusbarPin = message.enabled === true;
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'routing.save') {
+        snapshot.settings.routing = JSON.parse(JSON.stringify(message.routing));
+        for (const a of snapshot.accounts) {
+          const opt = snapshot.settings.routing.accounts && snapshot.settings.routing.accounts[a.id];
+          a.routingEnabled = !opt || opt.enabled !== false;
+        }
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'models.save') {
+        const p = snapshot.providers[message.site];
+        if (p) {
+          p.selected = Array.isArray(message.ids) ? message.ids : null;
+          if (p.selected !== null && p.selected.length === 0) { p.placeholder = 'no-model'; p.models = 0; }
+          else { p.placeholder = ''; p.models = p.selected === null ? p.available.length : p.selected.length; p.registered = true; }
+        }
+        emit({ type: 'toast', tone: 'ok', message: '模型选择已保存' });
+        emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'log.clear') {
+        snapshot.log = []; emit({ type: 'snapshot', data: snapshot });
+      } else if (message.type === 'account.remove' || message.type === 'account.refresh' || message.type === 'login.open') {
+        emit({ type: 'snapshot', data: snapshot });
+      }
+    },
+    onMessage(fn) { listeners.push(fn); return () => {}; },
+  };
+})();
+</script>
+`
 
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
@@ -175,5 +407,5 @@ const server = createServer((req, res) => {
 })
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`CodeBuddy panel preview: http://127.0.0.1:${port}/  (+ /live-usage.html for the session side panel view)`)
+  console.log(`WorkBuddy panel preview: http://127.0.0.1:${port}/  (+ /live-usage.html for the session side panel view)`)
 })

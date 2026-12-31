@@ -4,23 +4,40 @@
 
 // ---- views and actions -------------------------------------------------------
 
-function wbOverviewData(snap, locale) {
-  const en = !/^zh/i.test(locale)
-  const t = (english, chinese) => en ? english : chinese
-  const rows = snap.accounts.map(a => {
-    const ready = wbCodeBuddyReady(snap, a)
-    const state = !snap.codebuddy.available ? t('CLI unavailable', '本机 CLI 不可用')
-      : a.codebuddy.status === 'pending' ? t('Signing in', '登录中')
-      : !a.codebuddy.enabled ? t('Sign in required', '待登录')
-      : ready ? t('Enabled', '已启用') : t('Routing off', '路由已停用')
-    return {
-      id: 'acc:' + a.id, title: a.name,
-      subtitle: wbStatusCooldownText(a, snap.now, en) || (a.intl || a.enterprise || a.isKey ? t('History only', '仅保留历史') : 'CodeBuddy'),
-      badges: [{ text: state, tone: ready ? 'success' : 'warning' }],
+function wbOverviewData(snap) {
+  const rows = []
+  const today = wbDay()
+  for (const a of snap.accounts) {
+    const routingOn = a.routingEnabled !== false
+    const badges = [
+      { text: a.expired ? '已过期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
+      { text: a.siteShort, tone: 'info' },
+    ]
+    if (a.routingAutoDisabled) badges.push({ text: '会话已吊销', tone: 'danger' })
+    else if (a.routingBlocks && a.routingBlocks.length) {
+      const b = a.routingBlocks[0]
+      badges.push({ text: b.until ? '冷却至 ' + wbRouteWhenText(b.until, snap.now) + '（' + wbRouteReasonLabel(b.reason) + '）' : '已暂停路由（' + wbRouteReasonLabel(b.reason) + '）', tone: 'warning' })
     }
-  })
-  return { rows, empty: { title: t('No CodeBuddy accounts', '还没有 CodeBuddy 账号'),
-    description: t('Open CodeBuddy in the sidebar to sign in', '在左侧栏打开 CodeBuddy 面板登录') }, refreshSeconds: 30 }
+    rows.push({
+      id: 'acc:' + a.id,
+      title: a.name,
+      subtitle: a.siteName + (a.credits ? ' · 积分 ' + a.credits.total : '') + (a.streak ? ' · 连登 ' + a.streak.days + ' 天' : ''),
+      badges: badges,
+      end: a.checkin && a.checkin.day === today ? wbCheckinLabel(a.checkin) : '今日未签到',
+    })
+  }
+  if (snap.job) {
+    rows.unshift({
+      id: 'job',
+      title: '最近任务：' + (snap.job.message || snap.job.state),
+      subtitle: snap.job.progress.done + '/' + snap.job.progress.total + (snap.job.state === 'running' ? ' 进行中' : ' 已完成'),
+    })
+  }
+  return {
+    rows: rows,
+    empty: { title: '还没有 WorkBuddy 账号', description: '在左侧栏打开 WorkBuddy 面板添加账号' },
+    refreshSeconds: 30,
+  }
 }
 
 let wbViewLocale = ''
@@ -77,31 +94,40 @@ function wbBuildStatusView(snap, locale) {
   const en = !/^zh/i.test(String(locale || ''))
   const t = (english, chinese) => (en ? english : chinese)
   const now = snap.now || Date.now()
+  const today = wbDay(now)
   const forward = snap.forward || {}
   const running = !!forward.running
   const relayOrigin = (snap.relay && snap.relay.origin) || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
   const accounts = Array.isArray(snap.accounts) ? snap.accounts : []
-  const usable = accounts.filter(a => wbCodeBuddyReady(snap, a) && !a.routingBlocks?.some(b => !b.model) &&
-    !(Number.isFinite(a.credits?.total) && a.credits.total < WB_BALANCE_RESERVE)).length
+  const usable = accounts.filter((a) => !a.expired && !wbIsKeyAccount(a)).length
+  const checked = accounts.filter((a) => a.checkin && a.checkin.day === today && (a.checkin.outcome === 'claimed' || a.checkin.outcome === 'done')).length
+  let credits = 0
+  let knownCredits = false
+  for (const a of accounts) {
+    if (!a.credits || !Number.isFinite(Number(a.credits.total))) continue
+    credits += Number(a.credits.total)
+    knownCredits = true
+  }
+  const routingOn = accounts.filter((a) => !a.expired && a.routingEnabled !== false).length
   const cooldownLines = []
   for (const a of accounts) {
     const text = wbStatusCooldownText(a, now, en)
-    if (text) cooldownLines.push((a.name || a.id) + (en ? ': ' : '：') + text)
+    if (text) cooldownLines.push((a.name || a.id) + ': ' + text)
   }
   const fields = [
     { label: t('Relay status', '本机转发状态'), value: running ? t('Running', '运行中') : t('Stopped', '已停止') },
     { label: t('Relay address', '转发地址'), value: relayOrigin, mono: true },
     { label: t('Accounts', '账号总数'), value: String(accounts.length) },
     { label: t('Usable accounts', '可用账号'), value: String(usable) },
-    { label: 'CodeBuddy CLI', value: !snap.codebuddy?.available ? t('Unavailable', '不可用') : snap.codebuddy.pending ? t('Signing in', '登录中') : t('Installed', '已安装') },
-    { label: t('Model provider', '模型供应商'), value: wbStatusProviderText(snap, 'workbuddy', t, en) },
-    { label: t('Calls today', '今日调用'), value: String(snap.usage?.callsTotal || 0) },
-    { label: t('Tokens today', '今日 Tokens'), value: String(snap.usage?.tokensTotal || 0) },
+    { label: t("Today's check-in", '今日已签到'), value: checked + '/' + accounts.length },
+    { label: t('Total credits', '积分合计'), value: knownCredits ? String(Math.round(credits * 100) / 100) : '—' },
+    { label: t('Routing enabled', '已启用路由账号'), value: String(routingOn) },
+    { label: t('Model providers', '模型供应商注入状态'), value: wbStatusProviderText(snap, 'workbuddy', t, en) + ' · ' + wbStatusProviderText(snap, 'workbuddy-ai', t, en) },
   ]
   if (cooldownLines.length) fields.push({ label: t('Routing cooldown', '路由冷却'), value: cooldownLines.join(en ? '\n' : '；') })
   fields.push({ label: t('Plugin version', '插件版本'), value: String(snap.version || WB_VERSION), mono: true })
   return {
-    title: 'CodeBuddy',
+    title: 'WorkBuddy',
     subtitle: (en ? accounts.length + ' accounts, ' + usable + ' available' : accounts.length + ' 个账号，' + usable + ' 个可用') + ' · ' + (running ? t('Local relay running', '本机转发已启动') : t('Local relay stopped', '本机转发已停止')),
     icon: 'sparkles',
     badges: [{ text: running ? t('Running', '运行中') : t('Stopped', '已停止'), tone: running ? 'success' : 'warning' }],
@@ -125,7 +151,7 @@ async function wbResolveViewLocale(requested) {
 
 kettu.on('view.data', async (req) => {
   const view = req && req.view
-  if (view === 'overview') return wbOverviewData(await wbBuildSnapshot(), await wbResolveViewLocale(req.locale))
+  if (view === 'overview') return wbOverviewData(await wbBuildSnapshot())
   if (view === 'live-usage-overview') return wbSidebarUsageFallback()
   if (view === 'status') {
     const locale = await wbResolveViewLocale(req && req.locale)
@@ -137,13 +163,29 @@ kettu.on('action.run', ({ action }) => {
   if (action === 'open') return { open: { view: 'panel' } }
 })
 
-// ---- statusbar.item slot: enabled accounts and today's usage -------
+// ---- statusbar.item slot: total remaining credits and today's used credits -------
 
 const WB_STATUS_SLOT_ID = 'credits-summary'
 const WB_STATUS_SLOT_REFRESH_SECONDS = 60
 const WB_STATUS_SLOT_MAX_VALUE = 24
 // Kettu clips `.k-slot-line__text` at 130px; CJK / emoji count as 2 units, other characters 1.
 const WB_STATUS_SLOT_MAX_TEXT_WIDTH = 18
+
+function wbStatusSlotCredits(accounts) {
+  let sum = 0
+  let known = false
+  for (const account of accounts || []) {
+    const credits = account && account.credits
+    if (!credits) continue
+    const value = Number(credits.total)
+    if (Number.isFinite(value)) {
+      sum += value
+      known = true
+    }
+  }
+  // Unknown (never read / failed read) stays unknown instead of looking like a real zero.
+  return known ? Math.round(sum * 100) / 100 : null
+}
 
 function wbStatusSlotClip(text, max) {
   if (text.length <= max) return text
@@ -178,7 +220,10 @@ function wbStatusSlotClipWidth(text, max) {
   return out + '…'
 }
 
-// Only read local grant summaries and today's ledger. Never launch a CLI process here.
+/** The SlotItem for the row under the composer: cached account credits and today's used credits
+ *  only, no percentage or progress bar, no request, no storage write. No `detail`: the row has no
+ *  reset / top-up time, so the plugin adds no hover content beyond Kettu's own text and plugin
+ *  name. Null with no accounts or when the user turned off "Pin under composer". */
 async function wbStatusSlotItem(request) {
   if (!request || request.slot !== 'statusbar.item' || request.id !== WB_STATUS_SLOT_ID) return undefined
   let en = false
@@ -186,12 +231,15 @@ async function wbStatusSlotItem(request) {
     en = /^en/i.test(String(request.locale || 'zh-CN'))
     const prefs = await wbLoadPrefs()
     if (prefs.statusbarPin === false) return null
-    const [accounts, credit, grants] = await Promise.all([wbListAccounts(), wbCreditTodayLight(), wbCliGrants()])
+    const [accounts, credit] = await Promise.all([wbListAccounts(), wbCreditTodayLight()])
     if (!accounts.length) return null
-    const enabled = accounts.filter(a => wbCodeBuddyStatus(a, grants, accounts).enabled && wbCliRouteEnabled(prefs.routing, a.id)).length
-    const left = enabled + '/' + accounts.length
+    const leftValue = wbStatusSlotCredits(accounts)
+    const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
-    const textLabel = en ? 'enabled ' : '已启用 '
+    // Kettu draws one tone per row and only colours `value` and the icon, so `tone: 'success'`
+    // paints today's used credits green while `text` stays the white remaining balance. `text` is
+    // width-clipped to fit Kettu's 130px label (≤18 units), `value` stays ≤24 chars; no `detail`.
+    const textLabel = en ? 'left ' : '剩余 '
     const text = textLabel + wbStatusSlotClipWidth(left, WB_STATUS_SLOT_MAX_TEXT_WIDTH - wbStatusSlotWidth(textLabel))
     const usedLabels = en ? ['used today ', 'used '] : ['今日已用 ', '今用 ']
     let value = ''
@@ -255,7 +303,7 @@ async function wbSidebarUsageFallback() {
       id: 'acc:' + a.id,
       title: a.name,
       subtitle: a.siteShort + (a.routingEnabled ? '' : ' · 未启用路由'),
-      badges: [{ text: a.codebuddy.enabled ? '已登录' : '待登录', tone: a.expired ? 'danger' : 'success' }],
+      badges: [{ text: a.expired ? '已过期' : '可用', tone: a.expired ? 'danger' : 'success' }],
     })
   }
   for (const r of data.rows.slice(0, 20)) {
@@ -266,7 +314,7 @@ async function wbSidebarUsageFallback() {
       badges: [{ text: r.state, tone: r.state === 'done' ? 'success' : r.state === 'failed' ? 'danger' : 'info' }],
     })
   }
-  return { rows: rows, empty: { title: '暂无实时用量', description: '打开 CodeBuddy 实时用量面板查看' }, refreshSeconds: 15 }
+  return { rows: rows, empty: { title: '暂无实时用量', description: '在桌面端打开 WorkBuddy 实时用量面板查看' }, refreshSeconds: 15 }
 }
 
 kettu.on('ui.message', async ({ view, message, frame }) => {
@@ -285,8 +333,9 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
 kettu.on('background.wake', async () => {
   try {
     await wbTick()
+    wbAutoDeviceTokenEnsure(false).catch(() => {})
   } catch (e) {
-    console.error('Local relay maintenance failed')
+    console.error('wake: ' + (e && e.message))
   }
 })
 
@@ -302,14 +351,27 @@ kettu.on('settings.changed', async (event) => {
   try {
     // relay_origin is the one plugin-page setting (it allows the loopback provider URL).
     const key = event && event.key
-    if (key === 'relay_origin' || !key) await wbForwardStart()
     await wbEnsureProviders(key === 'relay_origin' || !key)
     await wbUpdateStatus()
   } catch (e) {
-    console.error('Provider settings sync failed')
+    console.error('settings.changed: ' + (e && e.message))
   }
 })
 
+// ---- native companion wiring (Tier 3, 0.5.0) -----------------------------------
+// Start the companion on load (when the host can) and read the real LAN IPv4
+// addresses. Everything degrades to the tier 2 behaviour when `native` is missing.
+function wbNativeBoot() {
+  wbNativeStart()
+    .then(() => wbNativeRefreshNet(true))
+    .then(() => wbReverseSync())
+    .catch((e) => {
+      // Not an error: older Kettu hosts have no `native`, or the program is not runnable here.
+      console.error('native companion unavailable: ' + ((e && e.message) || e))
+    })
+}
+// Providers.register reads wbForwardUrl; the native boot runs alongside it.
+wbNativeBoot()
 // Expose the pure native helpers to the offline test harness (it tests wbNativeRequest
 // timeouts and the fixed-address source restore directly). No effect inside Kettu.
 if (typeof __wbTestHooks === 'object' && __wbTestHooks) {
@@ -320,35 +382,126 @@ if (typeof __wbTestHooks === 'object' && __wbTestHooks) {
 
 // ---- tools for agents --------------------------------------------------------
 
-function wbToolAccountsText(snap) {
-  if (!snap.accounts.length) return '请在 Kettu 左侧栏打开 CodeBuddy 登录。'
-  return snap.accounts.map(a => {
-    const state = !snap.codebuddy.available ? '本机 CLI 不可用' : a.codebuddy.status === 'pending' ? '登录中'
-      : !a.codebuddy.enabled ? '待登录' : a.routingEnabled ? '已登录并启用' : '已登录，路由已停用'
-    const note = wbStatusCooldownText(a, snap.now, false)
-    return '- ' + a.name + ' · ' + a.id + ' · ' + state + (note ? ' · ' + note : '')
-  }).join('\n')
+function wbToolAccountsText(accounts) {
+  if (!accounts.length) return '还没有登录任何 WorkBuddy 账号。请在 Kettu 左侧栏的 WorkBuddy 面板添加账号。'
+  return accounts
+    .map((a) => {
+      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? '已过期，需要重新登录' : '登录正常']
+      parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
+      parts.push('identity: ' + a.identity + '（' + ({ desktop: '桌面端', vscode: 'VSCode 扩展', cli: '独立 CLI' }[a.identity]) + '）')
+      if (a.credits) parts.push('积分 ' + a.credits.total)
+      if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
+      if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))
+      parts.push('id: ' + a.id)
+      return '- ' + parts.join('；')
+    })
+    .join('\n')
 }
 
-exports.accounts = async () => wbToolAccountsText(await wbBuildSnapshot())
+exports.accounts = async () => {
+  const [rawAccounts, prefs, routingState] = await Promise.all([wbListAccounts(), wbLoadPrefs(), wbStoreGet('routing-state', {})])
+  const now = Date.now()
+  const blockMap = wbRouteActiveBlocks(routingState, rawAccounts, now)
+  const accounts = rawAccounts.map((a) => {
+    const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
+    return Object.assign(wbPublicAccount(a), {
+      routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id),
+      routingBlocks: blockMap[a.id] || [],
+      routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
+    })
+  })
+  let text = wbToolAccountsText(accounts)
+  const notes = []
+  for (const a of accounts) {
+    if (a.routingAutoDisabled) notes.push('- ' + a.name + '：登录已被 WorkBuddy 吊销，会话路由已自动停用（重新登录后自动恢复）')
+    else if (a.routingBlocks.length) notes.push('- ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, now))
+  }
+  if (notes.length) text += '\n路由状态：\n' + notes.join('\n')
+  return text
+}
+
+exports.checkin = async (args) => {
+  const accounts = await wbResolveAccounts({ account: args && args.account })
+  const usable = accounts.filter((a) => !a.expired && !wbIsKeyAccount(a))
+  if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在查找条件下不存在）。'
+  if (!wbTryJobLock()) return '已有任务正在运行，请稍后再试'
+  try {
+    const lines = []
+    for (let i = 0; i < usable.length; i++) {
+      const account = usable[i]
+      try {
+        const fresh = await wbLoadAccount(account.id)
+        if (!fresh || fresh.expired || wbIsKeyAccount(fresh)) throw wbErr('账号已移除或不可用，未执行')
+        const rec = await wbCheckin(fresh)
+        // Refresh the balance, streak and check-in card right away, persisted with the account.
+        await wbRefreshAfterAction(fresh)
+        lines.push('- ' + (account.name || account.id) + '：' + wbCheckinLabel(rec))
+      } catch (e) {
+        await wbNoteAccountError(account, e)
+        lines.push('- ' + (account.name || account.id) + '：签到失败：' + wbScrubText(e.said || e.message, account))
+      }
+      if (i < usable.length - 1) await wbWaitAccountGap('checkin')
+    }
+    await wbUpdateStatus()
+    return lines.join('\n')
+  } finally { wbReleaseJobLock() }
+}
+
 exports.status = async () => {
   const snap = await wbBuildSnapshot()
-  const view = wbBuildStatusView(snap, 'zh-CN')
-  return ['CodeBuddy · ' + view.subtitle, ...view.fields.map(field => field.label + ' ' + field.value)].join('\n')
+  const lines = []
+  lines.push('WorkBuddy 账号：' + snap.accounts.length + ' 个，可用 ' + snap.accounts.filter((a) => !a.expired).length + ' 个')
+  if (snap.job) lines.push('最近任务：' + (snap.job.message || snap.job.state) + '（' + snap.job.progress.done + '/' + snap.job.progress.total + '，' + snap.job.state + '）')
+  else lines.push('最近任务：无')
+  lines.push(
+    '定时：' +
+      (snap.settings.autoCheckin
+        ? '每日签到 ' + (snap.settings.checkinTimes.join('、') || '未设置') + (snap.schedule.nextCheckin ? '（下次 ' + wbDay(snap.schedule.nextCheckin.at) + ' ' + snap.schedule.nextCheckin.clock + '）' : '')
+        : '签到关闭'),
+  )
+  for (const id of WB_SITE_IDS) {
+    const p = snap.providers[id]
+    const stateText = !p.enabled
+      ? '未启用'
+      : !p.registered
+        ? '未注入' + (p.needsRelayOrigin ? '（在 WorkBuddy 插件页的「设置」里点一次「保存」即可，地址已填好：' + (snap.relay ? snap.relay.origin : '') + '）' : p.lastError ? '：' + p.lastError : '')
+        : p.placeholder === 'login'
+          ? '已注入占位（等待登录账号）'
+          : p.placeholder === 'no-model'
+            ? '已注入占位（未勾选模型）'
+            : p.placeholder === 'error'
+              ? '已注入占位（模型目录读取失败，请在 WorkBuddy 面板同步模型目录）'
+              : '已接入转发（' + p.models + ' 个模型，来自模型目录' + (p.catalogStale ? '；上次刷新失败：' + (p.lastError || '') : '') + '）'
+    lines.push('模型供应商 ' + p.name + '：' + stateText)
+  }
+  for (const a of snap.accounts) {
+    if (a.routingAutoDisabled) lines.push('路由自动停用 ' + a.name + '：登录已被 WorkBuddy 吊销，重新登录后自动恢复')
+    else if (a.routingBlocks && a.routingBlocks.length) lines.push('路由冷却 ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, snap.now))
+  }
+  if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')
+  if (snap.access && snap.access.enabled && snap.access.lanIp) {
+    const fixed = snap.access.reverse && snap.access.reverse.active ? '；固定地址 http://' + snap.access.lanIp + ':' + (snap.access.reverse.port || snap.access.port) + '/workbuddy/v1/...' : ''
+    lines.push('局域网访问开启：本机局域网 IP ' + snap.access.lanIp + (snap.access.lanIpSource === 'native' ? '（自动读取）' : '（手动填写）') + '，需在插件页打开 Allow from your local network' + fixed)
+  }
+  return lines.join('\n')
 }
 
-// Register every handler synchronously before starting the companion. Only the
-// listener's original name and port keep previously issued local URLs valid.
-async function wbBoot() {
-  try {
-    await wbListenerKey()
-    await wbStoreSet('boot-version', WB_VERSION)
-  } catch (e) { console.error('Listener identifier unavailable') }
-  try { await wbEnsureAccessKey() } catch (e) { console.error('Relay key unavailable') }
-  try { await wbNativeStart() } catch (e) { console.error('CodeBuddy companion unavailable') }
-  try { await wbForwardStart() } catch (e) { console.error('Local relay unavailable') }
-  await wbNativeTick()
-  await wbEnsureProviders(true)
-  await wbUpdateStatus()
-}
-wbBoot().catch(() => console.error('CodeBuddy startup failed'))
+// ---- boot --------------------------------------------------------------------
+
+wbStoreSet('boot-version', WB_VERSION).catch(() => {})
+wbBootJobPending = wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message))).finally(() => { wbBootJobPending = null })
+wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
+// The native companion starts first so an empty new install can adopt the previous install's
+// accounts; then the listener opens, because providers.register validates its baseUrl.
+wbNativeStart()
+  .catch((e) => console.error('native boot: ' + (e && e.message)))
+  .then(() => wbForwardStart())
+  .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
+  .catch((e) => {
+    console.error('boot forwarder: ' + (e && e.message))
+    return wbEnsureProviders(false)
+  })
+  .then(() => wbNativeRefreshNet(false))
+  .then(() => wbReverseSync())
+  .catch((e) => console.error('native sync: ' + (e && e.message)))
+  .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))

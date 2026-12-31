@@ -88,7 +88,7 @@ func TestCompanionEndToEnd(t *testing.T) {
 		t.Fatalf("ping failed: %v", got["p1"])
 	}
 
-	// importRead must fail closed, including when the named file exists.
+	// importRead: a real temp file is read back as text; relative/missing paths fail.
 	dir := t.TempDir()
 	file := filepath.Join(dir, "accounts.json")
 	want := `{"accounts":[{"site":"workbuddy"}]}`
@@ -106,10 +106,11 @@ func TestCompanionEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"f1", "f2", "f3"} {
-		if got[id]["ok"] != false || got[id]["result"] != nil || got[id]["error"] != "unsupported by CodeBuddy" {
-			t.Fatalf("importRead must never read even a valid fixture: %s", id)
-		}
+	if got["f1"]["ok"] != true || got["f1"]["result"].(map[string]any)["text"] != want {
+		t.Fatalf("importRead text mismatch: %v", got["f1"])
+	}
+	if got["f2"]["ok"] != false || got["f3"]["ok"] != false {
+		t.Fatalf("invalid paths must fail: %v / %v", got["f2"], got["f3"])
 	}
 	// Shutdown ends the process by itself.
 	send(map[string]any{"type": "shutdown", "id": "s1"})

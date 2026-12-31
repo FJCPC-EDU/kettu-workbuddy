@@ -1,24 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadCodeBuddy, makeAccount, storageWithAccounts, assertLocalOnly, assertRetired, assertRetiredService } from './helpers.mjs'
+import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
+const pathOf = (url) => new URL(url).pathname
 const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
 const ext = manifest.extensions['sh.kettu']
 
-const models = [
-  { id:'glm-5.3',name:'GLM-5.3',maxInputTokens:200000,credits:'x0.29' },
-  { id:'gpt-5.5',name:'GPT-5.5',maxInputTokens:1000000 },
-  { id:'hunyuan-image-alpha' }, { id:'kling-video-v3' }, {id:'bge-m3'},
-]
+function catalogFetch(mode = {}) {
+  return async (url) => {
+    if (pathOf(url) === '/v3/config') {
+      if (mode.fail) return { status: 500, headers: {}, body: JSON.stringify({ code: 5000, msg: 'boom' }) }
+      return apiResponse({
+        agents: [{ name: 'cli', models: ['glm-5.3', 'gpt-5.5'] }],
+        models: [
+          { id: 'glm-5.3', name: 'GLM-5.3', maxInputTokens: 200000, credits: 'x0.29' },
+          { id: 'gpt-5.5', name: 'GPT-5.5', maxInputTokens: 1000000 },
+          { id: 'hunyuan-image-alpha', name: 'Hunyuan Image', tags: ['text-to-image'] },
+          { id: 'hunyuan-image-alpha-edit', name: 'Hunyuan Edit', tags: ['image-to-image'] },
+          { id: 'kling-video-v3', name: 'Kling Video', tags: ['text-to-video', 'image-to-video'], videoGeneration: { defaultSeconds: 5, minSeconds: 4, maxSeconds: 15 } },
+        ],
+      })
+    }
+    return apiResponse({})
+  }
+}
+
 async function boot(opts = {}) {
-  const p = loadCodeBuddy({
-    storage: opts.storage || storageWithAccounts(opts.accounts || [makeAccount()]), models,
-    prefs: {registerProviders:true,...opts.prefs},
+  const p = loadPlugin({
+    storage: opts.storage || storageWithAccounts(opts.accounts || [makeAccount()]),
+    fetch: opts.fetch || catalogFetch(),
+    open: opts.open,
+    read: opts.read,
+    start: opts.start,
+    finish: opts.finish,
+    prefs: opts.prefs,
     listener: opts.listener,
     clipboardFail: opts.clipboardFail,
   })
-  await p.waitFor(() => p.listeners.has('CodeBuddy models'))
+  await p.waitFor(() => p.listeners.has('WorkBuddy models'))
   await p.settle()
   await p.waitFor(() => p.store.get('prefs') && p.store.get('prefs').access && p.store.get('prefs').access.key)
   return p
@@ -27,12 +47,12 @@ async function boot(opts = {}) {
 const req = async (p, path, options = {}) => {
   const [answer] = await p.emit('network.request', Object.assign({
     id: options.id || 'r-' + Math.random().toString(36).slice(2),
-    listener: 'CodeBuddy models',
+    listener: 'WorkBuddy models',
     method: options.method || 'GET',
     path,
     headers: options.headers || {},
     body: options.body,
-    from: options.from ?? '127.0.0.1',
+    from: options.from,
   }, options.extra || {}))
   return answer
 }
@@ -67,17 +87,28 @@ test('LAN access defaults off and the access key is generated once, editable and
   // Endpoint URLs: chat, images, edits, videos (+ get/cancel), tts, asr, embeddings, models, media models, mcp.
   const byId = Object.fromEntries(info.data.endpoints.loopback.map((e) => [e.id, e]))
   assert.equal(byId.chat.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/chat/completions')
-  assert.deepEqual(Object.keys(byId).sort(), ['chat','messages','models','responses'])
+  assert.equal(byId.images.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/images/generations')
+  assert.equal(byId.edits.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/images/edits')
+  assert.equal(byId.videos.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/videos')
+  assert.equal(byId.videoGet.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/videos/{id}')
+  assert.equal(byId.videoCancel.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/videos/{id}/cancel')
+  assert.equal(byId.tts.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/audio/speech')
+  assert.equal(byId.asr.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/audio/transcriptions')
+  assert.equal(byId.embeddings.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/embeddings')
   assert.equal(byId.models.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/models')
-  assert.ok(byId.messages.url.endsWith('/workbuddy/v1/messages'))
-  assert.ok(byId.responses.url.endsWith('/workbuddy/v1/responses'))
+  assert.equal(byId.mcp.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/mcp')
+  assert.equal(byId.mcp.path, '/workbuddy/mcp')
+  assert.equal(byId.media.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/media/models')
+  // No placeholder anywhere in the access view.
   assert.ok(!JSON.stringify(info.data).includes('<LAN-IP>'), 'access info has no <LAN-IP> placeholder')
   // The user enters the real LAN IPv4 once; every LAN address and copy text then shows it.
   const ipSaved = await p.sendFromPanel({ type: 'access.save', lanIp: '192.168.31.20' }, (m) => m.type === 'access' && m.data.lanIp === '192.168.31.20')
   assert.equal(ipSaved.data.lanIp, '192.168.31.20')
   assert.equal(ipSaved.data.lanOrigin, 'http://192.168.31.20:53111')
-  assert.equal(ipSaved.data.base.lan, '')
-  assert.deepEqual(ipSaved.data.endpoints.lan, [])
+  assert.equal(ipSaved.data.base.lan, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/v1')
+  const lanBy = Object.fromEntries(ipSaved.data.endpoints.lan.map((e) => [e.id, e]))
+  assert.equal(lanBy.models.url, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/v1/models')
+  assert.equal(lanBy.mcp.url, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/mcp')
   assert.equal(p.store.get('prefs').access.lanIp, '192.168.31.20')
   // Snapshot summary carries the real IP (no secret, no key); invalid IPs are refused.
   const snapIp = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
@@ -140,7 +171,7 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   assert.ok(json(viaBearer).data.some((m) => m.id === 'workbuddy:glm-5.3'))
   assert.equal((await req(p, '/u/v1/models', { headers: { 'x-api-key': key } })).status, 200)
   assert.equal((await req(p, '/u/' + key + '/v1/models')).status, 200)
-  assert.equal((await req(p, '/u/' + key + '/v1/models', { from: '192.168.1.50' })).status, 409)
+  assert.equal((await req(p, '/u/' + key + '/v1/models', { from: '192.168.1.50' })).status, 200)
   // Wrong path key is refused.
   assert.equal((await req(p, '/u/wrong-key-123/v1/models')).status, 401)
   // /health is public, including from the LAN without a key.
@@ -150,10 +181,10 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   const lanNoKey = await req(p, '/v1/models', { from: '192.168.1.50' })
   assert.equal(lanNoKey.status, 401)
   assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer wrong-key-123' } })).status, 401)
-  assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 409)
+  assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 200)
   // MCP from the LAN needs the key too.
   assert.equal((await req(p, '/mcp', { method: 'POST', body: '{}', from: '192.168.1.50' })).status, 401)
-  assert.equal((await req(p, '/u/mcp', { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + key } })).status, 410)
+  assert.equal((await req(p, '/u/mcp', { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + key } })).status, 400) // reaches MCP: invalid JSON-RPC envelope, not 401
   // Loopback callers (the Kettu provider / MCP server) keep working without a user key, as before.
   assert.equal((await req(p, '/v1/models', { from: '127.0.0.1' })).status, 200)
   assert.equal((await req(p, '/v1/models')).status, 200)
@@ -168,8 +199,7 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
     assert.equal((await req(p, path, { headers: { 'x-api-key': 'wrong-key-123' } })).status, 401)
     assert.equal((await req(p, path, { from: '127.0.0.1' })).status, 401, 'the fixed route always requires the key')
   }
-  assert.equal((await req(p,'/workbuddy/v1/models',{from:'192.168.1.50',headers:{'x-api-key':key}})).status,409)
-  const fixedModels = await req(p, '/workbuddy/v1/models', { from: '127.0.0.1', headers: { authorization: 'Bearer ' + key } })
+  const fixedModels = await req(p, '/workbuddy/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })
   assert.equal(fixedModels.status, 200)
   assert.equal(json(fixedModels).object, 'list')
   assert.ok(json(fixedModels).data.some((m) => m.id === 'workbuddy:glm-5.3'))
@@ -180,33 +210,141 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   assert.equal((await req(p, '/workbuddyx/v1/models')).status, 404)
   // MCP under the fixed path: key required, valid key reaches the MCP handler.
   assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50' })).status, 401)
-  assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 410)
+  assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 400)
   // /health stays public, also under /health after the secret path only.
   assert.equal((await req(p, '/workbuddy/health', { from: '192.168.1.50' })).status, 404)
   // The old `/u` route keeps working unchanged.
   assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer ' + key } })).status, 200)
 })
 
-for (const path of ['/u/v1/embeddings','/workbuddy/v1/audio/speech','/workbuddy/v1/media/models','/workbuddy/mcp']) {
-  test('retired ' + path + ' authenticates before returning unavailable', async () => {
-    const p = await boot()
-    const headers = { 'x-api-key':p.store.get('prefs').access.key }
-    assert.equal((await req(p,path)).status,401)
-    await assertRetiredService(p,path,{input:'private-data'},{headers})
-    assert.equal(p.store.has('media-tasks'),false)
+test('media endpoints work through the user-key route (mock upstream) and count usage like the loopback route', async () => {
+  const p = await boot({
+    open: async (url) => {
+      if (url.includes('/v2/embeddings')) {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 0, model: 'bge-m3', data: [{ embedding: [0.1, 0.2, 0.3] }], usage: { prompt_tokens: 5, total_tokens: 5 } }) }
+      }
+      if (url.includes('/agenttool/v1/tts')) {
+        return { status: 200, headers: { 'content-type': 'text/event-stream' }, body: 'event: audio\ndata: ' + Buffer.alloc(64, 1).toString('base64') + '\n\n' }
+      }
+      return apiResponse({})
+    },
+    read: async () => ({ data: '', done: true }),
   })
-}
+  const info = await p.sendFromPanel({ type: 'access.get' }, (m) => m.type === 'access')
+  const key = info.data.key
+  const auth = { authorization: 'Bearer ' + key }
+  const emb = await req(p, '/u/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['hello'] }), from: '192.168.1.50' })
+  assert.equal(emb.status, 200)
+  assert.equal(json(emb).object, 'list')
+  assert.deepEqual(json(emb).data[0].embedding, [0.1, 0.2, 0.3])
+  // The fixed `/workbuddy` path serves the same endpoints.
+  const embFixed = await req(p, '/workbuddy/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['fixed'] }), from: '192.168.1.50' })
+  assert.equal(embFixed.status, 200)
+  assert.deepEqual(json(embFixed).data[0].embedding, [0.1, 0.2, 0.3])
+  const modelsFixed = await req(p, '/workbuddy/v1/models', { headers: auth, from: '192.168.1.50' })
+  assert.equal(modelsFixed.status, 200)
+  const tts = await req(p, '/u/v1/audio/speech', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy-tts', input: '你好', response_format: 'wav' }), from: '192.168.1.50' })
+  assert.equal(tts.status, 200)
+  assert.equal(tts.headers['content-type'], 'audio/wav')
+  // Same endpoints through the path-key form.
+  const emb2 = await req(p, '/u/' + key + '/v1/embeddings', { method: 'POST', body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['again'] }) })
+  assert.equal(emb2.status, 200)
+  // Media endpoints refuse missing / wrong keys from the LAN.
+  assert.equal((await req(p, '/u/v1/embeddings', { method: 'POST', body: JSON.stringify({ model: 'bge-m3', input: ['x'] }), from: '192.168.1.50' })).status, 401)
+  // Usage / live rows: keyed requests are counted and the path stored has no key segment.
+  await p.waitFor(() => p.store.get('forward-live') && p.store.get('forward-live').filter((r) => r.state !== 'running').length >= 4)
+  const live = p.store.get('forward-live')
+  assert.ok(live.some((r) => r.kind === 'embedding' && r.state === 'done'))
+  assert.ok(live.some((r) => r.kind === 'tts' && r.state === 'done'))
+  assert.ok(!JSON.stringify(live).includes(key), 'the key never lands in live rows')
+  assert.ok(live.every((r) => !String(r.path || '').startsWith('/u/') && !String(r.path || '').startsWith('/workbuddy/')), 'live path has no /u or /workbuddy prefix')
+  const credit = p.store.get('credit-daily')
+  assert.ok(credit && credit.calls && credit.calls.total >= 4, 'keyed requests count toward usage: ' + JSON.stringify(credit))
+  assert.equal(credit.calls.byKind.embedding, 3)
+  assert.equal(credit.calls.byKind.tts, 1)
+  assert.equal(credit.tokens.byKind.embedding, 15)
+})
 
-for (const included of [true,false]) test('models and providers never resume media for old preference ' + included, async () => {
-  const p = await boot({prefs:{media:{models:included}}})
-  await assertRetired(p,{type:'prefs.save',prefs:{mediaCatalog:!included}})
-  assert.equal(p.store.get('prefs').media.models,included)
-  const list = json(await req(p,'/v1/models'))
-  assert.deepEqual(list.data.map(r=>r.id),['workbuddy:glm-5.3','workbuddy:gpt-5.5'])
-  assert.ok(list.data.every(r=>r.type==='chat'))
-  await p.sendFromPanel({type:'provider.refresh',site:'workbuddy'})
-  assert.deepEqual(p.providers.get('cn').models.map(m=>m.id), ['glm-5.3','gpt-5.5'])
-  assertLocalOnly(p)
+// ---- OpenAI-compatible /v1/models with media, speech, embedding ----------------
+
+test('GET /v1/models lists chat + catalogue image/video + fixed TTS/ASR/embedding models with type tags, toggled by prefs.media.models', async () => {
+  const p = await boot()
+  const answer = await req(p, '/v1/models')
+  assert.equal(answer.status, 200)
+  const body = json(answer)
+  assert.equal(body.object, 'list')
+  const byId = Object.fromEntries(body.data.map((m) => [m.id, m]))
+  for (const id of ['workbuddy:glm-5.3', 'workbuddy:gpt-5.5', 'workbuddy:hunyuan-image-alpha', 'workbuddy:hunyuan-image-alpha-edit', 'workbuddy:kling-video-v3', 'workbuddy:workbuddy-tts', 'workbuddy:workbuddy-transcribe', 'workbuddy:bge-m3']) {
+    assert.ok(byId[id], 'missing model ' + id)
+    assert.equal(byId[id].object, 'model')
+    assert.equal(byId[id].owned_by, 'workbuddy')
+  }
+  assert.equal(byId['workbuddy:glm-5.3'].type, 'chat')
+  assert.equal(byId['workbuddy:glm-5.3'].display_name, 'GLM-5.3')
+  assert.equal(byId['workbuddy:hunyuan-image-alpha'].type, 'image')
+  assert.deepEqual(byId['workbuddy:hunyuan-image-alpha'].capabilities, ['image'])
+  assert.equal(byId['workbuddy:hunyuan-image-alpha-edit'].type, 'image')
+  assert.equal(byId['workbuddy:kling-video-v3'].type, 'video')
+  assert.deepEqual(byId['workbuddy:kling-video-v3'].capabilities, ['video'])
+  assert.equal(byId['workbuddy:workbuddy-tts'].type, 'tts')
+  assert.equal(byId['workbuddy:workbuddy-transcribe'].type, 'asr')
+  assert.equal(byId['workbuddy:bge-m3'].type, 'embedding')
+  // Build-scoped lists that Kettu's "fetch models / test connection" reads for each injected provider.
+  const cn = json(await req(p, '/v1/cn/models'))
+  const cnIds = cn.data.map((m) => m.id)
+  for (const id of ['glm-5.3', 'gpt-5.5', 'hunyuan-image-alpha', 'hunyuan-image-alpha-edit', 'kling-video-v3', 'workbuddy-tts', 'workbuddy-transcribe', 'bge-m3']) assert.ok(cnIds.includes(id), 'fetch models on /v1/cn/models includes ' + id + ': ' + cnIds.join(','))
+  assert.ok(!cnIds.some((id) => id.startsWith('workbuddy:')), 'build-scoped list uses bare ids like the provider models')
+  assert.equal(cn.data.find((m) => m.id === 'kling-video-v3').type, 'video')
+  const intl = json(await req(p, '/v1/intl/models'))
+  assert.deepEqual(intl.data.filter((m) => m.type === 'chat'), [], 'no account for the international build: no chat models')
+  assert.deepEqual(intl.data, [])
+  // Via the user key route, the same list is served.
+  const info = await p.sendFromPanel({ type: 'access.get' }, (m) => m.type === 'access')
+  const keyed = json(await req(p, '/u/v1/models', { headers: { authorization: 'Bearer ' + info.data.key } }))
+  assert.ok(keyed.data.some((m) => m.id === 'workbuddy:kling-video-v3'))
+  const fixed = json(await req(p, '/workbuddy/v1/models', { headers: { authorization: 'Bearer ' + info.data.key } }))
+  assert.ok(fixed.data.some((m) => m.id === 'workbuddy:workbuddy-tts'))
+  // The media listing switch: off = chat models only; /v1/media/models keeps working.
+  await p.sendFromPanel({ type: 'prefs.save', scope: 'models', prefs: { mediaCatalog: false } }, (m) => m.type === 'snapshot' && m.data.settings.mediaCatalog === false)
+  const off = json(await req(p, '/v1/models'))
+  assert.deepEqual(off.data.map((m) => m.id), ['workbuddy:glm-5.3', 'workbuddy:gpt-5.5'])
+  const offCn = json(await req(p, '/v1/cn/models'))
+  assert.deepEqual(offCn.data.map((m) => m.id), ['glm-5.3', 'gpt-5.5'])
+  const media = json(await req(p, '/v1/media/models'))
+  assert.ok(media.data.some((m) => m.id === 'workbuddy:kling-video-v3'))
+  assert.ok(media.data.some((m) => m.id === 'workbuddy:workbuddy-tts'))
+  // Back on.
+  await p.sendFromPanel({ type: 'prefs.save', scope: 'models', prefs: { mediaCatalog: true } }, (m) => m.type === 'snapshot' && m.data.settings.mediaCatalog === true)
+  assert.ok(json(await req(p, '/v1/models')).data.some((m) => m.type === 'video'))
+})
+
+test('provider injection and refresh keep chat models but the provider model-list endpoint includes media models', async () => {
+  const account = makeAccount()
+  const p = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalogFetch() })
+  await p.waitFor(() => p.providers.has('cn'))
+  await p.settle()
+  // Kettu's providers.register keeps the chat-only model list (0.4.24 design); its baseUrl is the OpenAI-compatible base.
+  const provider = p.providers.get('cn')
+  assert.equal(provider.protocol, 'chat')
+  assert.equal(provider.baseUrl, 'http://127.0.0.1:53111/secret-relay-token/v1/cn')
+  assert.deepEqual(provider.models.map((m) => m.id), ['glm-5.3', 'gpt-5.5'])
+  // "Fetch models" on that provider reads <baseUrl>/models = /v1/cn/models (loopback, no user key needed).
+  const fetched = json(await req(p, '/v1/cn/models', { from: '127.0.0.1' }))
+  const types = Object.fromEntries(fetched.data.map((m) => [m.id, m.type]))
+  assert.equal(types['glm-5.3'], 'chat')
+  assert.equal(types['hunyuan-image-alpha'], 'image')
+  assert.equal(types['hunyuan-image-alpha-edit'], 'image')
+  assert.equal(types['kling-video-v3'], 'video')
+  assert.equal(types['workbuddy-tts'], 'tts')
+  assert.equal(types['workbuddy-transcribe'], 'asr')
+  assert.equal(types['bge-m3'], 'embedding')
+  // Refreshing the catalogue from the panel keeps the same complete list available to "fetch models".
+  const refreshed = await p.sendFromPanel({ type: 'provider.refresh', site: 'workbuddy' }, (m) => m.type === 'toast')
+  assert.equal(refreshed.tone, 'ok')
+  assert.ok(json(await req(p, '/v1/cn/models')).data.some((m) => m.type === 'video'))
+  const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.ok(snap.data.providers.workbuddy.media.some((m) => m.id === 'kling-video-v3'))
+  assert.equal(snap.data.providers.workbuddy.services.length, 3)
 })
 
 // ---- secrets: key and listener secret never reach logs, live rows, provider state, status ----
@@ -240,7 +378,7 @@ test('logs, status output, live rows and provider state never contain the user k
 
 // ---- manifest + clipboard -------------------------------------------------------
 
-test('manifest declares system.clipboard for LAN access copy and the about texts describe LAN access, the editable key and retired media services', () => {
+test('manifest declares system.clipboard for LAN access copy and the about texts describe LAN access, the editable key and OpenAI-compatible media models', () => {
   assert.ok(ext.permissions.includes('system.clipboard'), 'system.clipboard permission declared')
   for (const locale of ['zh-CN', 'en']) {
     const about = manifest.locales[locale].about
@@ -269,10 +407,11 @@ test('access.copy writes the server-built key / base / endpoint / auth text to t
   assert.equal(await copy({ kind: 'base', host: 'lan' }), undefined)
   assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'videos' }), undefined)
   await p.sendFromPanel({ type: 'access.save', lanIp: '10.0.0.7' }, (m) => m.type === 'access' && m.data.lanIp === '10.0.0.7')
-  assert.equal(await copy({kind:'base',host:'lan'}),undefined)
-  for (const id of ['models','videos','chat']) assert.equal(await copy({kind:'endpoint',host:'lan',id}),undefined)
-  for (const id of ['tts','mcp','images']) assert.equal(await copy({kind:'endpoint',host:'loopback',id}),undefined)
-  assert.equal(await copy({kind:'endpoint',host:'loopback',id:'chat'}),'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/chat/completions')
+  assert.equal(await copy({ kind: 'base', host: 'lan' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1')
+  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'videos' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1/videos')
+  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'models' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1/models')
+  assert.equal(await copy({ kind: 'endpoint', host: 'loopback', id: 'tts' }), 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/audio/speech')
+  assert.equal(await copy({ kind: 'endpoint', host: 'loopback', id: 'mcp' }), 'http://127.0.0.1:53111/secret-relay-token/workbuddy/mcp')
   assert.equal(await copy({ kind: 'unknown' }), undefined)
   // A clipboard failure is reported, not thrown.
   const failing = await boot({ clipboardFail: true })

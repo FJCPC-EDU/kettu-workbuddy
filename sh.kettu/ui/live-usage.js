@@ -1,5 +1,5 @@
-// kettu-workbuddy — session side panel: "CodeBuddy live usage".
-// A narrow companion to the full CodeBuddy panel (panel.js), built for the session's
+// kettu-workbuddy — session side panel: "WorkBuddy live usage".
+// A narrow companion to the full WorkBuddy panel (panel.js), built for the session's
 // side panel (about 300–420 px wide): today's credits with an hourly bar chart,
 // KPI cards, a model / account breakdown (donut + bars) and a live request stream
 // with status filters, auto-following the newest request. It speaks the same
@@ -9,7 +9,7 @@
 
 const STR = {
   zh: {
-    title: 'CodeBuddy 实时用量',
+    title: 'WorkBuddy 实时用量',
     headlineNone: '未添加账号',
     headlineReady: '{alive}/{total} 个账号可用',
     headlineIdle: '转发未启动',
@@ -39,7 +39,7 @@ const STR = {
     cardTokenCache: '缓存 {n}',
     cardAccounts: '账号',
     cardAccountsSub: '可路由 {n}',
-    cardAccountsSubBlocked: '{n} 个待登录',
+    cardAccountsSubBlocked: '{n} 个受限 / 过期',
     relayOn: '转发 :{port}',
     relayOff: '转发未启动',
     viewModels: '模型',
@@ -47,7 +47,7 @@ const STR = {
     secUsage: '用量分布',
     secUsageNote: '最近 {n} 条',
     usageEmpty: '最近没有成功的转发记录',
-    usageEmptyDesc: '向 CodeBuddy 模型发送对话后，这里会显示模型与账号的用量分布。',
+    usageEmptyDesc: '向 WorkBuddy 模型发送对话后，这里会显示模型与账号的用量分布。',
     usageTokensOnly: '按 Tokens 排序（积分未返回）',
     rankAccountsNote: '成功 / 失败 按调用次数占比',
     donutCredits: '积分',
@@ -62,8 +62,8 @@ const STR = {
     secStream: '最近请求',
     secStreamNote: '自动跟随最新',
     streamEmpty: '还没有请求记录',
-    streamEmptyDesc: '向 CodeBuddy 模型发送对话后，这里会实时显示每条转发。',
-    streamMore: '显示最近 {shown} / {total} 条（完整记录在左侧 CodeBuddy 面板的「实时」页）',
+    streamEmptyDesc: '向 WorkBuddy 模型发送对话后，这里会实时显示每条转发。',
+    streamMore: '显示最近 {shown} / {total} 条（完整记录在左侧 WorkBuddy 面板的「实时」页）',
     streamMoreShort: '仅显示最近 {shown} / {total} 条',
     filterAll: '全部',
     filterDone: '成功',
@@ -99,7 +99,7 @@ const STR = {
     limitBad: '请输入 50–2000',
   },
   en: {
-    title: 'CodeBuddy Live Usage',
+    title: 'WorkBuddy Live Usage',
     headlineNone: 'No account yet',
     headlineReady: '{alive}/{total} accounts ready',
     headlineIdle: 'Relay not running',
@@ -137,7 +137,7 @@ const STR = {
     secUsage: 'Usage breakdown',
     secUsageNote: 'last {n}',
     usageEmpty: 'No successful relays recently',
-    usageEmptyDesc: 'Send a chat to a CodeBuddy model to see the model and account breakdown here.',
+    usageEmptyDesc: 'Send a chat to a WorkBuddy model to see the model and account breakdown here.',
     usageTokensOnly: 'Sorted by tokens (credits not returned)',
     rankAccountsNote: 'ok / failed by call count',
     donutCredits: 'credits',
@@ -152,8 +152,8 @@ const STR = {
     secStream: 'Recent requests',
     secStreamNote: 'following latest',
     streamEmpty: 'No requests yet',
-    streamEmptyDesc: 'Send a chat to a CodeBuddy model and each relay shows up here live.',
-    streamMore: 'Showing latest {shown} of {total} (full history in the CodeBuddy panel Live tab)',
+    streamEmptyDesc: 'Send a chat to a WorkBuddy model and each relay shows up here live.',
+    streamMore: 'Showing latest {shown} of {total} (full history in the WorkBuddy panel Live tab)',
     streamMoreShort: 'Latest {shown} of {total} shown',
     filterAll: 'All',
     filterDone: 'Done',

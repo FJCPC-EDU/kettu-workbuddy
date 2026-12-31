@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
-import { loadPlugin, loadCodeBuddy, cliDelivered, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 import { createFakeClock, createFakeDocument, createFakeHost } from './ui-dom.mjs'
 
 const json = (a) => JSON.parse(a.body)
@@ -14,16 +14,18 @@ const HOUR = 3600000
 
 async function bootRoute(opts = {}) {
   const accounts = opts.accounts || [makeAccount({ id: 'a0', uid: 'u0', name: '账号0', credits: { total: 19, at: NOW } }), makeAccount({ id: 'a1', uid: 'u1', name: '账号1', credits: { total: 20, at: NOW } })]
-  const p = loadCodeBuddy({
+  const p = loadPlugin({
     now: opts.now === undefined ? NOW : opts.now,
     storage: { ...storageWithAccounts(accounts), ...(opts.storage || {}) },
     prefs: { registerProviders: false, routing: { mode: opts.mode || 'order', ...(opts.routing || {}) } },
-    cli: { open: ({uid}) => { (opts.hits || []).push({uid}) } },
+    fetch: async () => apiResponse({}),
+    open: async (url, init) => { (opts.hits || []).push({ url, uid: init && init.headers ? init.headers['X-User-Id'] : '' }); return { status: 200, handle: 'up' } },
+    read: async () => ({ data: 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } }) + '\n\ndata: [DONE]\n\n', done: true }),
   })
   await p.settle()
   return p
 }
-const chatReq = (id) => ({ from:'127.0.0.1', id: 'r-' + id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hi ' + id }] }) })
+const chatReq = (id) => ({ id: 'r-' + id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hi ' + id }] }) })
 const liveRows = async (p) => { await p.emit('ui.message', { view: 'panel', frame: 'f', message: { type: 'live.poll' } }); return p.posted.filter((x) => x.to?.frame === 'f' && x.message.type === 'live').at(-1).message.rows }
 
 test('balance reserve: 19 credits is skipped with balance-reserve, 20 is routed; skips carry the reason', async () => {
@@ -55,23 +57,18 @@ test('balance reserve: 19.99 is skipped, 20 exactly routes; across modes the sam
   }
 })
 
-test('balance reserve: API-key accounts cannot fill in for a verified login, multi-account routes only to >= 20', async () => {
+test('balance reserve: API-key accounts (no balance data) are unaffected, multi-account routes only to >= 20', async () => {
   const low = makeAccount({ id: 'low', uid: 'u-low', name: '低余额', credits: { total: 5, at: NOW } })
   const ok = makeAccount({ id: 'ok', uid: 'u-ok', name: '够余额', credits: { total: 50, at: NOW } })
   const keyAcc = makeAccount({ id: 'key', uid: 'u-key', name: 'Key号', source: 'key', key: 'ck_test_key_1234567890', access: 'ck_test_key_1234567890', refresh: '' })
   const hits = []
   const p = await bootRoute({ accounts: [low, ok, keyAcc], hits, mode: 'rotate' })
-  for (let i = 0; i < 4; i++) {
-    const req=chatReq('m'+i)
-    assert.equal((await p.emit('network.request', req))[0].status,200)
-    await cliDelivered(p,req.id)
-  }
-  assert.equal(hits.some(h=>h.uid==='u-key'),false)
+  for (let i = 0; i < 4; i++) assert.equal((await p.emit('network.request', chatReq('m' + i)))[0].status, 200)
   assert.ok(!hits.some((h) => h.uid === 'u-low'), 'the account under 20 is never routed to')
   assert.ok(hits.some((h) => h.uid === 'u-ok'))
-  // A saved API key is not a CLI grant.
+  // Only the API-key account (no credits field) routes normally.
   const p2 = await bootRoute({ accounts: [keyAcc], mode: 'order' })
-  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 409)
+  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 200)
 })
 
 test('balance reserve: panel card and routing account row show the reserve hint under 20 and hide it at 20+; i18n in zh and en', () => {
@@ -99,7 +96,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   vm.createContext(sandbox); vm.runInContext(panel, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }
   const now = NOW
-  const acc = (id, total, extra) => Object.assign({ id, codebuddy: {enabled:true,status:'ready'}, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: '', routingBlocks: [], modelLimits: [] }, extra || {})
+  const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: '', routingBlocks: [], modelLimits: [] }, extra || {})
   const snap = {
     type: 'snapshot', data: {
       version: '0.5.1', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200,
@@ -109,7 +106,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
       accounts: [
         acc('low', 19.5),
         acc('ok', 20),
-        acc('exp', 5, {codebuddy:{enabled:false,status:'login'}, expired: true, expiredReason: '登录已过期' }),
+        acc('exp', 5, { expired: true, expiredReason: '登录已过期' }),
         acc('key', null, { isKey: true, keyTail: '1234', credits: null }),
       ],
       logins: [], job: null, log: [],
@@ -132,19 +129,16 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   assert.ok(!textOf(byCard['账号exp']).includes('预留 20 积分'), 'expired account shows expired, not the reserve hint')
   assert.ok(!textOf(byCard['账号key']).includes('预留 20 积分'), 'API-key account has no balance reserve hint')
   // Routing view row shows the same badge under 20, not for 20.
-  doc.getElementById('tab-provider').click()
   const provider = doc.getElementById('panel-provider')
   const rows = provider.querySelectorAll('.route-account')
-  assert.equal(rows.length, 2)
-  assert.doesNotMatch(textOf(provider),/账号exp|账号key/)
-  assert.ok(textOf(rows[0]).includes('预留 20 积分 · 已暂停路由') && textOf(rows[0]).includes('账号low'))
+  assert.equal(rows.length, 4)
+  assert.ok(textOf(rows[0]).includes('预留 20 积分 · 已暂停路由') && textOf(rows[0]).includes('余额 19.5'))
   assert.ok(!textOf(rows[1]).includes('预留 20 积分'))
   // English locale text.
-  doc.getElementById('tab-accounts').click()
   host.setLocale('en'); clock.advance(80)
   const enText = textOf(doc.getElementById('panel-accounts'))
   assert.ok(enText.includes('Reserved 20 credits · routing paused'), 'en badge rendered')
-  assert.equal(host.requests('account.refresh').length, 0)
+  assert.ok(!('balance-reserve' in {}))
 })
 
 // ---- 20-credit reserve / fixed path: status output, copy, about --------------------------
@@ -166,7 +160,7 @@ test('access summary keeps the real LAN IP and fixed prefix without secrets; abo
 
 test('fixed /workbuddy path never leaks the listener secret or user key into logs / live rows / snapshot', async () => {
   const p = loadPlugin({ storage: storageWithAccounts([makeAccount()]), fetch: async (url) => pathOf(url) === '/v3/config' ? apiResponse({ agents: [{ name: 'cli', models: ['glm-5.3'] }], models: [{ id: 'glm-5.3', name: 'GLM-5.3' }] }) : apiResponse({}) })
-  await p.waitFor(() => p.listeners.has('CodeBuddy models'))
+  await p.waitFor(() => p.listeners.has('WorkBuddy models'))
   await p.settle()
   await p.waitFor(() => p.store.get('prefs')?.access?.key)
   const key = p.store.get('prefs').access.key
@@ -185,8 +179,8 @@ test('fixed /workbuddy path never leaks the listener secret or user key into log
   assert.ok(!rest.includes(key))
   const logs = JSON.stringify(p.store.get('log') || [])
   assert.ok(!logs.includes('secret-relay-token'))
-  // The LAN address cannot be used for models even with a valid local key.
+  // A LAN copy uses the real IP and the fixed path.
   const before = p.clipboard.length
-  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, (m) => m.type === 'error')
-  assert.equal(p.clipboard.length,before)
+  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, (m) => m.type === 'toast')
+  assert.equal(p.clipboard[before], 'http://192.168.77.9:53111/secret-relay-token/workbuddy/v1')
 })

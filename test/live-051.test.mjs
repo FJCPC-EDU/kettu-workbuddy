@@ -4,11 +4,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadPlugin, loadCodeBuddy, cliEnd, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const HOST_CALL_LIMIT = 1000000 // simulated host cap: JSON of one kettu.call's args
 const STORE_BUDGET = 900000
-const chat = { from: '127.0.0.1', id: 'req-1', method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hi' }], stream: true }) }
+const sse = 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15, credits_used: 0.25 } }) + '\n\ndata: [DONE]\n\n'
+const chat = { id: 'req-1', method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'hi' }], stream: true }) }
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8')
 
 /** A persisted-row-shaped record like the ones a real install had (~1.3 KB each). */
@@ -53,9 +54,12 @@ function liveRow(i, now, extra = {}) {
 }
 
 async function boot(opts = {}) {
-  const p = loadCodeBuddy({
-    timerDelay: ms => ms === 60 ? 5 : undefined,
-    cli: { answer: () => [{ text: 'OK' }, cliEnd(12,3)] },
+  const p = loadPlugin({
+    storage: storageWithAccounts([makeAccount()]),
+    prefs: { registerProviders: false, autoCheckin: false, ...(opts.prefs || {}) },
+    fetch: async () => apiResponse({}),
+    open: async () => ({ status: 200, handle: 'up' }),
+    read: async () => ({ data: sse, done: true }),
     ...opts,
   })
   const orig = p.kettu.call
@@ -277,17 +281,17 @@ test('a failing forward-live write backs off exponentially across forward stages
   assert.equal(stat.forwardFails, failedBeforeClear, 'live.clear is a single forced write, not a retry')
 })
 
-test('0.5.20 manifest version and about limits', async () => {
+test('0.5.15 manifest version and about limits', async () => {
   const { readFileSync } = await import('node:fs')
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.5.20')
-  assert.equal(pkg.version, '0.5.20')
+  assert.equal(manifest.version, '0.5.15')
+  assert.equal(pkg.version, '0.5.15')
   for (const locale of ['zh-CN', 'en']) {
     assert.ok(manifest.locales[locale].about.length <= 4000, locale + ' about length ' + manifest.locales[locale].about.length)
   }
   const raw = readFileSync(new URL('../sh.kettu/main.js', import.meta.url), 'utf8')
-  assert.ok(raw.includes("const WB_VERSION = '0.5.20'"))
+  assert.ok(raw.includes("const WB_VERSION = '0.5.15'"))
 })
 
 

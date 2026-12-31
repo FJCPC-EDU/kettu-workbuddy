@@ -92,17 +92,17 @@ function loadWithNative(opts = {}) {
 async function boot(opts = {}) {
   const h = loadWithNative(opts)
   const p = h.p
-  await p.waitFor(() => p.listeners.has('CodeBuddy models'))
+  await p.waitFor(() => p.listeners.has('WorkBuddy models'))
   await p.settle()
   await p.waitFor(() => p.store.get('prefs') && p.store.get('prefs').access && p.store.get('prefs').access.key)
   // Wait for the boot-time detection (or its failure) so tests start from a settled state.
-  await p.waitFor(() => p.store.get('native-state') || h.native.startFail || h.native.silent || opts.hooks?.nativeUnavailable, 1500)
+  await p.waitFor(() => p.store.get('native-state') || native.startFail || native.silent, 400).catch(() => {})
   await p.settle()
   return h
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.20')
+  assert.equal(manifest.version, '0.5.15')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -121,7 +121,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.20')
+  assert.equal(pkg.version, '0.5.15')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -149,12 +149,10 @@ test('auto LAN IP: access.get exposes detected IP + adapter list; adapter switch
   assert.equal(info.data.lanIp, '192.168.50.8')
   assert.equal(info.data.lanIpSource, 'native')
   assert.deepEqual(info.data.lanIps, ['192.168.50.8', '10.0.0.5'])
-  assert.equal(info.data.base.lan, '')
-  assert.deepEqual(info.data.endpoints.lan, [])
+  assert.equal(info.data.base.lan, 'http://192.168.50.8:53111/secret-relay-token/workbuddy/v1')
   const picked = await p.sendFromPanel({ type: 'access.save', lanIp: '10.0.0.5' }, (m) => m.type === 'access' && m.data.lanIp === '10.0.0.5')
   assert.equal(picked.data.lanIpSource, 'manual')
-  assert.equal(picked.data.base.lan, '')
-  assert.equal(picked.data.lanOrigin,'http://10.0.0.5:53111')
+  assert.equal(picked.data.base.lan, 'http://10.0.0.5:53111/secret-relay-token/workbuddy/v1')
   const auto = await p.sendFromPanel({ type: 'access.save', auto: true }, (m) => m.type === 'access' && m.data.lanIp === '192.168.50.8')
   assert.equal(auto.data.lanIpSource, 'native')
   native.info = Object.assign({}, native.info, { primary: '192.168.77.7', lanIps: [{ ip: '192.168.77.7', mask: '255.255.255.0', ifName: 'Ethernet', ifIndex: 0 }] })
@@ -180,17 +178,17 @@ test('fixed-address proxy: binds the LAN IPv4 + loopback on the listener port on
   assert.ok(!starts.some((c) => c.listen === '127.0.0.1:53111'), 'the loopback port stays with Kettu\'s listener; the companion binds only the LAN address')
   const info = await p.sendFromPanel({ type: 'access.get' }, (m) => m.type === 'access')
   assert.equal(info.data.fixed.active, true)
-  assert.equal(info.data.fixed.lan, 'http://192.168.50.8:53111/health')
+  assert.equal(info.data.fixed.lan, 'http://192.168.50.8:53111/workbuddy/v1')
   assert.equal(info.data.fixed.loopback, '')
-  assert.equal(info.data.base.lan, '', 'never publish the listener secret on a LAN URL')
+  assert.equal(info.data.base.lan, 'http://192.168.50.8:53111/secret-relay-token/workbuddy/v1', 'legacy listener base unchanged')
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.access.reverse.active, true)
   assert.ok(!JSON.stringify(snap.data).includes('secret-relay-token'), 'proxy state in the snapshot has no secret')
   const fixedChat = info.data.fixedEndpoints.lan.find((r) => r.id === 'chat')
-  assert.equal(fixedChat,undefined)
+  assert.equal(fixedChat.url, 'http://192.168.50.8:53111/workbuddy/v1/chat/completions')
   const before = p.clipboard.length
   await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'fixed' }, (m) => m.type === 'toast')
-  assert.equal(p.clipboard[before], 'http://192.168.50.8:53111/health')
+  assert.equal(p.clipboard[before], 'http://192.168.50.8:53111/workbuddy/v1')
   const prevStarts = native.reverseCalls.filter((c) => c.type === 'reverse').length
   await p.sendFromPanel({ type: 'access.save', lanIp: '10.0.0.5' }, (m) => m.type === 'snapshot' && m.data.access.lanIp === '10.0.0.5')
   await p.waitFor(() => native.reverseCalls.some((c) => c.type === 'reverse' && c.listen === '10.0.0.5:53111'))
@@ -217,15 +215,15 @@ test('fixed-address source restore: a request carrying the listener secret heade
   // on loopback the script cannot tell whether Kettu itself injected the headers, so the
   // end-to-end authorization of a proxied LAN request is covered by the Go proxy test
   // (X-WB-Relay-Secret + X-Real-IP) and by wbAccessResolve's from handling in access-0425.
-  const req = async (path, headers, from) => (await p.emit('network.request', { id: 'r-' + Math.random().toString(36).slice(2), listener: 'CodeBuddy models', method: 'GET', path, headers: headers || {}, from }))[0]
-  assert.equal((await req('/workbuddy/v1/models', Object.assign({}, proxied, { authorization: 'Bearer ' + key }), '192.168.50.99')).status, 409)
+  const req = async (path, headers, from) => (await p.emit('network.request', { id: 'r-' + Math.random().toString(36).slice(2), listener: 'WorkBuddy models', method: 'GET', path, headers: headers || {}, from }))[0]
+  assert.equal((await req('/workbuddy/v1/models', Object.assign({}, proxied, { authorization: 'Bearer ' + key }), '192.168.50.99')).status, 200)
   assert.equal((await req('/workbuddy/v1/models', Object.assign({}, proxied, { authorization: 'Bearer wrong-key-123' }), '192.168.50.99')).status, 401)
-  assert.equal((await req('/workbuddy/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 409)
-  assert.equal((await req('/workbuddy/v1/models', { 'x-api-key': key }, '192.168.50.99')).status, 409)
+  assert.equal((await req('/workbuddy/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 200)
+  assert.equal((await req('/workbuddy/v1/models', { 'x-api-key': key }, '192.168.50.99')).status, 200)
   assert.equal((await req('/workbuddy/v1/models', { authorization: 'Bearer ' + key }, '127.0.0.1')).status, 200)
-  assert.equal((await req('/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 409)
+  assert.equal((await req('/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 200)
   assert.equal((await req('/v1/models', {}, '192.168.50.99')).status, 401, 'LAN source on raw /v1 needs the key')
-  assert.equal((await req('/u/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 409, 'legacy /u cannot grant LAN access')
+  assert.equal((await req('/u/v1/models', { authorization: 'Bearer ' + key }, '192.168.50.99')).status, 200, 'legacy /u route still works')
   assert.equal((await req('/health', {}, '192.168.50.99')).status, 200)
 })
 
@@ -279,10 +277,10 @@ test('tier 2 degradation: when native.start fails (no program / older Kettu) LAN
   assert.equal(snap.data.access.lanIps.length, 0)
   assert.equal(snap.data.native.running, false)
   assert.equal(native.reverseCalls.length, 0, 'no proxy without the companion')
-  const [ans] = await p.emit('network.request', { id: 'deg-1', from:'127.0.0.1', listener: 'CodeBuddy models', method: 'GET', path: '/v1/models' })
+  const [ans] = await p.emit('network.request', { id: 'deg-1', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' })
   assert.equal(ans.status, 200)
   await p.sendFromPanel({ type: 'access.detect' }, (m) => m.type === 'toast' && /未读到局域网 IP/.test(m.message || ''))
-  await p.sendFromPanel({ type: 'account.importPath', path: 'C:/tmp/x.json' }, (m) => m.type === 'error' && /停用/.test(m.message || ''))
+  await p.sendFromPanel({ type: 'account.importPath', path: 'C:/tmp/x.json' }, (m) => m.type === 'error' && /无法读取账号文件/.test(m.message || ''))
 })
 
 test('tier 2 degradation: the harness hook nativeUnavailable skips native.start entirely', async () => {
@@ -308,37 +306,37 @@ test('silent companion: runs but never says hello -> degrades and is not started
   assert.equal(native.starts, starts, 'silent companion is not started again in a loop')
 })
 
-test('importPath: the companion cannot read a local account export file; tokens never reach logs or messages', async () => {
+test('importPath: the companion reads a local account export file; tokens never reach logs or messages', async () => {
   const native = fakeNative()
   const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1LTEifQ.sig'
   const exportText = JSON.stringify({ accounts: [{ site: 'workbuddy', name: 'NAS账号', uid: 'u-2001', access: jwt, refresh: 'refresh-secret-value-123456', expires: Date.now() + 86400000 }] })
   native.importResult = { path: 'C:/fixtures/wb-accounts.json', name: 'wb-accounts.json', size: exportText.length, text: exportText }
   const { p } = await boot({ native })
-  const reply = await p.sendFromPanel({ type:'account.importPath',path:native.importResult.path }, m => m.type==='error')
-  assert.match(reply.message,/停用/)
-  assert.deepEqual(native.importCalls,[])
+  const reply = await p.sendFromPanel({ type: 'account.importPath', path: 'C:/fixtures/wb-accounts.json' }, (m) => m.type === 'toast' && m.tone === 'ok')
+  assert.match(reply.message, /导入/)
+  assert.equal(native.importCalls.length, 1)
+  assert.equal(native.importCalls[0].path, 'C:/fixtures/wb-accounts.json')
+  assert.equal(native.importCalls[0].maxBytes, 2 * 1024 * 1024)
   const accounts = await p.exports.accounts()
-  assert.doesNotMatch(accounts,/NAS账号/)
+  assert.match(accounts, /NAS账号/)
   assert.ok(!accounts.includes(jwt), 'tokens never in tool output')
   const logs = JSON.stringify(p.store.get('log') || [])
   assert.ok(!logs.includes(jwt) && !logs.includes('refresh-secret-value-123456'), 'tokens never in logs')
   const posted = JSON.stringify(p.posted.map((x) => x.message))
   assert.ok(!posted.includes(jwt), 'tokens never in panel messages')
   const err = await p.sendFromPanel({ type: 'account.importPath', path: '' }, (m) => m.type === 'error')
-  assert.match(err.message, /停用/)
+  assert.match(err.message, /请选择/)
 })
 
-test('only settings exposes the detected health URL when the LAN preference is enabled', async () => {
+test('status output mentions the auto-detected LAN IP and fixed address when LAN access is on', async () => {
   const { p, native } = await boot({ prefs: { registerProviders: false, access: { lan: true, key: '' } } })
   await p.waitFor(() => p.store.get('native-state') && p.store.get('native-state').net)
   await p.waitFor(() => native.reverseCalls.some((c) => c.type === 'reverse' && c.listen === '192.168.50.8:53111'), 3000)
   await p.settle()
-  const text=await p.exports.status()
-  assert.match(text,/CodeBuddy/)
-  assert.doesNotMatch(text,/192\.168|secret-relay-token|workbuddy\/v1/)
-  const {data}=await p.sendFromPanel({type:'access.get'},m=>m.type==='access')
-  assert.equal(data.fixed.lan,'http://192.168.50.8:53111/health')
-  assert.deepEqual(data.fixedEndpoints.lan,[])
+  let text = await p.exports.status()
+  for (let i = 0; i < 20 && !/固定地址/.test(text); i++) { await p.settle(); text = await p.exports.status() }
+  assert.match(text, /局域网访问开启：本机局域网 IP 192\.168\.50\.8（自动读取）/)
+  assert.match(text, /固定地址 http:\/\/192\.168\.50\.8:53111\/workbuddy\/v1/)
 })
 
 test('panel UI: LAN block shows companion status, detected-IP chips (switch + detect) and the fixed-address URL/endpoint tab', async () => {
@@ -364,18 +362,17 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
     reverse: { wanted: true, active: true, mode: 'lan', listen: '192.168.50.8:57675', port: 57675, event: 'listening', error: '' },
     key: 'wk-0123456789abcdef0123456789abcdef', authHeader: 'Authorization: Bearer ' + 'wk-0123456789abcdef0123456789abcdef',
     base: { loopback: 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', lan: 'http://192.168.50.8:57675/secret-relay-token/workbuddy/v1' },
-    fixed: { active: true, port: 57675, loopback: '', lan: 'http://192.168.50.8:57675/health', error: '' },
+    fixed: { active: true, port: 57675, loopback: '', lan: 'http://192.168.50.8:57675/workbuddy/v1', error: '' },
     endpoints: { loopback: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }], lan: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://192.168.50.8:57675/secret-relay-token/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }] },
     fixedEndpoints: { loopback: [], lan: [{ id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: 'http://192.168.50.8:57675/workbuddy/v1/chat/completions', zh: '聊天', en: 'Chat' }] },
   }
   const snap = { type: 'snapshot', data: { version: '0.5.3', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200, creditUsage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, byAccount: {} }, usage: { day: '2026-12-27', total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] }, mcp: { name: 'workbuddy-media', registered: true, error: '' }, access, native: access.native, accounts: [], logins: [], job: null, log: [], providers: { workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' }, 'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' } }, taskList: { accounts: [] }, settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true, routing: { mode: 'smart', accounts: {}, manual: {} } }, relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' }, schedule: { nextCheckin: null }, actions: [], sites: [] } }
   host.emit(snap); clock.advance(80)
-  doc.getElementById('tab-settings').click()
   host.emit({ type: 'access', data: access }); clock.advance(80)
   const settings = doc.getElementById('panel-settings')
   const text = textOf(settings)
-  for (const piece of ['原生伴随程序', '运行中（版本 0.5.3）', '主机 fixture-host', '本机局域网 IP · 自动读取', '重新探测', '192.168.50.8', '10.0.0.5', '局域网健康检查', 'http://192.168.50.8:57675/health']) assert.ok(text.includes(piece), 'settings shows ' + piece + ' :: ' + text.slice(0, 300))
-  assert.ok(text.includes('http://192.168.50.8:57675/health'), 'LAN base uses the fixed no-random address')
+  for (const piece of ['原生伴随程序', '运行中（版本 0.5.3）', '主机 fixture-host', '本机局域网 IP · 自动读取', '重新探测', '192.168.50.8', '10.0.0.5', '固定地址（无随机段）', 'http://192.168.50.8:57675/workbuddy/v1']) assert.ok(text.includes(piece), 'settings shows ' + piece + ' :: ' + text.slice(0, 300))
+  assert.ok(text.includes('http://192.168.50.8:57675/workbuddy/v1'), 'LAN base uses the fixed no-random address')
   assert.ok(text.includes('http://127.0.0.1:57675/secret-relay-token/workbuddy/v1') || !text.includes('secret-relay-token'), 'legacy loopback base still available for compatibility')
   // Clicking an adapter chip saves it as the LAN IP.
   host.clearPosted()
@@ -392,11 +389,16 @@ test('panel UI: LAN block shows companion status, detected-IP chips (switch + de
   detect.click()
   assert.deepEqual(host.requests('access.detect'), [{ type: 'access.detect' }])
   host.emit({ type: 'access', data: access }); clock.advance(80)
-  const current = doc.getElementById('panel-settings')
-  assert.equal(current.querySelectorAll('.access-ep').length,1)
-  assert.doesNotMatch(textOf(current), /192\.168\.50\.8:57675\/workbuddy/)
-  assert.match(textOf(current), /127\.0\.0\.1:57675\/secret-relay-token\/workbuddy\/v1\/chat/)
+  // Switch the endpoint table to the fixed host: URLs have no random segment.
+  host.clearPosted()
+  const fixedTab = doc.getElementById('panel-settings').querySelectorAll('button').find((b) => (b.getAttribute('data-host') || '') === 'fixed')
+  assert.ok(fixedTab, 'fixed address host tab rendered')
+  fixedTab.click(); clock.advance(80)
+  const fixedText = textOf(doc.getElementById('panel-settings'))
+  assert.ok(fixedText.includes('http://192.168.50.8:57675/workbuddy/v1/chat/completions'), 'fixed endpoint URL shown')
+  assert.ok(!fixedText.includes('secret-relay-token/workbuddy/v1/chat/completions'), 'no listener secret in the fixed table')
 })
+
 
 test('W15 wake refreshes stale adapters, changes the bound address, and does not restart a stopped/down companion', async () => {
   const native = fakeNative()

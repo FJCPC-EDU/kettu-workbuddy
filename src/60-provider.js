@@ -1,19 +1,44 @@
-// Existing Kettu registrations keep their IDs and listener URLs. Only a
-// model catalogue from a verified CLI login can populate the model picker.
+// kettu-workbuddy — registers WorkBuddy as a Kettu model provider through the
+// local relay (providers.register).
+// Install time: the provider is registered straight away with a placeholder
+// model so Kettu already lists WorkBuddy. After a sign-in the real model
+// catalogue is written (only the models the user ticked in the panel). All
+// options live in plugin storage (`prefs`), edited from the WorkBuddy panel;
+// the hidden default `relay_origin` setting lets Kettu allow the loopback
+// provider URL without asking the user to edit any address.
+
 'use strict'
 
 const WB_PROVIDER_STATE_KEY = 'providers'
 const WB_PREFS_KEY = 'prefs'
-// Read model metadata from the verified CLI login. A failed attempt is
-// retried on the same schedule, never once per background wake.
+// The model catalogue is re-read from /v3/config every 60 minutes, measured from the
+// last attempt (success or failure). Failed attempts are retried on the same schedule,
+// never once per background wake.
 const WB_CATALOG_TTL_MS = 60 * 60 * 1000
 
+/** Opt-in post-login warm-up (hub `login_warmup_minutes`), 0 keeps it off. */
+function wbLoginWarmupMinutesOf(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.min(WB_LOGIN_WARMUP_MAX_MINUTES, Math.floor(n)) : 0
+}
+
+async function wbLoginWarmupMs() {
+  const prefs = await wbLoadPrefs()
+  return wbLoginWarmupMinutesOf(prefs.loginWarmupMinutes) * 60000
+}
+
 const WB_PREFS_DEFAULT = {
+  autoCheckin: true,
+  autoTravel: true,
+  checkinTime: '09:05',
+  notify: true,
   registerProviders: true,
   statusbarPin: true,
+  loginWarmupMinutes: 0,
   liveLimit: 200,
   routing: null,
   models: { workbuddy: null, 'workbuddy-ai': null },
+  media: { models: true },
   // LAN access (0.4.25): `lan` is the user's switch; `key` is the editable OpenAI-compatible
   // relay key (default generated once, see wbEnsureAccessKey).
   access: { lan: false, key: '' },
@@ -23,12 +48,19 @@ function wbNormalizePrefs(saved) {
   const src = saved && typeof saved === 'object' ? saved : {}
   const prefs = Object.assign({}, WB_PREFS_DEFAULT, {
     models: Object.assign({}, WB_PREFS_DEFAULT.models),
+    media: Object.assign({}, WB_PREFS_DEFAULT.media),
     access: wbAccessPrefs(src.access),
   })
+  prefs.notify = src.notify === undefined ? WB_PREFS_DEFAULT.notify : src.notify === true
   prefs.registerProviders = src.registerProviders === undefined ? WB_PREFS_DEFAULT.registerProviders : src.registerProviders === true
   prefs.statusbarPin = src.statusbarPin === undefined ? WB_PREFS_DEFAULT.statusbarPin : src.statusbarPin === true
+  prefs.loginWarmupMinutes = wbLoginWarmupMinutesOf(src.loginWarmupMinutes === undefined ? WB_PREFS_DEFAULT.loginWarmupMinutes : src.loginWarmupMinutes)
   // How many recent live rows to keep (50–2000, default 200); applied at once by live.limit / prefs.save.
   prefs.liveLimit = wbLiveLimitOf(src.liveLimit === undefined ? WB_PREFS_DEFAULT.liveLimit : src.liveLimit)
+  prefs.media = { models: !(src.media && src.media.models === false) }
+  if (typeof src.checkinTime === 'string') prefs.checkinTime = wbParseTimes(src.checkinTime).join(',') || WB_PREFS_DEFAULT.checkinTime
+  // The auto-added MCP server URL depends on the listener (which is up before providers sync),
+  // so its state is tracked in memory only (wbMcpReg), never in prefs or the provider state.
   const models = src.models && typeof src.models === 'object' ? src.models : {}
   for (const siteId of WB_SITE_IDS) {
     const picked = models[siteId]
@@ -50,7 +82,7 @@ let wbAccessKeyTask = null
 function wbEnsureAccessKey() {
   if (wbAccessKeyTask) return wbAccessKeyTask
   wbAccessKeyTask = (async () => {
-    const saved = await wbStoreGet(WB_PREFS_KEY, null, true)
+    const saved = await wbStoreGet(WB_PREFS_KEY, null)
     const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
     const current = wbAccessPrefs(raw.access)
     if (current.key) {
@@ -59,8 +91,8 @@ function wbEnsureAccessKey() {
     }
     const key = await wbAccessKeyGenerate()
     // Keep the stored prefs object as it is apart from the new access key (no default rewrite).
-    raw.access = Object.assign({}, raw.access, current, { key })
-    if (!await wbStoreSet(WB_PREFS_KEY, raw)) throw wbCliError('store')
+    raw.access = Object.assign({}, current, { key: key })
+    await wbStoreSet(WB_PREFS_KEY, raw)
     wbAccessKeyCache = key
     return key
   })().catch((e) => {
@@ -77,28 +109,12 @@ function wbSavePrefs(patch) {
   return task
 }
 async function wbSavePrefsInner(patch) {
-  const raw = await wbStoreGet(WB_PREFS_KEY, {}, true)
-  const current = wbNormalizePrefs(raw)
+  const current = await wbLoadPrefs()
   const resolved = typeof patch === 'function' ? patch(current) : patch
   const next = wbNormalizePrefs(Object.assign({}, current, resolved || {}, {
     models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
-  // Change only the requested fields. Never normalize retired preferences
-  // back into storage, even on the first edit after an upgrade.
-  const saved = { ...raw }
-  for (const key of Object.keys(resolved || {})) {
-    saved[key] = ['models', 'access'].includes(key) ? { ...raw[key], ...next[key] } : next[key]
-  }
-  if (resolved?.routing) {
-    const accounts = { ...raw.routing?.accounts }
-    for (const [id, row] of Object.entries(next.routing.accounts)) {
-      const previous = { ...accounts[id] }
-      for (const k of ['autoDisabled', 'autoDisabledAt', 'autoDisabledReason']) delete previous[k]
-      accounts[id] = { ...previous, ...row }
-    }
-    saved.routing = { ...raw.routing, ...next.routing, accounts }
-  }
-  if (!await wbStoreSet(WB_PREFS_KEY, saved)) throw wbErr('无法保存设置，请重试')
+  if (!await wbStoreSet(WB_PREFS_KEY, next)) throw wbErr('无法保存设置，请重试')
   wbAccessKeyCache = next.access.key || ''
   return next
 }
@@ -110,8 +126,12 @@ async function wbSaveAccess(patch) {
   return next
 }
 
-function wbReadSettings() {
-  return wbLoadPrefs()
+/** The plugin's preferences, read from its own storage (edited in the WorkBuddy panel). */
+async function wbReadSettings() {
+  const prefs = await wbLoadPrefs()
+  return Object.assign({}, prefs, {
+    checkinTimes: wbParseTimes(prefs.checkinTime),
+  })
 }
 
 /** The relay base URL for a build, or '' when the listener is not up. */
@@ -123,158 +143,45 @@ function wbRelayBaseUrl(site) {
 }
 
 function wbPlaceholderModels(kind) {
-  if (kind === 'no-model') return [{ id: WB_MODEL_PLACEHOLDER_NONE, name: '请在 CodeBuddy 面板选择模型', contextWindow: 128000 }]
-  if (kind === 'error') return [{ id: WB_MODEL_PLACEHOLDER_ERROR, name: '请在 CodeBuddy 面板重试读取模型目录', contextWindow: 128000 }]
-  return [{ id: WB_MODEL_PLACEHOLDER_LOGIN, name: '请在账号页登录 CodeBuddy', contextWindow: 128000 }]
+  if (kind === 'no-model') return [{ id: WB_MODEL_PLACEHOLDER_NONE, name: '未选择模型（在 WorkBuddy 面板勾选）', contextWindow: 128000 }]
+  if (kind === 'error') return [{ id: WB_MODEL_PLACEHOLDER_ERROR, name: '模型目录读取失败（在 WorkBuddy 面板重试）', contextWindow: 128000 }]
+  return [{ id: WB_MODEL_PLACEHOLDER_LOGIN, name: '请先在 WorkBuddy 面板登录', contextWindow: 128000 }]
 }
 
-// Account-specific CLI catalogues live beside routing data and are valid only
-// for the exact login revision. Never reuse an older /v3/config cache.
-const wbCliCatalogReads = new Map()
-
-async function wbCodeBuddyPool(settings) {
-  const [{ accounts }, grants] = await Promise.all([wbCliAccountRows(), wbCliGrants()])
-  return wbCliPool(accounts, grants).filter(({ account }) => wbCliRouteEnabled(settings.routing, account.id))
-}
-
-function wbCliCatalogRows(models) {
-  const rows = new Map()
-  const tokens = n => Number.isSafeInteger(n) && n > 0 && n <= 1000000000 ? n : 0
-  for (const m of Array.isArray(models) ? models.slice(0, 200) : []) {
-    if (typeof m?.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(m.id) || !wbChatModelLike(m.id) || m.disabled === true) continue
-    const name = typeof m.name === 'string' && /^[\p{L}\p{N} ._+()（）/-]{1,96}$/u.test(m.name) ? m.name.trim() : ''
-    const row = wbCatalogRow({ id: m.id, name: name || m.id, contextWindow: tokens(m.maxInputTokens), maxOutputTokens: tokens(m.maxOutputTokens),
-      reasoning: m.supportsReasoning === true, images: m.supportsImages === true, rate: wbCreditsRate(String(m.credits ?? '').replace(/^×/, 'x')) })
-    for (const key of ['supportsImages', 'supportsToolCall', 'supportsReasoning']) {
-      if (typeof m[key] === 'boolean') row[key] = m[key]
-    }
-    if (!(row.title.toLowerCase() in Object.prototype)) rows.set(row.id, row)
-  }
-  return [...rows.values()]
-}
-
-async function wbCliReadCatalog(binding) {
-  const { id, revision, uid, site } = binding
-  const key = await wbRandomHex(32)
-  // Do not compete with a chat for the same login, or ever send a prompt to
-  // learn the catalogue. A chat already checks its own model at cliOpen.
-  if ([...wbCliSlots.values()].some(slot => slot.id === id)) throw wbCliError('busy')
-  let response
-  try {
-    response = await wbCliCall('cliCatalog', { key, uid, site, ...wbCliProfile(binding) }, 18000)
-  } catch (e) {
-    if (e.cliCode === 'timeout') wbCliCancel(key)
-    if (e.cliCode === 'login' || e.cliCode === 'mismatch') wbCliStatus.set(revision, e.cliCode)
-    throw e
-  }
-  await wbCliVerify(binding)
-  const models = wbCliCatalogRows(response.models)
-  if (!models.length) throw wbCliError('model')
-  const result = { cliRevision: revision, models, at: Date.now() }
-  wbCliStatus.set(revision, 'verified')
-  await wbRouteAtomic(async d => {
-    d.catalogs[id] = result
-    await wbRoutePersist(d)
-  })
-  return result
-}
-
-async function wbCliAccountCatalog(binding, force) {
-  const { id, revision } = binding
-  const cached = await wbRouteAtomic(d => d.catalogs[id])
-  const saved = cached?.cliRevision === revision && Array.isArray(cached.models) ? cached : null
-  const lost = () => ['login', 'mismatch'].includes(wbCliStatus.get(revision))
-  if (!force && saved && !lost() && Date.now() - saved.at < WB_CATALOG_TTL_MS) return saved
-  if (!wbCliCatalogReads.has(revision)) {
-    const read = wbCliReadCatalog(binding).finally(() => wbCliCatalogReads.delete(revision))
-    wbCliCatalogReads.set(revision, read)
-  }
-  try { return await wbCliCatalogReads.get(revision) }
-  catch (e) {
-    const fallback = !lost() && e.cliCode !== 'changed' && saved
-    return { models: fallback?.models || [], at: fallback?.at || 0, error: wbCliError(e.cliCode).message }
-  }
-}
-
-async function wbCodeBuddyCatalog(pool, force) {
-  // Leave at least one of the companion's three process slots free for chat.
-  const catalogs = []
-  for (let i = 0; i < pool.length; i += 2) {
-    catalogs.push(...await Promise.all(pool.slice(i, i + 2).map(({ binding }) => wbCliAccountCatalog(binding, force))))
-  }
-  const byId = new Map()
-  let at = 0, error = ''
-  for (const catalog of catalogs) {
-    if (catalog.error && !error) error = catalog.error
-    if (catalog.at && (!at || catalog.at < at)) at = catalog.at
-    for (const m of catalog.models) {
-      const row = byId.get(m.id)
-      if (!row) {
-        if (byId.size < 200) byId.set(m.id, { ...m })
-        continue
-      }
-      // Advertise the union. Selection still checks the chosen account's row.
-      for (const key of ['supportsImages', 'supportsToolCall', 'supportsReasoning', 'images', 'reasoning']) {
-        if (m[key] === true) row[key] = true
-      }
-      for (const key of ['contextWindow', 'maxOutputTokens']) if (m[key] > (row[key] || 0)) row[key] = m[key]
-    }
-  }
-  return { models: wbFinishCatalog([...byId.values()]), at, error }
-}
-
-function wbCliModelOption(row, at) {
-  const option = wbModelOption(row, at)
-  if (!option) return null
-  for (const key of ['supportsImages', 'supportsToolCall', 'supportsReasoning', 'maxOutputTokens']) {
-    if (row[key] !== undefined) option[key] = row[key]
-  }
-  return option
-}
-
-function wbCliProviderModel(row) {
-  const model = wbProviderModelOf(row)
-  // Kettu's ProviderModelInput has a reasoning switch, but no image/tool
-  // switches. Show those two capabilities in its model picker as well.
-  const labels = []
-  if (row.supportsImages) labels.push('图片')
-  if (row.supportsToolCall) labels.push('工具')
-  if (labels.length) model.name += ' · ' + labels.join(' / ')
-  return model
-}
-
-function wbProviderFingerprint(settings, pool) {
+function wbProviderFingerprint(settings) {
   return JSON.stringify([
-    'codebuddy', settings.registerProviders, settings.models.workbuddy || 'all',
-    wbForwardUrl || 'no-relay', pool.map(({ binding }) => binding.revision),
+    settings.registerProviders,
+    settings.models.workbuddy || 'all',
+    settings.models['workbuddy-ai'] || 'all',
+    wbForwardUrl || 'no-relay',
   ])
 }
 
+/**
+ * Registers, updates or removes the two WorkBuddy providers.
+ * opts: { settings, refreshCatalog }
+ */
 async function wbSyncProviders(opts) {
   const options = opts || {}
   const settings = options.settings || (await wbReadSettings())
-  const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const pool = options.pool || await wbCodeBuddyPool(settings)
+  const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
+  const accounts = await wbListAccounts()
   const now = Date.now()
   const result = {}
   // options.refreshSite limits an explicit catalogue refresh to one build ('' or missing = both).
   const refreshSite = options.refreshCatalog ? String(options.refreshSite || '') : ''
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
-    const prev = state[siteId] || {}
-    const record = prev.codebuddy ? prev : { codebuddy: true, registered: !!prev.registered }
-    // Do not introduce an international provider for a domestic CLI. Retain an
-    // existing registration as a non-routable placeholder under its old ID.
-    if (!settings.registerProviders || (site.ai && !record.registered)) {
+    const record = Object.assign({}, state[siteId] || {})
+    if (!settings.registerProviders) {
       if (record.registered) {
         try {
           await kettu.call('providers.unregister', site.providerId)
         } catch (e) {
-          console.error('Provider removal failed')
+          console.error('providers.unregister ' + site.providerId + ': ' + (e && e.message))
         }
       }
       result[siteId] = {
-        codebuddy: true,
         registered: false,
         baseUrl: wbRelayBaseUrl(site),
         updatedAt: now,
@@ -309,19 +216,52 @@ async function wbSyncProviders(opts) {
       result[siteId] = Object.assign({}, record, { updatedAt: now, lastError: '本机转发监听尚未启动' })
       continue
     }
-    const usable = site.ai ? [] : pool
-    const wantRefresh = options.refreshCatalog === true && (!refreshSite || refreshSite === siteId)
-    const read = await wbCodeBuddyCatalog(usable, wantRefresh)
-    const catalog = read.models.length ? { models: read.models, at: read.at } : null
-    const catalogError = read.error
-    const available = read.models
+    const usable = accounts.filter((a) => a.site === siteId && !a.expired)
+    // Model catalogue: only what a signed-in account really returned from /v3/config.
+    // There is no built-in fallback list. When a refresh is due (explicit, missing, or
+    // older than WB_CATALOG_TTL_MS since the last attempt) it is read now; a failed read
+    // keeps the last real catalogue marked with the error, and is retried after the TTL.
+    // API-key accounts can read it only with ck_/pt_ keys.
+    const catalogAccounts = usable.filter(wbCatalogCapable)
+    let catalog =
+      catalogAccounts.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.every((m) => m && m.dev !== undefined)
+        ? record.catalog
+        : null
+    const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
+    const wantRefresh = due || (options.refreshCatalog === true && (!refreshSite || refreshSite === siteId))
+    let catalogError = ''
+    let attempted = false
+    if (catalogAccounts.length && wantRefresh) {
+      attempted = true
+      const personal = catalogAccounts.filter((a) => !a.enterpriseId).concat(catalogAccounts.filter((a) => a.enterpriseId))
+      let got = null
+      for (const acc of personal) {
+        try {
+          const full = await wbModelCatalogAll(acc)
+          if (full.rows.length || full.media.length) {
+            got = { models: full.rows, media: full.media, capAliases: full.capAliases || [], at: now }
+            break
+          }
+        } catch (e) {
+          catalogError = wbScrubText(e.message || String(e), acc)
+        }
+      }
+      if (got) {
+        catalog = got
+        catalogError = ''
+      } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
+    } else if (usable.length && !catalogAccounts.length) {
+      catalogError = ''
+    } else if (usable.length && record.catalogError) {
+      catalogError = String(record.catalogError)
+    }
+    const available = usable.length && catalog && catalog.models && catalog.models.length ? catalog.models : []
     const selection = settings.models[siteId]
     const picked = selection === null ? available : available.filter((m) => selection.indexOf(m.id) >= 0)
-    let chosen = picked.map(wbCliProviderModel)
+    let chosen = picked.map(wbProviderModelOf)
     let placeholder = ''
     if (!usable.length) {
       chosen = wbPlaceholderModels('login')
-      if (site.ai) chosen[0].name = '本机 CodeBuddy 仅支持国内个人账号'
       placeholder = 'login'
     } else if (!available.length) {
       // No real catalogue yet (failed read, empty config, or no account reached it):
@@ -340,8 +280,8 @@ async function wbSyncProviders(opts) {
       models: chosen,
     }
     const catalogAt = catalog ? catalog.at || 0 : 0
-    const catalogAttemptAt = usable.length ? now : 0
-    const errorText = catalogError ? 'CodeBuddy 模型目录未完全更新。' + catalogError : ''
+    const catalogAttemptAt = attempted ? now : usable.length ? record.catalogAttemptAt || 0 : 0
+    const errorText = catalogError ? (catalog ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) : ''
     try {
       if (record.registered) {
         try {
@@ -352,7 +292,6 @@ async function wbSyncProviders(opts) {
         }
       } else await kettu.call('providers.register', payload)
       result[siteId] = {
-        codebuddy: true,
         registered: true,
         baseUrl: baseUrl,
         viaRelay: true,
@@ -371,7 +310,7 @@ async function wbSyncProviders(opts) {
         lastError: errorText,
         needsRelayOrigin: false,
         relayConflict: false,
-        keyOnly: false,
+        keyOnly: !catalogAccounts.length && usable.length > 0,
       }
     } catch (e) {
       const message = wbScrubText(e.message || String(e), null)
@@ -390,34 +329,54 @@ async function wbSyncProviders(opts) {
         lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：' + message : message,
         needsRelayOrigin: originRejected,
         relayConflict: false,
-      })
-    }
+      })    }
   }
-  const next = { __init: true, fingerprint: wbProviderFingerprint(settings, pool), updatedAt: now }
+  const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
   for (const siteId of WB_SITE_IDS) next[siteId] = result[siteId]
   await wbStoreSet(WB_PROVIDER_STATE_KEY, next)
   return next
 }
 
-// A late refresh must not overwrite another login's selected models. Serialize
-// registration and always take the settings / grant snapshot inside the queue.
-let wbProviderQueue = Promise.resolve()
-let wbCodeBuddyRecovered = false
-function wbEnsureProviders(refreshCatalog, refreshSite) {
-  const task = wbProviderQueue.then(async () => {
-    if (!wbCodeBuddyRecovered) {
-      await wbAccountWrite(wbCodeBuddyRecover)
-      wbCodeBuddyRecovered = true
+/** Reconciles providers with the current preferences when something changed, the catalogue TTL came due, or when forced. */
+async function wbEnsureProviders(refreshCatalog, refreshSite) {
+  const settings = await wbReadSettings()
+  const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
+  const fingerprint = wbProviderFingerprint(settings)
+  let need = refreshCatalog === true || !state.__init || state.fingerprint !== fingerprint
+  let refreshNow = refreshCatalog === true
+  const accounts = need ? null : await wbListAccounts()
+  const now = Date.now()
+  if (!need && refreshCatalog !== true) {
+    for (const siteId of WB_SITE_IDS) {
+      const record = state[siteId]
+      if (!settings.registerProviders) continue
+      if (!record) {
+        need = true
+        continue
+      }
+      // A signed-in account appeared or expired: the model list must follow.
+      const hasAccounts = accounts ? accounts.some((a) => a.site === siteId && !a.expired) : false
+      if (record && !!record.hasAccounts !== hasAccounts) {
+        need = true
+        // A new signed-in account reads the catalogue once right away.
+        if (hasAccounts) refreshNow = true
+      }
+      // Every 60 minutes the catalogue is read again (measured from the last attempt,
+      // so a failed read is retried on the same schedule, not once per wake).
+      if (hasAccounts && record && (!record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS)) need = true
+      // A selection saved before the catalogue carried developer/rate metadata is rebuilt once.
+      if (record && Array.isArray(record.available) && record.available.some((m) => m && m.dev === undefined)) need = true
+      // A failed registration (e.g. relay_origin not confirmed yet) is retried on the next
+      // settings change, login, account change or explicit "sync" — not on every background tick.
     }
-    const settings = await wbReadSettings()
-    const state = await wbStoreGet(WB_PROVIDER_STATE_KEY, {})
-    const pool = settings.registerProviders ? await wbCodeBuddyPool(settings) : []
-    const due = pool.length && (!state.workbuddy?.catalogAttemptAt || Date.now() - state.workbuddy.catalogAttemptAt >= WB_CATALOG_TTL_MS)
-    if (!refreshCatalog && !due && state.fingerprint === wbProviderFingerprint(settings, pool)) return state
-    return wbSyncProviders({ settings, pool, refreshCatalog, refreshSite })
-  })
-  wbProviderQueue = task.catch(() => {})
-  return task
+  }
+  if (!need) return state
+  try {
+    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
+  } catch (e) {
+    console.error('provider sync failed: ' + (e && e.message))
+    return state
+  }
 }
 
 function wbProviderPublic(state, settings, now) {
@@ -425,21 +384,21 @@ function wbProviderPublic(state, settings, now) {
   const out = {}
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
-    const record = state?.[siteId]?.codebuddy ? state[siteId] : {}
+    const record = (state && state[siteId]) || {}
     out[siteId] = {
       site: siteId,
       name: site.providerName,
       id: site.providerId,
-      baseUrl: record.baseUrl ? '<relay>/v1/' + (site.ai ? 'intl' : 'cn') : '',
-      enabled: !!settings.registerProviders && !site.ai,
+      baseUrl: site.chatBase,
+      enabled: !!settings.registerProviders,
       registered: !!record.registered,
       viaRelay: !!(record && record.viaRelay),
       placeholder: record.placeholder || '',
       hasAccounts: !!record.hasAccounts,
       models: Number(record.models) || 0,
-      available: Array.isArray(record.available) ? record.available.map(row => wbCliModelOption(row, at)).filter(Boolean) : [],
+      available: Array.isArray(record.available) ? record.available.map((row) => wbModelOption(row, at)).filter(Boolean) : [],
       availableAt: Number(record.availableAt !== undefined ? record.availableAt : record.catalogAt) || 0,
-      selected: settings.models[siteId],
+      selected: record.selected === null || record.selected === undefined ? null : record.selected,
       source: record.source || '',
       catalogAt: Number(record.catalogAt) || 0,
       catalogAttemptAt: Number(record.catalogAttemptAt) || 0,
@@ -451,9 +410,11 @@ function wbProviderPublic(state, settings, now) {
       needsRelayOrigin: !!record.needsRelayOrigin,
       relayConflict: !!record.relayConflict,
       keyOnly: !!record.keyOnly,
-      media: [],
-      services: [],
-      siteTitle: site.nameZh,
+      // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
+      media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],
+      services: wbSpeechCatalogRows(siteId),
+      // The build tag for the two non-chat model cards (China / International).
+      siteTitle: site.ai ? 'WorkBuddy AI 国际版' : 'WorkBuddy 国内版',
       siteTitleZh: site.nameZh,
     }
   }

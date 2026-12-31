@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadCodeBuddy, cliEnd, cliCall, assertLocalOnly, cliRows } from './helpers.mjs'
+import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const option = { type: 'function', name: 'fixture_lookup', parameters: { type: 'object', properties: {} } }
+const packet = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+const call = (index, id, name, args) => ({ index, ...(id ? { id, type: 'function' } : {}), function: { name, arguments: args } })
 const gate = () => { let release; const promise = new Promise((r) => { release = r }); return { promise, release } }
 async function boot(opts) {
-  const p = loadCodeBuddy({ timerDelay: ms => ms === 25000 ? 50 : undefined, ...opts })
+  const p = loadPlugin({ storage: storageWithAccounts([makeAccount()]), prefs: { registerProviders: false }, fetch: async () => apiResponse({}), timeoutCap: 30, ...opts })
   await p.settle()
   return p
 }
-const send = async (p, id, body = {}) => (await p.emit('network.request', { id, from: '127.0.0.1', method: 'POST', path: '/v1/responses', body: JSON.stringify({ model: 'fixture-model', input: 'Fixture prompt', tools: [option], ...body }) }))[0]
+const send = async (p, id, body = {}) => (await p.emit('network.request', { id, method: 'POST', path: '/v1/responses', body: JSON.stringify({ model: 'fixture-model', input: 'Fixture prompt', tools: [option], ...body }) }))[0]
 const replyText = (p, id) => p.writes.filter((w) => w.handle === id).map((w) => w.data).join('')
 const events = (text) => text.split('\n\n').filter(Boolean).flatMap((frame) => {
   const line = frame.split('\n').find((l) => l.startsWith('data: '))
@@ -18,7 +20,9 @@ const events = (text) => text.split('\n\n').filter(Boolean).flatMap((frame) => {
 const final = async (p, id) => { await p.waitFor(() => p.finishes.some((f) => f.handle === id)); assert.equal(p.finishes.filter((f) => f.handle === id).length, 1); return replyText(p, id) }
 
 test('Responses pairs history by call_id and returns a function-only answer without an empty text item', async () => {
-  const p = await boot({ cli: { answer: () => [cliCall(0, 'call_next', option.name, '{"option":1}'), cliEnd(8, 4, 0.3, 'tool_calls')] } })
+  const transcript = packet({ tool_calls: [call(0, 'call_next', 'fixture_lookup', '{"option":1}')] }, 'tool_calls') + 'data: [DONE]\n\n'
+  let upstream
+  const p = await boot({ open: async (_, init) => { upstream = JSON.parse(init.body); return { status: 200, handle: 'fixture-response' } }, read: async () => ({ data: transcript, done: true }) })
   const [a, b] = ['call_first', 'call_second']
   const request = await send(p, 'fixture-history', { input: [
     { type: 'message', role: 'user', content: 'Find fixtures' },
@@ -27,7 +31,7 @@ test('Responses pairs history by call_id and returns a function-only answer with
     { type: 'function_call_output', call_id: b, output: 'result B' }, { type: 'function_call_output', call_id: a, output: 'result A' },
   ] })
   assert.equal(request.headers['content-type'], 'application/json')
-  assert.deepEqual(p.cli.sent[0].messages.map((m) => [m.role, m.tool_calls?.map((c) => c.id) || m.tool_call_id, m.content]), [
+  assert.deepEqual(upstream.messages.slice(1).map((m) => [m.role, m.tool_calls?.map((c) => c.id) || m.tool_call_id, m.content]), [
     ['user', undefined, 'Find fixtures'], ['assistant', [a, b], 'Checking.'], ['tool', b, 'result B'], ['tool', a, 'result A'],
   ])
   const response = JSON.parse(await final(p, 'fixture-history'))
@@ -37,22 +41,20 @@ test('Responses pairs history by call_id and returns a function-only answer with
   assert.deepEqual({ ...response.output[0], id: undefined }, { id: undefined, type: 'function_call', call_id: 'call_next', name: 'fixture_lookup', arguments: '{"option":1}', status: 'completed' })
 })
 
-test('Responses streams text before committing complete function arguments and indexes both calls', async () => {
-  const held = gate()
+test('Responses streams mixed text and interleaved function arguments before upstream EOF', async () => {
+  const held = gate(), rest = gate()
   let reads = 0
-  const p = await boot({ cli: { answer: () => [{ text: 'Checking ' }, { text: 'now.' },
-    cliCall(0, 'call_a', option.name, '{"n":'), cliCall(0, undefined, undefined, '7}'),
-    cliCall(1, 'call_b', option.name, '{"s":"'), cliCall(1, undefined, undefined, 'two"}'), cliEnd(9, 5, 1, 'tool_calls')],
-    read: async turn => { if (++reads === 4) await held.promise; return turn.frames.shift() } } })
+  const firstPacket = packet({ content: 'Checking ' }) + packet({ tool_calls: [call(0, 'call_a', 'fixture_lookup', '{"n":'), call(1, 'call_b', 'fixture_lookup', '{"s":"')] })
+  const lastPacket = packet({ content: 'now.', tool_calls: [call(1, undefined, undefined, 'two"}'), call(0, undefined, undefined, '7}')] }, 'tool_calls') + 'data: [DONE]\n\n'
+  const p = await boot({ open: async () => ({ status: 200, handle: 'fixture-mixed' }), read: async () => ++reads === 1 ? { data: firstPacket.slice(0, -8), done: false } : reads === 2 ? await held.promise : await rest.promise })
   const answer = await send(p, 'fixture-live', { stream: true })
   assert.equal(answer.status, 200)
   assert.equal(answer.headers['content-type'], 'text/event-stream')
   assert.equal(answer.more, true)
-  await p.waitFor(() => reads === 4)
-  assert.match(replyText(p, 'fixture-live'), /response.output_text.delta/)
-  assert.doesNotMatch(replyText(p, 'fixture-live'), /call_a|function_call_arguments.delta/)
-  assert.equal(p.finishes.length, 0)
-  held.release()
+  held.release({ data: firstPacket.slice(-8), done: false })
+  await p.waitFor(() => replyText(p, 'fixture-live').includes('response.function_call_arguments.delta'))
+  assert.equal(p.finishes.length, 0, 'the stream emits deltas before upstream EOF')
+  rest.release({ data: lastPacket, done: true })
   const ev = events(await final(p, 'fixture-live'))
   assert.deepEqual(ev.map((e) => e.sequence_number), ev.map((_, i) => i))
   const completed = ev.filter((e) => e.type === 'response.completed')
@@ -73,8 +75,11 @@ test('Responses streams text before committing complete function arguments and i
 
 test('Responses announces indexed items before an SDK-style accumulator consumes their events', async () => {
   const id = 'fixture-indexed-items'
-  const p = await boot({ cli: { answer: () => [{ text: 'Looking up fixtures.' },
-    cliCall(0, 'call_late_args', option.name, '{"n":1}'), cliCall(1, 'call_empty_args', option.name, '{}'), cliEnd(6, 2, 1, 'tool_calls')] } })
+  const transcript = packet({ tool_calls: [call(0, 'call_late_args', option.name)] })
+    + packet({ content: 'Looking up fixtures.' })
+    + packet({ tool_calls: [call(0, undefined, undefined, '{"n":1}')] })
+    + packet({ tool_calls: [call(1, 'call_empty_args', option.name)] }, 'tool_calls') + 'data: [DONE]\n\n'
+  const p = await boot({ open: async () => ({ status: 200, handle: 'fixture-indexed-upstream' }), read: async () => ({ data: transcript, done: true }) })
   assert.equal((await send(p, id, { stream: true })).status, 200)
   const output = []
   let completed
@@ -99,39 +104,41 @@ test('Responses announces indexed items before an SDK-style accumulator consumes
   }
   assert.equal(output.length, 3)
   assert.equal(completed.output_text, 'Looking up fixtures.')
-  assert.deepEqual(output.filter((item) => item.type === 'function_call').map((item) => [item.call_id, item.arguments]), [['call_late_args', '{"n":1}'], ['call_empty_args', '{}']])
+  assert.deepEqual(output.filter((item) => item.type === 'function_call').map((item) => [item.call_id, item.arguments]), [['call_late_args', '{"n":1}'], ['call_empty_args', '']])
   assert.deepEqual(output, completed.output)
 })
 
 test('Responses rejects unsupported content, tools, missing or orphaned function results before calling upstream', async () => {
-  const p = await boot()
+  const p = await boot({ open: async () => { assert.fail('invalid input must not open an upstream request') } })
   const inputs = [
-    { tools: [{ type: 'file_search' }] }, { previous_response_id: 'r1' }, { store: true },
-    { max_output_tokens: '4' }, { parallel_tool_calls: 1 }, { text: { format: { type: 'json_schema' } } },
-    { input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'https://example.invalid' }] }] },
+    { tools: [{ type: 'file_search' }] },
     { input: [{ type: 'unknown', role: 'user', content: 'not a message' }] },
     { input: [{ type: 'message', role: 'user', content: [{ type: 'input_file', file_id: 'unused-fixture' }] }] },
     { input: [{ type: 'function_call_output', id: 'call_wrong', call_id: 'call_absent', output: 'orphan' }] },
     { input: [{ type: 'function_call', call_id: 'call_missing_output', name: 'fixture_lookup', arguments: '{}' }] },
   ]
   for (const [i, input] of inputs.entries()) assert.equal((await send(p, 'fixture-invalid-' + i, input)).status, 400)
-  assert.equal(p.nativeSent.filter(r => r.type === 'cliOpen').length + p.requests.length, 0)
+  assert.equal(p.requests.filter((r) => r.open).length, 0)
 })
 
 for (const stream of [true, false]) {
-  test(`Responses can replay tool-first output and same-turn text, stream=${stream}`, async () => {
-    const p = await boot({ cli: { answer: (_, i) => i === 1 ? [{ text: 'Checking fixtures.' },
-      cliCall(0, 'call_fixture_a', option.name, '{}'), cliCall(1, 'call_fixture_b', option.name, '{"n":2}'), cliEnd(9, 4, 0.2, 'tool_calls')]
-      : [{ text: 'Finished.' }, cliEnd()] } })
-    const payloads = p.cli.sent
+  test(`Responses can replay its own tool-first output, stream=${stream}`, async () => {
+    const transcript = packet({ tool_calls: [call(0, 'call_fixture_a', option.name, '{}')] })
+      + packet({ content: 'Checking fixtures.' })
+      + packet({ tool_calls: [call(1, 'call_fixture_b', option.name, '{"n":2}')] }, 'tool_calls') + 'data: [DONE]\n\n'
+    const payloads = []
+    const p = await boot({
+      open: async (_, init) => { payloads.push(JSON.parse(init.body)); return { status: 200, handle: 'fixture-tool-first-' + payloads.length } },
+      read: async (h) => ({ data: h.endsWith('-1') ? transcript : packet({ content: 'Finished.' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+    })
     const out = (wire) => stream ? events(wire).at(-1).response : JSON.parse(wire)
     const id = 'fixture-tool-first'
     assert.equal((await send(p, id, { stream })).status, 200)
     const { output } = out(await final(p, id))
-    assert.deepEqual(output.map((i) => i.type), ['message', 'function_call', 'function_call'])
+    assert.deepEqual(output.map((i) => i.type), ['function_call', 'message', 'function_call'])
     const [a, b] = output.filter((i) => i.type === 'function_call').map((i) => i.call_id)
     const result = (call_id) => ({ type: 'function_call_output', call_id, output: 'result ' + call_id })
-    const history = ['Fixture prompt', output[1], output[0], output[2], result(b)]
+    const history = ['Fixture prompt', ...output, result(b)]
     for (const [i, next] of [[], ['Next user turn'], [{ type: 'message', role: 'assistant', content: 'Another assistant message' }]].entries()) {
       const bad = await send(p, 'fixture-missing-' + i, { stream, input: [...history, ...next] })
       assert.equal(bad.status, 400)
@@ -146,50 +153,56 @@ for (const stream of [true, false]) {
     ])
   })
 
-  test(`Responses rejects undeclared and unsupported tool_choice before upstream, stream=${stream}`, async () => {
-    const p = await boot()
+  test(`Responses rejects named and unsupported tool_choice before upstream, stream=${stream}`, async () => {
+    const p = await boot({ open: async () => { assert.fail('unsupported choice must not reach upstream') } })
     for (const [i, tool_choice] of [
-      { type: 'function', name: 'unknown' }, { type: 'function', function: { name: option.name } },
+      { type: 'function', name: option.name }, { type: 'function', function: { name: option.name } },
       { type: 'allowed_tools', mode: 'required', tools: [option] }, 'sometimes',
     ].entries()) {
       const answer = await send(p, 'fixture-choice-invalid-' + i, { stream, tool_choice })
       assert.equal(answer.status, 400)
-      assert.match(JSON.parse(answer.body).error.message, i === 0 ? /函数/ : /unsupported responses tool_choice/i)
+      assert.match(JSON.parse(answer.body).error.message, i < 2 ? /named function tool_choice is not supported/i : /unsupported responses tool_choice/i)
     }
-    assert.equal(p.nativeSent.filter(r => r.type === 'cliOpen').length + p.requests.length, 0)
+    assert.equal(p.requests.filter((r) => r.open).length, 0)
   })
 
-  for (const tool_choice of ['auto','none','required',{type:'function', name:option.name}]) test('Responses choice ' + JSON.stringify(tool_choice) + ' stream=' + stream, async () => {
-    const must = tool_choice === 'required' || typeof tool_choice === 'object'
-    const p = await boot({ cli: { answer: () => must ? [cliCall(0, 'required', option.name, '{}'), cliEnd(8,2,1,'tool_calls')] : [{ text: 'Fixture result' }, cliEnd()] } })
-    const id = 'fixture-choice'
+  for (const tool_choice of ['auto', 'none', 'required']) test(`Responses preserves ${tool_choice} through renewal, stream=${stream}`, async () => {
+    const payloads = []
+    const p = await boot({
+      fetch: async (url) => url.includes('/auth/token/refresh') ? apiResponse({ accessToken: 'fixture-new-access', refreshToken: 'fixture-new-refresh', expiresIn: 3600 }) : apiResponse({}),
+      open: async (_, init) => {
+        payloads.push(JSON.parse(init.body))
+        return payloads.length === 1
+          ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, handle: 'fixture-refusal' }
+          : { status: 200, handle: 'fixture-retry' }
+      },
+      read: async (h) => ({ data: h === 'fixture-refusal' ? 'invalid_token' : packet({ content: 'Fixture result' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+    })
+    const id = 'fixture-choice-retry'
     const answer = await send(p, id, { stream, tool_choice })
     assert.equal(answer.status, 200)
     const wire = await final(p, id)
-    const result = stream ? events(wire).at(-1).response : JSON.parse(wire)
-    if (must) assert.equal(result.output[0].call_id, 'required')
-    else assert.equal(result.output_text, 'Fixture result')
-    assert.equal(p.cli.sent.length, 1)
-    assert.equal(!!p.cli.sent[0].controls.required, must)
-    assert.deepEqual(p.cli.sent[0].tools.map(t => t.name), tool_choice === 'none' ? [] : [option.name])
-    assertLocalOnly(p)
+    assert.equal(stream ? events(wire).at(-1).response.output_text : JSON.parse(wire).output_text, 'Fixture result')
+    assert.equal(payloads.length, 2)
+    for (const payload of payloads) {
+      assert.equal(payload.tool_choice, tool_choice)
+      assert.equal(payload.tools[0].function.name, option.name)
+    }
   })
 
   for (const result of ['valid', 'rejected', 'truncated']) test(`Responses after the listener deadline: ${result}, stream=${stream}`, async () => {
-    const read = gate()
-    const p = await boot({ cli: {
-      answer: () => result === 'rejected' ? [{ code: 'denied' }] : result === 'truncated' ? [{ text: 'Partial result' }] : [{ text: 'Fixture complete' }, cliEnd()],
-      read: async turn => { await read.promise; return turn.frames.shift() },
-    } })
+    const open = gate()
+    const p = await boot({
+      open: async () => await open.promise,
+      read: async () => ({ data: result === 'rejected' ? '{"error":{"message":"fixture rejection"}}' : result === 'truncated' ? packet({ content: 'Partial result' }) : packet({ content: 'Fixture complete' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+    })
     const id = 'fixture-late'
     const answer = await send(p, id, { stream })
     assert.equal(answer.status, 200)
-    assert.equal(answer.more, true)
+    assert.equal(answer.__deferred, true)
     assert.equal(answer.headers['content-type'], stream ? 'text/event-stream' : 'application/json')
-    read.release()
+    open.release({ status: result === 'rejected' ? 403 : 200, handle: 'fixture-late-upstream' })
     const wire = await final(p, id)
-    assert.equal((await cliRows(p))[0].state, result === 'valid' ? 'done' : 'failed')
-    assert.equal(p.cli.sent.length, 1)
     if (stream) {
       const es = events(wire)
       assert.equal(es.filter((e) => e.type === (result === 'valid' ? 'response.completed' : 'error')).length, 1, wire)
@@ -204,12 +217,11 @@ for (const stream of [true, false]) {
 
 test('Responses disconnect closes the upstream and never writes a completed event', async () => {
   const read = gate()
-  const p = await boot({ timerDelay: ms => ms === 25000 || ms === 10000 ? 35 : undefined,
-    cli: { read: () => read.promise }, write: async () => { throw Error('caller closed') } })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'fixture-detached-upstream' }), read: async () => await read.promise, write: async () => { throw Error('caller closed') } })
   const answer = await send(p, 'fixture-detached', { stream: true })
   assert.equal(answer.headers['content-type'], 'text/event-stream')
-  await p.waitFor(() => p.nativeSent.some(f => f.type === 'cliCancel'))
-  read.release({ text: 'Late reply' })
+  await p.waitFor(() => p.closed.includes('fixture-detached-upstream'))
+  read.release({ data: packet({ content: 'Late reply' }, 'stop'), done: true })
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'failed')
   assert.ok(!replyText(p, 'fixture-detached').includes('response.completed'))
   assert.equal(p.finishes.filter((f) => f.handle === 'fixture-detached').length, 0)

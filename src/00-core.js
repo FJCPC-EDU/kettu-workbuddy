@@ -6,22 +6,71 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.20'
-const WB_FORWARD_LISTENER_NAME = 'CodeBuddy models'
+const WB_VERSION = '0.5.15'
+const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
+
+function wbIdentityOf(account) {
+  return account && WB_IDENTITIES.indexOf(account.identity) >= 0 ? account.identity : 'desktop'
+}
+
+const WB_FORWARD_LISTENER = 'WorkBuddy models'
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
 const WB_MODEL_PLACEHOLDER_LOGIN = 'workbuddy-login'
 const WB_MODEL_PLACEHOLDER_NONE = 'workbuddy-no-model'
 const WB_MODEL_PLACEHOLDER_ERROR = 'workbuddy-catalog-error'
-// Daily usage and quota windows follow Beijing time.
+// Scheduling and "today" use Beijing time (UTC+8), the day boundary of both WorkBuddy builds.
 const WB_BJ_MS = 8 * 3600 * 1000
+const WB_EARLY_MS = 60 * 1000 // refresh an access token this close to its end
+const WB_LOGIN_TTL_MS = 5 * 60 * 1000 // a browser sign-in waits this long
 const WB_DAY_MS = 24 * 3600 * 1000
 const WB_LOG_LIMIT = 150
+const WB_RESULT_LIMIT = 60
 
-// Historical storage, provider IDs and the listener name are part of the local API.
+// The two builds. Hosts listed here are the only ones the manifest asks network permission for.
 const WB_SITES = {
-  workbuddy: { id: 'workbuddy', name: 'CodeBuddy', nameZh: 'CodeBuddy 国内版', short: '国内版', ai: false, providerId: 'cn', providerName: 'CodeBuddy' },
-  'workbuddy-ai': { id: 'workbuddy-ai', name: 'CodeBuddy', nameZh: '国际版历史账号', short: '国际版', ai: true, providerId: 'ai', providerName: 'CodeBuddy (unavailable)' },
+  workbuddy: {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    nameZh: 'WorkBuddy 国内版',
+    short: '国内版',
+    endpoint: 'https://copilot.tencent.com',
+    origin: 'https://www.workbuddy.cn',
+    billing: 'https://www.codebuddy.cn',
+    chatBase: 'https://copilot.tencent.com/v2',
+    platform: 'workbuddy',
+    app: '5.13.2',
+    cli: '2.185.0',
+    appName: 'WorkBuddy',
+    ai: false,
+    keysUrl: 'https://www.workbuddy.cn/profile/keys',
+    billingLanguage: 'zh',
+    electron: { name: 'WorkBuddy', chrome: '138.0.7204.251', version: '37.10.3' },
+    providerId: 'cn',
+    providerName: 'WorkBuddy (国内版)',
+    keySetting: 'api_key_cn',
+  },
+  'workbuddy-ai': {
+    id: 'workbuddy-ai',
+    name: 'WorkBuddy AI',
+    nameZh: 'WorkBuddy AI 国际版',
+    short: '国际版',
+    endpoint: 'https://www.workbuddy.ai',
+    origin: 'https://www.workbuddy.ai',
+    billing: 'https://www.workbuddy.ai',
+    chatBase: 'https://www.workbuddy.ai/v2',
+    platform: 'workbuddy-ai',
+    app: '5.13.4',
+    cli: '2.185.0',
+    appName: 'workbuddy-ai',
+    ai: true,
+    keysUrl: 'https://www.workbuddy.ai/profile/keys',
+    billingLanguage: 'en',
+    electron: { name: 'WorkBuddyAI', chrome: '138.0.7204.251', version: '37.10.3' },
+    providerId: 'ai',
+    providerName: 'WorkBuddy AI (国际版)',
+    keySetting: 'api_key_ai',
+  },
 }
 
 const WB_SITE_IDS = ['workbuddy', 'workbuddy-ai']
@@ -48,6 +97,38 @@ function wbClock(at) {
 /** Beijing hour (0-23) of an instant. */
 function wbHour(at) {
   return new Date((at === undefined ? Date.now() : at) + WB_BJ_MS).getUTCHours()
+}
+
+/** Beijing instant of a YYYY-MM-DD HH:MM:SS stamp, in ms (0 when unreadable). */
+function wbBeijingMs(text) {
+  const s = String(text || '').trim()
+  if (!s) return 0
+  const t = Date.parse(s.replace(' ', 'T') + '+08:00')
+  return Number.isFinite(t) ? t : 0
+}
+
+/** Parses "09:15, 21:15" into sorted unique HH:MM list, at most two entries. */
+function wbParseTimes(text) {
+  const out = []
+  const parts = String(text || '').split(/[,，;；\s]+/)
+  for (const raw of parts) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim())
+    if (!m) continue
+    const h = Number(m[1])
+    const mi = Number(m[2])
+    if (h > 23 || mi > 59) continue
+    const value = wbPad2(h) + ':' + wbPad2(mi)
+    if (out.indexOf(value) < 0) out.push(value)
+  }
+  return out.sort().slice(0, 2)
+}
+
+/** The HH:MM whose time has come on `day`, or '' when none is due yet. */
+function wbDueSlot(times, now) {
+  const clock = wbClock(now)
+  let due = ''
+  for (const t of times) if (t <= clock) due = t
+  return due
 }
 
 // Upstream HTTP 429 / code 14017: an international account has not finished its
@@ -86,7 +167,7 @@ function wbJsonParse(text) {
 
 /** Builds an Error with extra fields (status, code, said, network, limited, restricted, signInGone). */
 function wbErr(message, meta) {
-  const e = new Error(String(message || 'CodeBuddy error'))
+  const e = new Error(String(message || 'WorkBuddy error'))
   if (meta) {
     for (const k of Object.keys(meta)) if (meta[k] !== undefined) e[k] = meta[k]
   }
@@ -97,11 +178,16 @@ function wbSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** True when e came from the transport (no HTTP answer). */
+function wbDropped(e) {
+  return !!e && (e.network === true || e.status === undefined || e.status === null || typeof e.status !== 'number')
+}
+
 /** Masks token-shaped text and any token of `account` in a message meant for storage, UI or logs. */
 function wbScrubText(text, account) {
   let s = String(text === undefined || text === null ? '' : text)
   if (account) {
-    for (const key of ['access', 'refresh', 'key', 'deviceToken', 'device_token']) {
+    for (const key of ['access', 'refresh', 'deviceToken', 'device_token']) {
       const value = account[key]
       if (typeof value === 'string' && value.length >= 8) s = s.split(value).join('[token]')
     }
@@ -109,11 +195,27 @@ function wbScrubText(text, account) {
   s = s.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, '[token]')
   s = s.replace(/\b(bearer)\s+[^\s"',;]+/gi, '$1 [token]')
   // The user's LAN relay key (39-access.js) and any /u/<key> path never appear in logs or errors.
-  s = wbAccessScrub(s)
+  if (wbAccessKeyCache && s.indexOf(wbAccessKeyCache) >= 0) s = s.split(wbAccessKeyCache).join('[key]')
   s = s.replace(/\/u\/[A-Za-z0-9._-]{8,64}\//g, '/u/[key]/')
   s = s.replace(/\s+/g, ' ').trim()
   if (s.length > 260) s = s.slice(0, 257) + '...'
   return s
+}
+
+/** Parses Retry-After (seconds or HTTP date) or falls back to 5 s then 20 s. */
+function wbBackoffMs(headers, attempt) {
+  const raw = headers && (headers['retry-after'] || headers['Retry-After'])
+  let seconds = NaN
+  if (raw !== undefined && raw !== null) {
+    const text = String(raw).trim()
+    if (/^\d+$/.test(text)) seconds = Number(text)
+    else {
+      const at = Date.parse(text)
+      if (Number.isFinite(at)) seconds = (at - Date.now()) / 1000
+    }
+  }
+  const fallback = [5000, 20000][attempt] === undefined ? 20000 : [5000, 20000][attempt]
+  return Math.min(60000, Math.max(1000, Number.isFinite(seconds) ? seconds * 1000 : fallback))
 }
 
 /** WorkBuddy codes/messages that mean the account is blocked: stop automatic runs for the day. */
@@ -124,6 +226,31 @@ function wbIsRestricted(status, payload) {
   if (code === '11-128' || /(?:\b11-128\b|\bunapproved channel\b)/i.test(message)) return true
   if (/(?:\baccount (?:is |has been )?(?:restricted|blocked|suspended|banned)\b|账号(?:存在异常行为|受限|已被限制|已被封禁))/.test(message)) return true
   return code.trim() === '11140' && /\b(?:request illegal|unusual activity)\b/i.test(message)
+}
+
+/** Upper bound of a valid X-Device-Token (hub v2.9.2: 128 KiB, single-line visible ASCII). */
+const WB_DEVICE_TOKEN_MAX_BYTES = 131072
+/** One-account pause after an unconfirmed 401 / 12153 refusal (never a batch expiry). */
+const WB_AUTH_PAUSE_MS = 5 * 60 * 1000
+/** New browser sign-ins start in an optional low-priority warm-up window (hub default: off). */
+const WB_LOGIN_WARMUP_MAX_MINUTES = 10080
+/** Optional official desktop session presence (/sessions/report + /heartbeat), off by default. */
+const WB_SESSION_HEARTBEAT_MIN_SEC = 10
+const WB_SESSION_HEARTBEAT_MAX_SEC = 3600
+const WB_SESSION_HEARTBEAT_UNSUPPORTED_BACKOFF_SEC = 1800
+const WB_SESSION_HEARTBEAT_TRANSIENT_BASE_SEC = 30
+const WB_SESSION_HEARTBEAT_TRANSIENT_MAX_SEC = 300
+
+/** Validates an X-Device-Token: trimmed, at most 128 KiB, single-line visible ASCII. */
+function wbCleanDeviceToken(raw) {
+  if (typeof raw !== 'string') return ''
+  const token = raw.trim()
+  if (!token || token.length > WB_DEVICE_TOKEN_MAX_BYTES) return ''
+  for (let i = 0; i < token.length; i++) {
+    const code = token.charCodeAt(i)
+    if (code < 0x21 || code > 0x7e) return ''
+  }
+  return token
 }
 
 // Parse one Bearer challenge. A quoted description may itself contain commas.
@@ -189,6 +316,27 @@ async function wbNewId(prefix) {
 async function wbRandomHex(chars) {
   const hex = await kettu.call('random.bytes', Math.ceil(chars / 2))
   return String(hex || '').slice(0, chars)
+}
+
+/** Decodes the claims of a JWT without checking its signature. null when it is not a JWT. */
+async function wbJwtClaims(token) {
+  const seg = String(token || '').split('.')[1]
+  if (!seg) return null
+  try {
+    const decoded = await kettu.call('encoding.base64Decode', { data: seg, output: 'utf8' })
+    const parsed = wbJsonParse(decoded && decoded.text !== undefined ? decoded.text : '')
+    return parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : null
+  } catch (e) {
+    return null
+  }
+}
+
+/** How long an access token was minted to live (seconds from claims), in ms; 0 if unknown. */
+async function wbLifeOf(account) {
+  const claims = await wbJwtClaims(account && account.access)
+  const iat = Number(claims && claims.iat)
+  const exp = Number(claims && claims.exp)
+  return iat > 0 && exp > iat ? (exp - iat) * 1000 : 0
 }
 
 function wbTail(text, n) {

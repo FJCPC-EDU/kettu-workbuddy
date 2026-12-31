@@ -119,16 +119,6 @@ func TestReverseProxyForwardsWithTokenAndStreams(t *testing.T) {
 	base := "http://127.0.0.1:" + itoa(p.Port())
 
 	// Client without the user key gets the listener's 401 through the proxy.
-	for _, path := range []string{"/v1/models", "/v1/chat/completions", "/v1/cn/messages", "/v1/responses"} {
-		res, err := http.Get(base + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("proxy supplied a listener secret to %s", path)
-		}
-	}
 	res, err := http.Get(base + "/workbuddy/v1/models")
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +148,8 @@ func TestReverseProxyForwardsWithTokenAndStreams(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("expected public /health through the proxy, got %d", res.StatusCode)
 	}
-	// Unknown routes stay 404 without forwarding the listener secret.
+	// Any other path is prefixed with the secret too and reaches the listener as-is
+	// (the listener / script decide: unknown paths answer 404 there).
 	res, err = http.Get(base + "/secret-not-workbuddy")
 	if err != nil {
 		t.Fatal(err)

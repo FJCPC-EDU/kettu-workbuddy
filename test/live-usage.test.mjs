@@ -6,13 +6,13 @@ import { loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 const bjDay = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
 
-test('the live usage pane is a dedicated custom view with a fallback; the panel is reachable from Search', () => {
+test('the live usage pane is a dedicated custom view with a fallback; panel is not a pane', () => {
   const manifest = JSON.parse(read('plugin.json'))
   const ext = manifest.extensions['sh.kettu']
   const panel = ext.views.find((v) => v.id === 'panel')
   const pane = ext.views.find((v) => v.id === 'live-usage')
   assert.ok(panel && pane)
-  assert.equal(panel.pane, true)
+  assert.equal(panel.pane, undefined)
   assert.equal(pane.pane, true)
   assert.equal(pane.page, undefined)
   assert.equal(pane.kind, 'custom')
@@ -24,8 +24,8 @@ test('the live usage pane is a dedicated custom view with a fallback; the panel 
   assert.ok(fallback && fallback.kind === 'list' && !fallback.pane && !fallback.page)
   const sidebar = ext.slots.find((s) => s.slot === 'sidebar.page')
   assert.equal(sidebar.view, 'panel')
-  // Search targets the main panel, keeping the usage pane separate.
-  assert.deepEqual(ext.views.filter(v => v.pane).map(v => v.id), ['panel', 'live-usage'])
+  // At most one pane view; the sidebar entry does not point at it.
+  assert.equal(ext.views.filter((v) => v.pane === true).length, 1)
   assert.notEqual(sidebar.view, pane.id)
 })
 
@@ -87,7 +87,7 @@ test('usage.poll returns a scrubbed live summary: credits, tokens, breakdowns an
   })
   await plugin.settle()
   const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
-  assert.equal(msg.version, '0.5.20')
+  assert.equal(msg.version, '0.5.15')
   assert.equal(msg.day, day)
   // Accounts: one expired, one available but routing off.
   assert.equal(msg.accounts.length, 3)

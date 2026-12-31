@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadCodeBuddy, cliEnd, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
 
-const event = (stream = true) => ({ id: 'live-request', from: '127.0.0.1', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'workbuddy:glm-test', messages: [{ role: 'user', content: 'PRIVATE CONVERSATION' }], tools: [], stream, max_tokens: 4096 }) })
+const event = (stream = true) => ({ id: 'live-request', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'workbuddy:glm-test', messages: [{ role: 'user', content: 'PRIVATE CONVERSATION' }], tools: [], stream, max_tokens: 4096 }) })
+const transcript = 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15, credits_used: 0.25 } }) + '\n\ndata: [DONE]\n\n'
 const rows = async (p) => {
   await p.emit('ui.message', { view: 'panel', frame: 'live-test', message: { type: 'live.poll' } })
   return p.posted.filter((p) => p.to?.frame === 'live-test' && p.message.type === 'live').at(-1).message.rows
@@ -10,7 +11,7 @@ const rows = async (p) => {
 const endedHandle = () => { throw new Error('The handle is unknown, or what it stood for has ended') }
 
 for (const stream of [true, false]) test('a completed response stays successful when caller finish finds an ended handle; stream=' + stream, async () => {
-  const p = await boot({ cli: { answer: () => [{ text: 'OK' }, cliEnd(12, 3)] }, finish: endedHandle })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }), finish: endedHandle })
   await p.emit('network.request', event(stream))
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state !== 'running' && p.finishes.length)
   const [r] = await rows(p)
@@ -26,38 +27,38 @@ for (const stream of [true, false]) test('a completed response stays successful 
 })
 
 for (const broken of ['truncated', 'read error', 'SSE error']) test('caller finish preserves the original ' + broken, async () => {
-  const p = await boot({ finish: endedHandle, cli: { answer: () => [{ text: 'start' },
-    {code: broken === 'truncated' ? 'incomplete' : broken === 'read error' ? 'protocol' : 'failed', raw: 'private-data' }] } })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'up' }), finish: endedHandle, read: async () => {
+    if (broken === 'read error') throw new Error('upstream connection reset')
+    return { data: broken === 'truncated' ? transcript.replace('\"finish_reason\":\"stop\"', '\"finish_reason\":null').replace('data: [DONE]', '') : 'data: {"error":{"message":"upstream failed"}}\n\n', done: true }
+  } })
   await p.emit('network.request', event())
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'failed')
   const [r] = await rows(p)
-  assert.match(r.error, broken === 'truncated' ? /未完成/ : broken === 'read error' ? /不兼容/ : /未成功/)
+  assert.match(r.error, broken === 'truncated' ? /EOF/ : broken === 'read error' ? /upstream connection reset/ : /流内错误/)
   assert.ok(!r.error.includes('caller:'))
   const snap = await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
   assert.equal(snap.data.forward.stats.finished, 0)
   assert.equal(snap.data.forward.stats.failed, 1)
 })
 async function boot(opts = {}) {
-  const p = loadCodeBuddy({ timerDelay: ms => ms === 25000 ? 75 : undefined, ...opts })
+  const p = loadPlugin({ storage: storageWithAccounts([makeAccount()]), ...opts })
   await p.settle()
   return p
 }
 
 test('a heartbeat cannot cancel a response whose terminator is already held', async (t) => {
-  let releaseEof
+  let releaseEof, reads = 0
   const eofGate = new Promise(resolve => { releaseEof = resolve })
-  t.after(() => releaseEof())
+  t.after(() => releaseEof({ data: '', done: true }))
   const p = await boot({
-    timerDelay: ms => ms === 10000 ? 5 : undefined,
-    write: async (_, data) => {
-      if (data.startsWith(':')) throw new Error('caller closed')
-      if (data.includes('[DONE]')) await eofGate
-    },
+    open: async () => ({ status: 200, handle: 'up' }),
+    read: async () => (++reads === 1 ? { data: transcript, done: false } : eofGate),
+    // A heartbeat write would fail; content/tail writes still succeed.
+    write: async (_, data) => { if (data.startsWith(':')) throw new Error('caller closed') },
     finish: endedHandle,
   })
   await p.emit('network.request', event())
-  await p.waitFor(() => p.writes.some(w => w.data.includes('[DONE]')))
-  // Let a heartbeat interval pass with the final delivery pending.
+  // Let a heartbeat interval pass while the terminator is held and EOF awaits.
   await new Promise(resolve => setTimeout(resolve, 25))
   // Once the terminator is held no heartbeat is written, so a caller closing at the
   // terminator can no longer race a heartbeat into cancelling the completed upstream.
@@ -65,26 +66,24 @@ test('a heartbeat cannot cancel a response whose terminator is already held', as
   releaseEof({ data: '', done: true })
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state !== 'running' && p.finishes.length)
   assert.equal((await rows(p))[0].state, 'done')
-  assert.equal(p.nativeSent.some(f => f.type === 'cliCancel'), false)
+  assert.ok(!p.closed.includes('up'))
 })
 
-test('international requests stop before any upstream write or finish', async () => {
-  const p = await boot({ accounts: [makeAccount({ site: 'workbuddy-ai' })], finish: endedHandle })
+test('ended caller handles still preserve a successful international response', async () => {
+  const p = await boot({ storage: storageWithAccounts([makeAccount({ site: 'workbuddy-ai' })]), open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }), finish: endedHandle })
   const req = event()
   req.body = req.body.replace('workbuddy:glm-test', 'workbuddy-ai:glm-test')
-  assert.equal((await p.emit('network.request', req))[0].status, 409)
-  assert.equal(p.requests.length + p.cli.sent.length + p.finishes.length, 0)
-  assert.equal((await rows(p))[0].state, 'failed')
+  await p.emit('network.request', req)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.ok(p.requests.every(r => ['/v3/config', '/v2/chat/completions'].includes(new URL(r.url).pathname)))
+  assert.equal((await rows(p))[0].state, 'done')
 })
 
 for (const stream of [true, false]) test('live captures running then done with route, usage and credits; stream=' + stream, async (t) => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
   t.after(() => release())
-  const p = await boot({ cli: { answer: () => [{text:'OK'}, cliEnd(12,3)], read: async turn => {
-    if (turn.frames.length === 2) { await gate; p.clock.now += 2500 }
-    return turn.frames.shift()
-  } } })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'up-live' }), read: async () => { await gate; p.clock.now += 2500; return { data: transcript, done: true } } })
   const [answer] = await p.emit('network.request', event(stream))
   assert.equal(answer.more, true)
   let live = await rows(p)
@@ -110,9 +109,9 @@ for (const stream of [true, false]) test('live captures running then done with r
   if (!stream) assert.equal(JSON.parse(p.writes.map((w) => w.data).join('')).object, 'chat.completion')
 })
 
-for (const status of [502, 429, 401]) test('live records CLI errors as HTTP ' + status + ' and scrubs errors', async () => {
+for (const status of [500, 429, 401]) test('live records upstream HTTP ' + status + ' and scrubs errors', async () => {
   const account = makeAccount()
-  const p = await boot({ cli: { open: () => ({ code: ({ 502: 'failed', 429: 'rate', 401: 'login' })[status], raw: 'failure ' + account.access + ' ' + account.refresh }) } })
+  const p = await boot({ open: async () => ({ status, handle: 'up-error' }), read: async () => ({ data: JSON.stringify({ msg: 'failure ' + account.access + ' ' + account.refresh }), done: true }) })
   const [answer] = await p.emit('network.request', event())
   assert.equal(answer.status, status)
   const [r] = await rows(p)
@@ -120,8 +119,7 @@ for (const status of [502, 429, 401]) test('live records CLI errors as HTTP ' + 
   assert.equal(r.status, status)
   assert.equal(r.stage, 'open')
   assert.equal(r.credits, undefined)
-  assert.match(r.error, /未成功|受限|请在账号页登录/)
-  assert.ok(!r.error.includes('failure'))
+  assert.ok(r.error.includes('failure'))
   const snapshot = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   for (const token of [account.access, account.refresh]) assert.ok(!JSON.stringify(snapshot).includes(token))
   if (status === 401) {
@@ -154,7 +152,7 @@ test('live clips to 200, allowlists fields, recovers interrupted rows, and clear
 test('live clear during response does not resurrect a record', async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
-  const p = await boot({ cli: { read: async turn => { await gate; return turn.frames.shift() } } })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'up' }), read: async () => { await gate; return { data: transcript, done: true } } })
   await p.emit('network.request', event())
   await p.sendFromPanel({ type: 'live.clear' })
   release()
@@ -163,26 +161,24 @@ test('live clear during response does not resurrect a record', async () => {
 })
 
 test('live collects usage across split events and marks truncated response failed with HTTP 200', async () => {
-  const p = await boot({ cli: { answer: () => [{text:'partial'},{text:'split'}, {code:'incomplete', usage:{input_tokens:12, output_tokens:3}}] } })
+  const broken = transcript.replace('data: [DONE]', '').replace('"finish_reason":"stop"', '"finish_reason":null')
+  const p = await boot({ open: async () => ({ status: 200, handle: 'split' }), chunks: { split: [broken.slice(0, 37), broken.slice(37)] } })
   await p.emit('network.request', event())
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'failed')
   const [r] = await rows(p)
   assert.equal(r.status, 200)
   assert.equal(r.stage, 'response')
-  assert.equal(r.usage.total_tokens, undefined)
-  assert.match(r.error, /未完成/)
-  assert.equal((await p.sendFromPanel({ type:'hello' }, m => m.type==='snapshot')).data.usage.tokensTotal, 0)
+  assert.equal(r.usage.total_tokens, 15)
+  assert.match(r.error, /EOF/)
 })
 
 test('live uses a newer stored balance only as an attributed estimate', async () => {
   const a = makeAccount({ credits: { total: 30, at: Date.now() - 10000 } })
   let p
-  p = await boot({ storage: storageWithAccounts([a]), cli: { answer: () => {
+  p = await boot({ storage: storageWithAccounts([a]), open: async () => ({ status: 200, handle: 'balance' }), read: async () => {
     p.store.set('account:' + a.id, { ...a, credits: { total: 28.5, at: Date.now() } })
-    const end = cliEnd(12, 3)
-    delete end.credits
-    return [{text:'OK'}, end]
-  } } })
+    return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
+  } })
   await p.emit('network.request', event())
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
   const [r] = await rows(p)
@@ -191,7 +187,7 @@ test('live uses a newer stored balance only as an attributed estimate', async ()
 })
 
 test('live persistence failure never breaks a model answer', async () => {
-  const p = await boot({ cli: { answer: () => [{ text: 'OK' }, cliEnd(12, 3)] } })
+  const p = await boot({ open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }) })
   const call = p.kettu.call
   p.kettu.call = async (name, ...args) => { if (name === 'storage.set' && args[0] === 'forward-live') throw new Error('disk full'); return call(name, ...args) }
   const [answer] = await p.emit('network.request', event(false))
@@ -215,8 +211,8 @@ const richEvent = () => {
     messages: [
       { role: 'system', content: 'SYSTEM SECRET PROMPT' },
       { role: 'user', content: 'PRIVATE QUESTION' },
-      { role: 'assistant', content: 'PRIVATE ANSWER', tool_calls: [{ type: 'function', id: 'use', function: { name: 'probe', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'use', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
+      { role: 'tool', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
+      { role: 'assistant', content: 'PRIVATE ANSWER' },
     ],
     tools: [{ type: 'function', function: { name: 'probe', description: 'PRIVATE TOOL SCHEMA', parameters: { type: 'object', properties: {} } } }],
     stream: true,
@@ -228,9 +224,11 @@ const richEvent = () => {
 test('live rows keep route timestamps and context composition numbers only', async () => {
   let p
   p = await boot({
-    cli: {
-      open: () => { p.clock.now += 120 },
-      read: turn => { p.clock.now += turn.frames.length === 2 ? 800 : 320; return turn.frames.shift() },
+    open: async () => { p.clock.now += 120; return { status: 200, handle: 'up-ctx' } },
+    read: async () => {
+      if (!p.__read) { p.__read = true; p.clock.now += 800; return { data: transcript.slice(0, 30), done: false } }
+      p.clock.now += 320
+      return { data: transcript.slice(30), done: true }
     },
   })
   await p.emit('network.request', richEvent())
@@ -274,7 +272,7 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   const saved = Array.from({ length: 80 }, (_, i) => ({ id: 'r' + i, state: 'done', startedAt: Date.now() - i * 1000, endedAt: Date.now() - i * 1000 + 500, durationMs: 500, accountName: 'acc' + i, usage: {} }))
   const p = await boot({ storage: { ...storageWithAccounts(accounts), 'forward-live': saved } })
   await p.settle()
-  const before = p.calls.length
+  const before = p.calls.filter((c) => c.name === 'storage.get').length
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.live.length, 50)
   assert.equal(snap.data.live[0].id, 'r0')
@@ -294,7 +292,7 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
 test('today used credits accumulate, survive live.clear, ignore failures, and reset on a new day', async () => {
   const account = makeAccount()
   let p
-  p = await boot({ storage: storageWithAccounts([account]), cli: { answer: () => [{ text: 'OK' }, cliEnd(12, 3)] } })
+  p = await boot({ storage: storageWithAccounts([account]), open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }) })
   const started = p.clock.now
   await p.emit('network.request', event())
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
@@ -306,19 +304,17 @@ test('today used credits accumulate, survive live.clear, ignore failures, and re
   assert.equal(snap.data.creditUsage.byAccount['@' + account.id], 0.25)
   assert.ok(!JSON.stringify(snap).includes(account.access))
   // a balance-delta estimate is counted and marked estimated
-  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 30, at: started - 1000 } }]), cli: { answer: () => {
+  const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 30, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
     est.store.set('account:' + account.id, { ...account, credits: { total: 28.5, at: est.clock.now } })
-    const end = cliEnd(12, 3)
-    delete end.credits
-    return [{text:'OK'}, end]
-  } } })
+    return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
+  } })
   await est.emit('network.request', event())
   await est.waitFor(() => est.store.get('forward-live')?.[0]?.state === 'done')
   const estSnap = await est.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(estSnap.data.creditUsage.total, 1.5)
   assert.equal(estSnap.data.creditUsage.estimated, 1.5)
   // failed requests never add usage
-  const fail = await boot({ storage: storageWithAccounts([account]), cli: { open: () => ({ code: 'rate' }) } })
+  const fail = await boot({ storage: storageWithAccounts([account]), open: async () => ({ status: 429, handle: 'limited' }), read: async () => ({ data: '{}', done: true }) })
   await fail.emit('network.request', event())
   const failSnap = await fail.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(failSnap.data.creditUsage.total, 0)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assertRetired, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { apiResponse, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const now = Date.parse('2026-12-27T10:01:00+08:00')
 const day = '2026-12-27'
@@ -10,7 +10,7 @@ const model = 'deepseek-v4.1-flash'
 const cn = makeAccount({ id: 'fixture-cn', uid: 'uid-fixture-cn', name: 'Same Name', access: 'fixture-access-only-cn', refresh: 'fixture-refresh-only-cn', expires: now + 60 * hour })
 const intl = makeAccount({ ...cn, id: 'fixture-intl', uid: 'uid-fixture-intl', site: 'workbuddy-ai', access: 'fixture-access-only-intl', refresh: 'fixture-refresh-only-intl' })
 const prefs = { checkinTime: '23:59', notify: false, registerProviders: false }
-const controls = '\nexports.test = { wbLiveStart, wbLiveEnd, wbLiveUpdate, wbLivePublic, wbCreditLedger, wbQuotaLedger, wbQuotaUsageRecord, wbRouteAtomic, wbLoadState, wbRemoveAccount, wbLiveBalanceDelta };'
+const controls = '\nexports.test = { wbLiveStart, wbLiveEnd, wbLiveUpdate, wbLivePublic, wbCreditLedger, wbQuotaLedger, wbQuotaUsageRecord, wbRouteAtomic, wbStartJob, wbNoteSlot, wbSlotEntry, wbLoadState, wbRemoveAccount, wbRefreshAccount, wbLiveBalanceDelta };'
 const boot = async ({ storage = {}, accounts = [cn], ...opts } = {}) => {
   const p = loadPlugin({ now, prefs, storage: { ...storageWithAccounts(accounts), ...storage }, instrument: (code) => code + controls, ...opts })
   await p.settle()
@@ -92,14 +92,19 @@ test('W07/W08 quota backfill and completion use endedAt, aliases, reset anchors 
 test('W09 incomplete package or enterprise balances retain the last credible source and reserve', async () => {
   const enterprise = { ...intl, enterpriseId: 'fixture-team', credits: { total: 17, at: now - 1, enterprise: true, source: 'enterprise-usage' } }
   const personal = { ...cn, credits: { total: 12, at: now - 1, source: 'personal-packages' } }
-  const p = await boot({ accounts: [enterprise, personal] })
+  const p = await boot({ accounts: [enterprise, personal], fetch: async (url) => {
+    if (url.endsWith('get-enterprise-user-usage')) return apiResponse({ limitNum: 100 })
+    if (url.endsWith('get-user-resource')) return apiResponse({ Accounts: [{ CapacitySize: 100 }, { CapacityRemain: 30 }] })
+    return apiResponse({})
+  } })
   for (const account of [enterprise, personal]) {
-    await assertRetired(p, { type: 'account.refresh', id: account.id })
+    const result = await p.exports.test.wbRefreshAccount(account)
+    assert.equal(result.ok, false)
     assert.deepEqual(p.store.get('account:' + account.id).credits, account.credits)
   }
+  assert.equal(p.requests.filter((r) => r.url.endsWith('get-user-resource')).length, 1, 'enterprise did not fall through to personal packages')
   const accounts = (await snapshot(p)).accounts
-  assert.ok(accounts.every(a => a.credits === null && !a.codebuddy.enabled))
-  assert.deepEqual(p.requests, [])
+  assert.ok(accounts.every((a) => a.credits.total < 20))
 })
 
 test('W10/W11/W20 daily usage retains history across clear, midnight and restart, with stable account IDs', async () => {
@@ -143,36 +148,80 @@ test('W12 an overlapping or already used balance observation cannot be attribute
   finish(p, again, a)
 })
 
-test('W06/W17 an old queued job cannot recreate an account removed during a wake', async () => {
-  const job = { kind: 'refresh', state: 'running', accountIds: [cn.id] }
-  const p = await boot({ storage: { job } })
-  await Promise.all([p.exports.test.wbRemoveAccount(cn.id), p.emit('background.wake')])
-  assert.deepEqual(p.store.get('account-index'), [])
-  assert.equal(p.store.has('account:' + cn.id), false)
-  assert.deepEqual(p.store.get('job'), job)
-  assert.deepEqual(p.requests, [])
+test('W06/W17 lock covers the first await and final checkpoint cleanup; a removed queued account is never used', async () => {
+  const gap = deferred(), cleanup = deferred(), bootRead = deferred()
+  let reading = false, clearing = false
+  const p = await boot({ accounts: [cn, intl], hooks: { accountGap: () => gap.promise }, fetch: async (url) => url.endsWith('checkin-activity-status') ? apiResponse({ active: true, today_checked_in: true }) : apiResponse({ Accounts: [] }) })
+  const call = p.kettu.call
+  p.kettu.call = async (name, ...args) => {
+    if (!reading && name === 'storage.get' && args[0] === 'account:' + cn.id) {
+      reading = true
+      await bootRead.promise
+    }
+    if (name === 'storage.delete' && args[0] === 'task-checkpoint') { clearing = true; await cleanup.promise }
+    return call(name, ...args)
+  }
+  const api = p.exports.test
+  const first = api.wbStartJob({ kind: 'checkin', accountIds: [cn.id, intl.id] })
+  assert.ok(reading)
+  assert.match((await api.wbStartJob({ kind: 'refresh', accountIds: [cn.id] })).error, /正在运行/)
+  bootRead.resolve()
+  const started = (await first).job
+  await p.waitFor(() => p.store.get('task-checkpoint')?.job?.progress?.done === 1)
+  await api.wbRemoveAccount(intl.id)
+  gap.resolve()
+  await p.waitFor(() => clearing)
+  assert.match((await api.wbStartJob({ kind: 'refresh', accountIds: [cn.id] })).error, /正在运行/)
+  assert.match(await p.exports.checkin({ account: cn.id }), /正在运行/)
+  cleanup.resolve()
+  await p.waitFor(() => !p.store.has('task-checkpoint'))
+  assert.equal(p.store.get('job').id, started.id)
+  assert.equal(p.store.get('job').state, 'partial')
+  assert.match(p.store.get('job').results[1].text, /未执行/)
+  assert.equal(p.store.has('account:' + intl.id), false)
+  assert.ok(p.requests.every((r) => r.init.headers?.['X-User-Id'] !== intl.uid))
 })
 
-test('W16 missing runstate salt is initialized once without changing legacy slots and restrictions', async () => {
-  const state = { restricted: { [cn.id]: day }, slots: { checkin: { attempts: { '09:05': 2 }, settled: { '09:05': [cn.id] } }, travel: {} } }
-  const p = await boot({ storage: { runstate: state } })
-  const [a,b] = await Promise.all([p.exports.test.wbLoadState(), p.exports.test.wbLoadState()])
-  assert.match(a.salt, /^[a-f0-9]{32}$/)
-  assert.deepEqual(a, b)
-  assert.deepEqual(p.store.get('runstate'), { ...state, salt: a.salt })
+test('W16 failed slot counts are independent and completed/partial accounts are not eligible to replay', async () => {
+  const p = await boot()
+  const api = p.exports.test
+  const first = { kind: 'checkin', day, at: '09:00' }
+  const second = { ...first, at: '10:00' }
+  await api.wbNoteSlot(first, false, [{ accountId: cn.id, ok: true }, { accountId: intl.id, partial: true }])
+  await api.wbNoteSlot(first, false)
+  await api.wbNoteSlot(second, false)
+  const state = await api.wbLoadState()
+  assert.deepEqual(api.wbSlotEntry(state, first).attempts, { '09:00': 2, '10:00': 1 })
+  assert.deepEqual(api.wbSlotEntry(state, first).settled['09:00'], [cn.id, intl.id])
+  assert.deepEqual(api.wbSlotEntry(state, second).settled['10:00'], [])
+  assert.deepEqual(api.wbSlotEntry(state, { ...first, day: '2026-12-28' }).attempts, {})
 })
 
-test('W18 API key accounts cannot enter personal jobs or refresh via the panel/tool', async () => {
-  const p = await boot({ accounts: [{ ...cn, source: 'key', key: 'synthetic-key' }] })
-  for (const type of ['checkin.run','account.refresh','refresh.run']) await assertRetired(p, { type, id: cn.id })
-  assert.equal(p.exports.checkin, undefined)
-  assert.doesNotMatch(await p.exports.accounts(), /synthetic-key/)
+test('W18 API Key accounts cannot enter personal jobs or refresh via the panel/tool', async () => {
+  const key = makeAccount({ source: 'key', access: 'fixture-key-not-a-real-credential', refresh: '' })
+  const p = await boot({ accounts: [key] })
+  const before = p.requests.length
+  assert.match(await p.exports.checkin({ account: key.id }), /没有可签到/)
+  const r = await p.sendFromPanel({ type: 'account.refresh', id: key.id }, (m) => m.type === 'toast')
+  assert.match(r.message, /不支持个人状态刷新/)
+  assert.equal(p.requests.length, before)
 })
 
-test('W06 a pending terminal checkpoint never schedules another write or deletion on wake', async () => {
-  const cp = { state: { slots: {} }, job: { kind: 'checkin', state: 'done', id: 'existing' } }
-  const p = await boot({ storage: { 'task-checkpoint': cp } })
-  await p.emit('background.wake')
-  assert.equal(p.calls.filter(c => c.args[0] === 'task-checkpoint').length, 0)
-  assert.deepEqual(p.store.get('task-checkpoint'), cp)
+test('W06 a failed terminal checkpoint delete leaves the guard engaged until wake retries it', async () => {
+  const p = await boot({ fetch: async () => apiResponse({ Accounts: [] }) })
+  const api = p.exports.test
+  const invoke = p.kettu.call
+  let attempts = 0
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'storage.delete' && args[0] === 'task-checkpoint' && ++attempts === 1) throw Error('fixture temporary deletion failure')
+    return invoke(name, ...args)
+  }
+  assert.ok((await api.wbStartJob({ kind: 'refresh', accountIds: [cn.id] })).job)
+  await p.waitFor(() => attempts === 1)
+  assert.ok(p.store.has('task-checkpoint'))
+  assert.match((await api.wbStartJob({ kind: 'refresh', accountIds: [cn.id] })).error, /正在运行/)
+  await p.emit('background.wake', {})
+  assert.equal(attempts, 2)
+  assert.equal(p.store.has('task-checkpoint'), false)
+  assert.ok((await api.wbStartJob({ kind: 'refresh', accountIds: [cn.id] })).job)
 })

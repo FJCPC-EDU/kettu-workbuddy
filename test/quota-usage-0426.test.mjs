@@ -1,28 +1,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadCodeBuddy, makeAccount, cliDelivered, cliEnd, assertRetired } from './helpers.mjs'
+import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
 import { createFakeDocument } from './ui-dom.mjs'
 
 const NOW = Date.parse('2026-12-26T10:00:00+08:00')
 const HOUR = 3600000
 const DAY = 24 * HOUR
 const NEXT_MIDNIGHT = Date.parse('2026-12-27T00:00:00+08:00')
-
+const sse = (usage) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }], usage }) + '\n\ndata: [DONE]\n\n'
 
 function account(id, name, uid, site = 'workbuddy') {
   return makeAccount({ id, name, uid, site, access: 'secret-access-' + id, refresh: 'secret-refresh-' + id, credits: { total: 100, at: NOW }, expires: NOW + 30 * DAY, refreshExpiresAt: NOW + 30 * DAY, createdAt: NOW - DAY, updatedAt: NOW })
 }
-async function boot(opts = {}) {
-  const p = loadCodeBuddy({ now: opts.now ?? NOW, storage: opts.storage,
-    accounts: opts.accounts || [account('wb_a0','主号','u-0')], prefs: { routing: {mode:'order', ...opts.routing} },
-    timerDelay: ms => ms === 1500 ? 8 : undefined,
-    cli: { answer: opts.answer || (() => [{text:'OK'},cliEnd(1000000,0)]) },
-    instrument: code => code + '\nexports.block = wbRouteBlock; exports.classify = wbRouteRefusal;' })
+function upstream(handler) {
+  const handles = new Map(); let seq = 0
+  return {
+    open: async (url, init) => { const r = await handler(url, init); const h = 'h' + (++seq); handles.set(h, r.body === undefined ? sse({ prompt_tokens: 1000000, completion_tokens: 0, total_tokens: 1000000 }) : r.body); return { status: r.status || 200, headers: r.headers || {}, handle: h } },
+    read: async (handle) => { const t = handles.get(handle) || ''; handles.delete(handle); return { data: t, done: true } },
+  }
+}
+async function boot(options = {}) {
+  const opts = options
+  const up = upstream(opts.handler || (() => ({ status: 200 })))
+  const p = loadPlugin({
+    now: opts.now === undefined ? NOW : opts.now,
+    storage: { ...storageWithAccounts(opts.accounts || [account('wb_a0', '主号', 'u-0')]), ...(opts.storage || {}) },
+    prefs: { registerProviders: false, routing: { mode: 'order', ...(opts.routing || {}) } },
+    fetch: opts.fetch || (async () => apiResponse({})),
+    open: up.open,
+    read: up.read,
+  })
   await p.settle()
   return p
 }
-const chat = (id, model) => ({ from: '127.0.0.1', id: 'q-' + id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: model || 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'q ' + id }] }) })
+const chat = (id, model) => ({ id: 'q-' + id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: model || 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'q ' + id }] }) })
 const snapOf = async (p) => (await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')).data
 const limitOf = (snap, id) => snap.accounts.find((a) => a.id === id).modelLimits.find((l) => l.model === 'deepseek-v4.1-flash')
 
@@ -40,11 +52,13 @@ test('quota usage persists across live-row trimming: 250 calls, live trimmed to 
   assert.equal(first.tokens, 200 * 800000)
   assert.equal(first.calls, 200)
   // 5 more calls with a small retention (live rows trimmed to 50): the persistent store keeps counting.
-  const q = await boot({ storage: { ...Object.fromEntries(p.store), prefs: { registerProviders: false, routing: { mode: 'order' }, liveLimit: 50 } } })
-  for (let i = 0; i < 5; i++) {
-    assert.equal((await q.emit('network.request', chat(i)))[0].status, 200)
-    await cliDelivered(q, chat(i).id)
-  }
+  const up = upstream(() => ({ status: 200, body: sse({ prompt_tokens: 1000000, completion_tokens: 0, total_tokens: 1000000 }) }))
+  const q = loadPlugin({
+    now: NOW, storage: { ...Object.fromEntries(p.store), prefs: { registerProviders: false, routing: { mode: 'order' }, liveLimit: 50 } },
+    fetch: async () => apiResponse({}), open: up.open, read: up.read,
+  })
+  await q.settle()
+  for (let i = 0; i < 5; i++) await q.emit('network.request', chat(i))
   await q.waitFor(() => q.store.get('quota-usage') && Object.values(q.store.get('quota-usage').buckets)[0].calls === 205)
   await new Promise((r) => setTimeout(r, 30))
   const live = q.store.get('forward-live')
@@ -78,19 +92,24 @@ test('manual balance refresh does NOT clear quota usage: only a window reset doe
   const p = await boot({
     accounts: [acc],
     storage: { 'forward-live': [{ id: 'r0', state: 'done', startedAt: NOW - 1000, site: 'workbuddy', model: 'deepseek-v4.1-flash', accountId: acc.id, accountName: acc.name, usage: { prompt_tokens: 50000000, total_tokens: 50000000 } }] },
+    fetch: async (url) => {
+      if (new URL(url).pathname.includes('/billing/meter/get-user-resource')) return apiResponse({ Response: { Data: { Accounts: [{ PackageName: '赠送', CapacityUnit: 'credit', CapacityRemainPrecise: 88, CycleEndTime: '2099-01-01 00:00:00' }] } } })
+      return apiResponse({})
+    },
   })
   await snapOf(p)
   const before = p.store.get('quota-usage')
   assert.ok(Object.values(before.buckets)[0].tokens === 50000000)
-  await assertRetired(p, {type:'account.refresh',id:acc.id})
+  await p.sendFromPanel({ type: 'account.refresh', id: 'wb_a0' }, (m) => m.type === 'snapshot')
   await p.settle()
-  assert.equal(p.store.get('account:wb_a0').credits.total, 100, 'stored balance remains unchanged')
+  assert.equal(p.store.get('account:wb_a0').credits.total, 88, 'balance refreshed from upstream')
   const after = p.store.get('quota-usage')
   assert.deepEqual(after, before, 'manual refresh keeps the persisted quota usage untouched')
   const snap = await snapOf(p)
   assert.equal(limitOf(snap, 'wb_a0').used, 50000000)
   // Batch refresh as well.
-  await assertRetired(p, 'refresh.run')
+  await p.sendFromPanel({ type: 'refresh.run' }, (m) => m.type === 'job.started')
+  await p.waitFor(() => { const j = p.store.get('job'); return j && j.kind === 'refresh' && j.state !== 'running' && j.finishedAt })
   assert.deepEqual(p.store.get('quota-usage'), before, 'batch refresh also keeps the persisted quota usage')
 })
 
@@ -102,8 +121,7 @@ test('upstream model-quota below the local count shows full (100%) and still blo
   const storage = {
     'quota-usage': { buckets: { ['wb_a0|deepseek-v4.1-flash|' + dayStart + '|' + NEXT_MIDNIGHT]: { tokens: 1000000, calls: 2, at: NOW - 1000 } } },
   }
-  const p = await boot({ accounts: [acc], storage })
-  await p.exports.block(acc, 'deepseek-v4.1-flash', p.exports.classify(429, {}, JSON.stringify({code:6004,msg:'usage will reset at 2026-12-26 13:00:00 UTC+8'})))
+  const p = await boot({ accounts: [acc], storage, handler: () => ({ status: 429, body: JSON.stringify({ code: 6004, msg: 'usage will reset at 2026-12-26 13:00:00 UTC+8' }) }) })
   const [ans] = await p.emit('network.request', chat('u'))
   assert.equal(ans.status, 429, 'all accounts upstream-limited')
   const blocks = p.store.get('routing-state').blocks
@@ -120,7 +138,7 @@ test('upstream model-quota below the local count shows full (100%) and still blo
   assert.equal(lim.usedSource, 'local')
   // Afterwards the account is not routed for this model; sibling models still route.
   const hits = []
-  const q = await boot({ accounts: [acc], storage: { ...Object.fromEntries(p.store), 'quota-usage': p.store.get('quota-usage') }, answer: ({model}) => { hits.push(model); return [{text:'ok'},cliEnd()] } })
+  const q = await boot({ accounts: [acc], storage: { ...Object.fromEntries(p.store), 'quota-usage': p.store.get('quota-usage') }, handler: (url, init) => { hits.push(JSON.parse(init.body || '{}').model); return { status: 200 } } })
   await q.emit('network.request', chat('blocked'))
   assert.equal(hits.length, 0, 'model-quota block holds')
   await q.emit('network.request', chat('sibling', 'glm-5.3'))
@@ -130,7 +148,7 @@ test('upstream model-quota below the local count shows full (100%) and still blo
 test('local 95% reserve still triggers from the persistent store and survives restart; reset clears it', async () => {
   const acc = account('wb_a0', '主号', 'u-0')
   const rows = [{ id: 'r0', state: 'done', startedAt: NOW - 1000, site: 'workbuddy', model: 'deepseek-v4.1-flash', accountId: acc.id, accountName: acc.name, usage: { prompt_tokens: 190000000, total_tokens: 190000000 } }]
-  const p = await boot({ accounts: [acc], storage: { 'forward-live': rows } })
+  const p = await boot({ accounts: [acc], storage: { 'forward-live': rows }, handler: () => ({ status: 200 }) })
   await p.emit('network.request', chat('reserve'))
   const block = p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash']
   assert.equal(block.reason, 'model-quota-reserve')
@@ -145,11 +163,11 @@ test('local 95% reserve still triggers from the persistent store and survives re
   assert.notEqual(lim.upstreamLimited, true)
   // Restart the next morning: the persisted reserve block and usage still hold.
   const saved = Object.fromEntries(p.store)
-  const q = await boot({ accounts: [acc], storage: saved, now: NOW + HOUR })
+  const q = await boot({ accounts: [acc], storage: saved, now: NOW + HOUR, handler: () => ({ status: 200 }) })
   const [afterRestart] = await q.emit('network.request', chat('restart'))
   assert.equal(afterRestart.status, 429, 'reserve still rests the model after restart')
   // Next Beijing day: the reserve block expires and the old bucket is cleared.
-  const r = await boot({ accounts: [acc], storage: Object.fromEntries(q.store), now: NEXT_MIDNIGHT + 1000 })
+  const r = await boot({ accounts: [acc], storage: Object.fromEntries(q.store), now: NEXT_MIDNIGHT + 1000, handler: () => ({ status: 200 }) })
   const [ans] = await r.emit('network.request', chat('next-day'))
   assert.equal(ans.status, 200)
   assert.equal(r.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'], undefined)
@@ -163,14 +181,14 @@ test('failed and cancelled calls do not count; a call is counted once regardless
   const acc = account('wb_a0', '主号', 'u-0')
   const p = await boot({
     accounts: [acc],
-    answer: () => [{text:'ok'}, cliEnd(2000000,1000000)],
+    handler: (url, init) => ({ status: 200, body: sse({ prompt_tokens: 2000000, completion_tokens: 1000000, total_tokens: 3000000 }) }),
   })
   await p.emit('network.request', chat('ok1'))
   await p.waitFor(() => p.store.get('quota-usage') && Object.values(p.store.get('quota-usage').buckets)[0])
   assert.equal(Object.values(p.store.get('quota-usage').buckets)[0].tokens, 3000000)
   assert.equal(Object.values(p.store.get('quota-usage').buckets)[0].calls, 1)
   // A failed upstream (429 not quota) is not counted.
-  const f = await boot({ accounts: [acc], answer: () => [{code:'failed'}] })
+  const f = await boot({ accounts: [acc], handler: () => ({ status: 500, body: '{"message":"boom"}' }) })
   await f.emit('network.request', chat('fail'))
   await f.settle()
   assert.equal(Object.values(f.store.get('quota-usage').buckets || {}).length, 0)
@@ -220,7 +238,7 @@ test('model limit card marks an upstream-limited window as full with the upstrea
     cut('const STR = {', '\nconst ICONS = {'),
     'let currentLang = "zh"; const lang = () => currentLang;',
     cut('function t(key, vars) {', 'function icon(name, size) {'),
-    cut('function pad2(n) {', 'let toastTimer ='),
+    cut('function pad2(n) {', 'function fmtDate(ms) {'),
     cut('function trimNum(n) {', 'function modelSelSet(p) {'),
     cut('function renderModelLimits(a) {', 'function renderAccountCard(a) {'),
     '; return { renderModelLimits, setLang: (l) => { currentLang = l } }',

@@ -18,29 +18,42 @@ test('W19: old activity tools, panel actions, schedule and cached jobs stay unav
     fetch: async () => apiResponse({ Response: { Data: { Accounts: [] } } }),
   })
   await p.settle()
-  assert.deepEqual(Object.keys(p.exports).sort(), ['accounts', 'status'])
+  assert.deepEqual(Object.keys(p.exports).sort(), ['accounts', 'checkin', 'status'])
   for (const type of ['tasks.list', 'tasks.run']) {
     const error = await p.sendFromPanel({ type, id: a.id }, (m) => m.type === 'error')
-    assert.match(error.message, /停用/)
+    assert.match(error.message, /未知操作/)
     assert.doesNotMatch(JSON.stringify(error), /Fixture retired task cache/)
   }
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
-  assert.equal(snap.data.job, undefined)
+  assert.equal(snap.data.job, null)
   assert.equal(snap.data.taskList, undefined)
   assert.equal(snap.data.settings.autoTasks, undefined)
   await p.emit('background.wake', {})
   assert.equal(p.store.get('job').id, retired.id, 'wake never starts a replacement activity job')
-  assert.deepEqual(p.requests, [])
-  assert.deepEqual(p.store.get('tasks-live'), [{ accountName: 'Fixture retired task cache' }])
-  assert.deepEqual(p.store.get('task-checkpoint').job, retired)
+  const reads = new Set(['/billing/meter/get-user-resource', '/v2/billing/meter/checkin-activity-status', '/activity/growth/streak', '/activity/growth/heatmap'])
+  assert.ok(p.requests.length > 0, 'the normal background refresh still runs')
+  assert.ok(p.requests.every((r) => reads.has(new URL(r.url).pathname)))
 })
 
-test('unactivated international trials do not trigger a model request or trial claim', async () => {
-  const p = loadPlugin({ storage: storageWithAccounts([a]), now })
+test('an unactivated trial gets a cooldown, with no enrollment or trial claim', async () => {
+  const p = loadPlugin({
+    now,
+    prefs: { registerProviders: false, autoCheckin: false },
+    storage: storageWithAccounts([a]),
+    fetch: async () => apiResponse({}),
+    open: async () => ({ status: 429, headers: {}, handle: 'fixture-upstream' }),
+    read: async () => ({ data: JSON.stringify({ error: { code: 14017, message: 'trial version is not yet activated' } }), done: true }),
+  })
   await p.settle()
-  const [result] = await p.emit('network.request', { id: 'x', from: '127.0.0.1', path: '/v1/intl/chat/completions', method: 'POST',
-    body: JSON.stringify({ model: 'workbuddy-ai:fixture', messages: [{ role: 'user', content: 'trial' }] }) })
-  assert.equal(result.status, 409)
-  assert.equal(p.requests.length + p.nativeSent.length, 0)
-  assert.deepEqual(p.store.get('account:' + a.id), a)
+  const [answer] = await p.emit('network.request', {
+    id: 'fixture-request', listener: 'WorkBuddy models', method: 'POST', path: '/v1/intl/chat/completions',
+    body: JSON.stringify({ model: 'fixture-model', messages: [{ role: 'user', content: 'Fixture message' }] }),
+  })
+  assert.equal(answer.status, 429)
+  assert.equal(p.requests.filter((r) => r.open).length, 1)
+  assert.ok(p.requests.every((r) => ['/v3/config', '/v2/chat/completions'].includes(new URL(r.url).pathname)))
+  const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  const block = snap.data.accounts[0].routingBlocks.find((r) => r.reason === 'trial-not-activated')
+  assert.ok(block)
+  assert.equal(block.until, now + 600000)
 })

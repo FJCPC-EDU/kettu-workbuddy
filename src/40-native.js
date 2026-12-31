@@ -3,8 +3,27 @@
 // Kettu and talks to this script over stdin/stdout JSON lines through Kettu's
 // `native.start` / `native.send` / `native.message` / `native.exited`.
 //
-// Starts the fixed CodeBuddy harness and maintains the local listener. A
-// missing companion leaves history readable and CLI requests unavailable.
+// What it provides (things the QuickJS sandbox and Kettu's plugin API cannot do):
+//   - real LAN IPv4 addresses of this computer (all private/CGNAT/link-local IPv4,
+//     primary first + hostname + OS) — the 0.4.26 "fill in your LAN IP once" step
+//     is no longer required;
+//   - a fixed-address local reverse proxy: it listens on 127.0.0.1:<port> (only on
+//     the real LAN IPv4 when LAN access is on) on the user's port (57675) and
+//     forwards to Kettu's listener, adding the listener secret as an internal header
+//     (`X-WB-Relay-Secret`) and the real client address for LAN requests. That gives
+//     the user's wanted http://<LAN-IP>:57675/workbuddy/v1/... with no random
+//     segment, while the listener keeps guarding the random path. The companion
+//     never sees account tokens; the user key (Bearer / X-API-Key) is still checked
+//     by the script (wbAccessResolve).
+//   - bounded read of a local account-export file the user picked in the panel
+//     (importRead, ≤ 2 MB, regular files only, read-only);
+//   - a TCP reachability probe (probe).
+//
+// Degradation: when `native` is unavailable (older Kettu, unsupported platform,
+// the program refused/failed to start, or the plugin runs in the test sandbox),
+// every feature falls back to the 0.4.x logic: auto-detected LAN IPs are empty,
+// the panel still accepts a typed LAN IP, and the fixed-address proxy is simply
+// off (the listener's /<secret>/workbuddy/v1/... routes are unchanged).
 
 'use strict'
 
@@ -20,6 +39,7 @@ const WB_NATIVE_HELLO_MS = 1500
 const WB_NATIVE_RESTART_MAX = 3
 const WB_NATIVE_RESTART_BACKOFF_MS = 2000
 const WB_LAN_DETECT_MAX_AGE_MS = 10 * 60 * 1000
+const WB_NATIVE_IMPORT_MAX_BYTES = 2 * 1024 * 1024
 const WB_NATIVE_STATE_KEY = 'native-state'
 
 const wbNative = {
@@ -53,6 +73,8 @@ function wbNativeApi() {
 function wbNativeRunning() {
   return wbNative.state === 'running' && wbNative.hello
 }
+
+const WB_NATIVE_EXITED = 'wb-native-exited'
 
 /**
  * Starts the companion once (single-flight) and resolves true when its hello line
@@ -351,6 +373,36 @@ function wbNativePublic() {
 /** The real LAN IPv4 list, primary first (from the companion, or the last saved detection). */
 function wbNativeLanIps() {
   return { primary: wbNative.net.primary || '', list: Array.isArray(wbNative.net.lanIps) ? wbNative.net.lanIps.slice() : [] }
+}
+
+/** Tier 3: list bounded local WorkBuddy credential/export candidates (metadata only, no contents). */
+function wbNativeScanAuto() {
+  return wbNativeRequest('scanAuto', { maxCandidates: 12 }, 5000)
+}
+
+/** Tier 3: write an account export JSON file into the user's Downloads directory (bounded, UTF-8). */
+function wbNativeExportWrite(name, text, maxBytes) {
+  return wbNativeRequest('exportWrite', {
+    name: String(name || ''),
+    data: String(text || ''),
+    maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : 512 * 1024,
+  }, 8000)
+}
+
+/** Tier 3: which official clients this computer can use for X-Device-Token, without generating one. */
+function wbNativeDeviceTokenStatus() {
+  return wbNativeRequest('deviceTokenStatus', {}, 8000)
+}
+
+/** Tier 3: one real X-Device-Token from the installed official client's Turing SDK. */
+function wbNativeDeviceToken(sdkPath) {
+  const fields = { name: 'workbuddy', ...(sdkPath ? { path: String(sdkPath) } : {}) }
+  return wbNativeRequest('deviceToken', fields, 32000)
+}
+
+/** Tier 3: read account records kept by an earlier install of this plugin (read-only, bounded). */
+function wbNativeStateAdopt() {
+  return wbNativeRequest('stateAdopt', {}, 1500)
 }
 
 /** One-time top-level listeners; registered synchronously because Kettu requires it. */
