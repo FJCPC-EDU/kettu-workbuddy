@@ -1,4 +1,4 @@
-# WorkBuddy · kettu-workbuddy 0.5.24
+# WorkBuddy · kettu-workbuddy 0.5.25
 
 在 Kettu 中使用 WorkBuddy 国内版和 WorkBuddy AI。**每个账号在浏览器完成一次 WorkBuddy 官方授权，模型和任务共用该授权。** 插件按账号续期，不需要再绑定其他产品、填写客户端标识或导入登录文件。这是社区插件，未获腾讯官方背书。
 
