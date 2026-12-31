@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,16 +92,16 @@ func TestCompanionEndToEnd(t *testing.T) {
 		t.Fatalf("ping failed: %v", got["p1"])
 	}
 
-	// importRead: a real temp file is read back as text; relative/missing paths fail.
+	// importRead accepts a plugin backup and refuses relative/missing paths.
 	dir := t.TempDir()
-	file := filepath.Join(dir, "accounts.json")
-	want := `{"accounts":[{"site":"workbuddy"}]}`
+	file := filepath.Join(dir, "workbuddy-accounts-20261228-101112.json")
+	want := `{"format":"workbuddy-accounts","version":1,"accounts":[{"site":"workbuddy"}]}`
 	if err := os.WriteFile(file, []byte(want), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	send(map[string]any{"type": "importRead", "id": "f1", "path": file})
-	send(map[string]any{"type": "importRead", "id": "f2", "path": "relative.json"})
-	send(map[string]any{"type": "importRead", "id": "f3", "path": filepath.Join(dir, "missing.json")})
+	send(map[string]any{"type": "importRead", "id": "f2", "path": filepath.Base(file)})
+	send(map[string]any{"type": "importRead", "id": "f3", "path": filepath.Join(dir, "workbuddy-accounts-20261228-101113.json")})
 	for _, id := range []string{"f1", "f2", "f3"} {
 		for got[id] == nil {
 			m := next()
@@ -112,10 +116,108 @@ func TestCompanionEndToEnd(t *testing.T) {
 	if got["f2"]["ok"] != false || got["f3"]["ok"] != false {
 		t.Fatalf("invalid paths must fail: %v / %v", got["f2"], got["f3"])
 	}
+	send(map[string]any{"type": "deviceToken", "id": "d1"})
+	if denied := next(); denied["ok"] != false || denied["error"] != "workbuddy_device_proof_unavailable" || denied["result"] != nil {
+		t.Fatal("a legacy device request must not issue a proof")
+	}
+	checkCompanionRelay(t, send, next)
 	// Shutdown ends the process by itself.
 	send(map[string]any{"type": "shutdown", "id": "s1"})
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Send two different synthetic requests through the actual companion. Only the
+// local test server sees the relay header. No external fetch or model is used.
+func checkCompanionRelay(t *testing.T, send func(any), next func() map[string]any) {
+	t.Helper()
+	const slot = "fixed-loop"
+	const listener = "fixture-listener"
+	const path = "/workbuddy/v1/chat/completions"
+	requests := map[string]string{
+		"fixture-tool":  `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"echo"}}]}`,
+		"fixture-image": `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}`,
+	}
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("X-API-Key")
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/"+listener+path || r.Header.Get("X-WB-Relay-Secret") != listener || requests[key] == "" || string(body) != requests[key] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, "reply-"+key)
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	send(protocol.Request{Type: "reverse", ID: "r1", Key: slot, Listen: "127.0.0.1:0", Upstream: upstream.URL, Token: listener})
+	listening, reply := next(), next()
+	if listening["event"] != "listening" || listening["id"] != slot || reply["id"] != "r1" || reply["ok"] != true {
+		t.Fatal("companion failed to start a loopback proxy")
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%v%s", listening["port"], path)
+	send(protocol.Request{Type: "probe", ID: "probe1", Host: "127.0.0.1", Port: int(listening["port"].(float64))})
+	checked := next()
+	probe, _ := checked["result"].(map[string]any)
+	if checked["id"] != "probe1" || probe["ok"] != true {
+		t.Fatal("failed to check the local relay port")
+	}
+	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	defer client.CloseIdleConnections()
+	done := make(chan bool, 2)
+	for key, body := range requests {
+		go func() {
+			req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+			if err != nil {
+				done <- false
+				return
+			}
+			req.Header.Set("X-API-Key", key)
+			res, err := client.Do(req)
+			if err != nil {
+				done <- false
+				return
+			}
+			defer res.Body.Close()
+			got, err := io.ReadAll(res.Body)
+			done <- (err == nil && res.StatusCode == 200 && string(got) == "reply-"+key && res.Header.Get("X-WB-Relay-Secret") == "")
+		}()
+	}
+	for range requests {
+		select {
+		case <-arrived:
+		case <-time.After(4 * time.Second):
+			close(release)
+			t.Fatal("two requests did not reach the local listener concurrently")
+		}
+	}
+	close(release)
+	for range requests {
+		if !<-done {
+			t.Fatal("incorrect relay response")
+		}
+	}
+	send(protocol.Request{Type: "reverseStop", ID: "r2", Key: slot})
+	stopped, ack := next(), next()
+	if stopped["id"] == "r2" {
+		stopped, ack = ack, stopped
+	}
+	if stopped["id"] != slot || stopped["event"] != "stopped" || ack["id"] != "r2" || ack["ok"] != true {
+		t.Fatal("missing stop event or reply")
+	}
+}
+
+func TestProbeLimitedToLoopbackRelay(t *testing.T) {
+	for _, req := range []protocol.Request{{Host: "::1", Port: 57675}, {Host: "127.0.0.1", Port: 1023}, {Host: "127.0.0.1", Port: 65536}} {
+		if res := probeHostPort(req.Host, req.Port, time.Millisecond); res.OK || res.Error != "invalid host or port" {
+			t.Error("only the IPv4 loopback relay port range should be accepted")
+		}
 	}
 }
 
