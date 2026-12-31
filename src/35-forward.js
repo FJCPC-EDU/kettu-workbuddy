@@ -505,9 +505,9 @@ function wbCustomModel(model) {
   return typeof model === 'string' && /^custom(-local)?:/.test(model)
 }
 
-async function wbForwardChatHeaders(site, account, ids, model) {
+async function wbForwardChatHeaders(site, account, ids, model, kind = 'chat') {
   const headers = {
-    ...wbSignedHeaders(site, account),
+    ...(kind === 'chat' ? wbModelHeaders(site, account) : wbSignedHeaders(site, account)),
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'X-Agent-Purpose': 'conversation',
@@ -1627,8 +1627,11 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
     if (denied) return denied
     catalog = rows
   } catch (e) {
-    if (e.verification || e.renewalFailed || e.authChanged || wbSignInGone(e)) return wbErrorResponse(e.status || 502, wbScrubText(e.message, target.account))
-    if (target.backup || target.unlisted) return wbErrorResponse(e.status || 503, '无法核对 WorkBuddy 模型权限')
+    const status = e.status >= 400 && e.status <= 599 ? e.status : 502
+    if (e.verification || e.renewalFailed || e.authChanged || wbSignInGone(e)) return wbErrorResponse(status, wbScrubText(e.message, target.account))
+    if (target.backup || target.unlisted || target.requireListed || e.restricted || e.status === 403 || e.catalogFailure || e.businessError) {
+      return wbErrorResponse(status, '无法核对 WorkBuddy 模型权限')
+    }
     // A catalogue can be unavailable while chat is still authorized.
   }
   wbForwardCheck(control)
@@ -1886,7 +1889,7 @@ async function wbChatRequest(event, format, keyId) {
   }
   const job = run().catch(e => {
     wbForwardCountFailure(live)
-    return error(e.status || 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
+    return error(e.status >= 400 && e.status <= 599 ? e.status : 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
   })
   const wait = async ms => {
     let timer

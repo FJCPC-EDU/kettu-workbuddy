@@ -42,7 +42,8 @@ let wbChatLogins = new Map()
 async function wbLoadChatOwners(now) {
   if (!wbOwnersLoaded) {
     const saved = await wbStoreGet(WB_CHAT_OWNERS, {}, true)
-    for (const [field, map] of [['turns', wbRouteTurns], ['sessions', wbChatSessions]]) {
+    const owners = /** @type {const} */ ([['turns', wbRouteTurns], ['sessions', wbChatSessions]])
+    for (const [field, map] of owners) {
       for (const row of Array.isArray(saved[field]) ? saved[field].slice(-512) : []) {
         if (!Array.isArray(row) || !/^[0-9a-f]{32}$/.test(row[0])) continue
         const owner = row[1]
@@ -93,9 +94,10 @@ async function wbClaimChat(live, account) {
         wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
         !wbRouteAllowsModel(prefs, latest, slot.model) || (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
     const modelFallback = ticket.model !== slot.model, realmFallback = ticket.site !== slot.site
+    const row = wbRouteModels(d, latest, now)?.find(m => m.id === slot.model)
+    if (ticket.requireListed && !row) reject()
     if (modelFallback || realmFallback) {
       const source = Object.keys(p.modelFallbacks).find(id => id.toLowerCase() === ticket.model.toLowerCase())
-      const row = wbRouteModels(d, latest, now)?.find(m => m.id === slot.model)
       if (!slot.backup || p.mode === 'manual' || (realmFallback && !p.realmFallback) ||
           (modelFallback && !p.modelFallbacks[source]?.includes(slot.model)) || wbRouteBackupReason(row, slot.model, now)) reject()
     }
@@ -1100,6 +1102,10 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
       if (!target.account) return target
       if (ticket) {
         if (!ticket.site) { ticket.site = site; ticket.model = model }
+        // A recheck that removes a row cannot turn the same request into an
+        // unlisted direct call on another login.
+        ticket.requireListed = ticket.requireListed || target.requireListed
+        target.requireListed = ticket.requireListed
         if (wait) return wbSlowWait(channel, ticket, target)
         const a = target.account
         const slot = { id: a.id, site: a.site, loginAt: a.loginAt || 0, turn: turnKey, session, sent: false,
@@ -1125,6 +1131,7 @@ async function wbRoutePool(ctx, site, model) {
   if (await wbRouteApplyQuotaReserves(d, all, site, model, now, options.preview)) ctx.dirty = true
   const knownHere = !synthetic && pool.some(a => wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id) &&
     wbRouteModels(d, a, now)?.some(m => m.id === model))
+  const requireListed = knownHere || (site === 'workbuddy' && !synthetic && Array.isArray(prefs.models[site]))
   const channel = wbSlowSites.get(site)
   let next = 0, allowModel = false, allowRealm = false
   for (const a of pool) {
@@ -1152,7 +1159,8 @@ async function wbRoutePool(ctx, site, model) {
     else if (balance !== null && balance < WB_BALANCE_RESERVE) reason = 'balance-reserve'
     else if (backup && !row) reason = 'unlisted-fallback'
     else if (backup && wbRouteBackupReason(row, model, now)) reason = 'paid-fallback'
-    else if (known && !row && (knownHere || wbUnlistedDenied(d.catalogs[a.id].policy, model))) reason = 'model-unavailable'
+    else if (knownHere && !row && wbCatalogMissUntil.get(wbLoginKey(a)) > now) reason = 'model-unavailable'
+    else if (known && !row && (requireListed || wbUnlistedDenied(d.catalogs[a.id].policy, model))) reason = 'model-unavailable'
     else if (wbChatUnsupported(row, options)) reason = 'unsupported-content'
     else if (capacity && capacity < needed) reason = 'context-too-small'
     if (options.preview) ctx.previewRows.push({ accountId: a.id, site, model, eligible: !reason, reason })
@@ -1258,7 +1266,7 @@ async function wbRoutePool(ctx, site, model) {
     while (Object.keys(d.cursors).length > 256) delete d.cursors[Object.keys(d.cursors)[0]]
   }
   if (backup) trace.reason = model !== ctx.model ? 'model-fallback' : 'realm-fallback'
-  return { account: chosen.a, siteId: site, model, trace, backup, unlisted: chosen.unlisted }
+  return { account: chosen.a, siteId: site, model, trace, backup, unlisted: chosen.unlisted, requireListed }
 }
 
 async function wbRouteSpeed(account, model, live, usage, success) {

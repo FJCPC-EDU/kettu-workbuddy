@@ -144,6 +144,7 @@ test('explicit invalidation, subject mismatch and revocation are terminal, only 
     [apiError(400, { code: 12153, msg: 'session expired' }), false],
     [apiResponse({ ...rotated, accessToken: fakeJwt({ sub: 'someone-else' }) }), false],
     [apiResponse({ ...rotated, accessToken: fakeJwt({ enterprise_id: 'different' }) }), false],
+    [apiResponse({ ...rotated, domain: 'www.workbuddy.ai' }), false],
     [apiError(401, { externalRevocation: true }), true],
   ]) {
     const p = await boot(async () => answer)

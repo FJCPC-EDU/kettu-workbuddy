@@ -65,15 +65,37 @@ function wbChatModelId(id, d) {
   return !d?.tags?.some(t => /^(?:text-to-image|image-to-image|text-to-video|image-to-video|text-to-speech|speech-to-text|embedding|tts|asr)$/i.test(t))
 }
 
+// Hub wb_tiers.py. A priority badge is not an exclusive subscription gate.
+// Only the billing summary's explicit IsPaidUser flag identifies a free login.
+function wbCatalogTierLimits(roots, account, denied) {
+  if (account.site !== 'workbuddy' || account.enterpriseId || account.tier?.paid !== false) return
+  for (const root of roots) {
+    if (!Array.isArray(root.modelTiers)) continue
+    for (const rule of root.modelTiers) {
+      if (!Array.isArray(rule?.modelIds) || rule.enabled === false) continue
+      const tier = rule.requiredUserType || rule.tier
+      if (typeof tier !== 'string' || !tier.trim() || /^(?:free|personal[-_]free[-_]user)$/i.test(tier.trim())) continue
+      const labels = [rule.badge, rule.badge?.label, rule.badge?.labelEn]
+      const priority = labels.some(s => typeof s === 'string' && (/订阅优先/.test(s) || /^(?:subscription )?priority$/i.test(s.trim())))
+      if (priority && !/^exclusive$/i.test(rule.accessMode)) continue
+      for (const raw of rule.modelIds) {
+        const id = wbCatalogId(raw, account)
+        if (id) denied.add(id.toLowerCase())
+      }
+    }
+  }
+}
+
 // Metadata may live outside the object that names the active models. Merge
 // missing fields only. An explicit denial anywhere takes precedence.
 function wbCatalogDetails(payload, account, custom) {
-  const details = new Map(), denied = new Set()
+  const details = new Map(), denied = new Set(), consoleIds = new Set()
   function add(raw, consoleModel) {
     const id = wbCatalogId(raw?.id, account)
     if (!id || (consoleModel && !id.startsWith('custom:'))) return
     const key = id.toLowerCase()
     if (!wbCatalogAllowed(raw, account)) { denied.add(key); return }
+    if (consoleModel) consoleIds.add(key)
     const prior = details.get(key)
     const tags = Array.isArray(raw.tags) ? raw.tags.filter(t => typeof t === 'string').map(t => t.trim()) : []
     const d = { ...raw, ...prior, id: prior?.id || id, tags: [...new Set([...(prior?.tags || []), ...tags])] }
@@ -103,14 +125,15 @@ function wbCatalogDetails(payload, account, custom) {
   }
   if (account.enterpriseId && Array.isArray(custom)) for (const d of custom) add(d, true)
   for (const key of denied) details.delete(key)
-  return { details, denied }
+  return { details, denied, consoleIds }
 }
 
 function wbProductConfig(payload, options = {}) {
   if (payload?.[WB_NORMALIZED_CONFIG]) return payload
   const account = options.account || { site: options.siteId, enterpriseId: options.enterpriseId }
   const roots = [payload, payload?.data].filter(o => o && typeof o === 'object' && !Array.isArray(o))
-  const { details, denied } = wbCatalogDetails(payload, account, options.custom)
+  const { details, denied, consoleIds } = wbCatalogDetails(payload, account, options.custom)
+  wbCatalogTierLimits(roots, account, denied)
   const restricted = roots.some(root => !wbCatalogAllowed(root, account))
   const lists = roots.flatMap(root => [root.allowedModelIds, root.allowedModels]).filter(Array.isArray)
   const permitted = id => !restricted && !denied.has(id.toLowerCase()) && lists.every(list => list.includes(id))
@@ -153,12 +176,21 @@ function wbProductConfig(payload, options = {}) {
     }
   }
   const ids = (best?.models || []).filter(permitted)
+  // An enterprise config may contain switches alone (magpie plugins #2915).
+  // Only its separate, authenticated console list can establish membership.
+  const consoleOnly = account.site === 'workbuddy' && !hasAgents && !malformed && !!account.enterpriseId &&
+    payload?.data?.enterpriseId === account.enterpriseId
   const seen = new Set(ids.map(id => id.toLowerCase()))
   const models = []
   for (const [key, d] of details) {
     if (!permitted(d.id)) continue
     models.push(d)
-    if (!ids.length || seen.has(key) || !active(d.id)) continue
+    if (seen.has(key) || !active(d.id)) continue
+    if (consoleOnly) {
+      if (consoleIds.has(key)) ids.push(d.id)
+      continue
+    }
+    if (!ids.length) continue
     // These are additions to a live list only. Never manufacture a model from
     // a price, a name suffix or the fixed speech / embedding service list.
     if (d.isDefault === true || (d.isFree !== false && (key === 'hy4flash-free' || key === 'hy4free')) ||
@@ -179,8 +211,8 @@ function wbProductConfig(payload, options = {}) {
   for (const key of details.keys()) if (!ids.some(id => id.toLowerCase() === key)) denied.add(key)
   return {
     [WB_NORMALIZED_CONFIG]: true,
-    policy: { closed: restricted || !!lists.length || (hasList && !ids.length), denied: [...denied] },
-    agent: hasList || restricted || denied.size || roots.some(root => Array.isArray(root.allowedModelIds || root.allowedModels))
+    policy: { closed: consoleOnly || restricted || !!lists.length || (hasAgents && !ids.length), denied: [...denied] },
+    agent: consoleOnly || hasList || restricted || denied.size || lists.length
       ? { name: best?.name, models: ids } : undefined,
     models, reason,
     productFeaturesConfig: payload?.data?.productFeaturesConfig || payload?.productFeaturesConfig,

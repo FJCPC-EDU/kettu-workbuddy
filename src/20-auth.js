@@ -76,7 +76,14 @@ function wbParseEnvelope(res) {
 
 function wbDomainOf(account) {
   const site = wbSite(account && account.site)
-  return wbHostOf(site.endpoint)
+  // AuthenticationHttpInterceptor uses the grant's domain. It can differ
+  // from the API host and must never choose the destination of a request.
+  const host = typeof account?.domain === 'string' ? account.domain.toLowerCase() : ''
+  return site.loginHosts.includes(host) ? host : wbHostOf(site.endpoint)
+}
+
+function wbOtherSiteDomain(site, domain) {
+  return typeof domain === 'string' && WB_SITE_IDS.some(id => id !== site && wbSite(id).loginHosts.includes(domain.toLowerCase()))
 }
 
 function wbEnterpriseHeaders(account) {
@@ -86,6 +93,7 @@ function wbEnterpriseHeaders(account) {
 
 // The caller selects a WorkBuddy build through its official authorization path.
 // Identify the plugin honestly. Never manufacture device or application metadata.
+/** @returns {Record<string, string>} */
 function wbSignedHeaders(site, account) {
   return {
     Authorization: 'Bearer ' + account.access,
@@ -140,7 +148,7 @@ function wbSameLogin(a, b) {
 }
 
 function wbSameCredentials(a, b) {
-  return wbSameLogin(a, b) && a.access === b.access && a.refresh === b.refresh &&
+  return wbSameLogin(a, b) && a.access === b.access && a.refresh === b.refresh && wbDomainOf(a) === wbDomainOf(b) &&
     (a.credentialRevision || 0) === (b.credentialRevision || 0) && (a.accessIssuedAt || 0) === (b.accessIssuedAt || 0)
 }
 
@@ -169,7 +177,7 @@ function wbCredential(value) {
 }
 
 function wbWorkBuddyGrant(a) {
-  return !!a && WB_SITE_IDS.includes(a.site) && !wbIsKeyAccount(a) &&
+  return !!a && WB_SITE_IDS.includes(a.site) && !wbIsKeyAccount(a) && !wbOtherSiteDomain(a.site, a.domain) &&
     (!a.source || a.source === 'workbuddy' || a.source === 'browser') &&
     (!a.kind || a.kind === 'browser' || a.kind === 'workbuddy') && (!a.tokenType || /^bearer$/i.test(a.tokenType)) &&
     wbCredential(a.uid) && wbCredential(a.access) && !/^(ck_|pt_|sk-)/.test(a.access)
@@ -221,6 +229,7 @@ async function wbMergeToken(account, got) {
   }
   const claims = await wbJwtClaims(got.accessToken)
   if ((got.site != null && got.site !== account.site) || (got.uid != null && account.uid && String(got.uid) !== account.uid) ||
+      wbOtherSiteDomain(account.site, got.domain) ||
       (account.uid && claims?.sub && String(claims.sub) !== account.uid) ||
       (account.id && claims?.enterprise_id && String(claims.enterprise_id) !== account.enterpriseId) ||
       (account.id && got.enterpriseId != null && got.enterpriseId !== (account.enterpriseId || ''))) {
@@ -230,7 +239,7 @@ async function wbMergeToken(account, got) {
   const now = Date.now()
   next.access = got.accessToken
   if (got.refreshToken) next.refresh = got.refreshToken
-  if (got.domain) next.domain = got.domain
+  if (got.domain) next.domain = wbDomainOf({ site: account.site, domain: got.domain })
   if (got.tokenType) next.tokenType = got.tokenType
   // A device proof is optional and belongs to the issuing browser grant.
   // Never derive a device identifier from an installation, account or salt.
@@ -884,7 +893,8 @@ async function wbRequest(account, method, path, options = {}) {
   const site = wbSite(account.site)
   const base = options.base || site.endpoint
   if (base !== site.endpoint && base !== site.billing) throw wbErr('未知的 WorkBuddy 服务地址')
-  const catalog = path === '/v3/config' || options.optionalCatalog
+  const productConfig = path === '/v3/config'
+  const catalog = productConfig || options.optionalCatalog
   const billing = options.billingAuth
   const checkin = path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
   const taskDay = options.taskAuth ? options.taskDay || wbDay() : ''
@@ -892,14 +902,22 @@ async function wbRequest(account, method, path, options = {}) {
     const a = await wbEnsureFresh(account)
     if (taskDay && wbTasksPaused(a)) throw wbErr('该账号任务已暂停，请次日再试', { status: 409, stopped: true, notSent: true })
     if (options.taskAuth && (a.enterpriseId || (site.ai && !checkin))) throw wbErr('该账号不支持这项任务', { status: 403 })
-    const headers = { ...wbSignedHeaders(site, a), Accept: 'application/json' }
+    const headers = catalog ? wbModelHeaders(site, a) : wbSignedHeaders(site, a)
+    headers.Accept = 'application/json'
+    // Hub v2.9.6/7 remote_config_headers, CN realm. Only the product config
+    // uses this origin. The signed request still goes to the fixed API host.
+    if (productConfig && !site.ai) {
+      headers.Accept = 'application/json, text/plain, */*'
+      headers.Origin = site.billing
+      headers.Referer = site.billing + '/'
+    }
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (options.taskAuth && !checkin) headers['X-No-Enterprise-Id'] = '1'
     wbAttachDeviceToken(headers, a)
     const init = { method, headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
     const res = await wbHttp(base + path, init, a, taskDay)
-    const doc = path === '/v3/config' ? wbCatalogDocument(res) : null
+    const doc = productConfig ? wbCatalogDocument(res) : null
     const env = doc ? doc.env || {} : wbParseEnvelope(res)
     const topCode = wbResponseCode(env)
     const business = catalog ? [topCode, wbResponseCode(env.error), wbResponseCode(env.data), wbResponseCode(env.data?.error)]
@@ -947,7 +965,7 @@ async function wbRequest(account, method, path, options = {}) {
       if (taskDay) return wbTaskRefusal(a, error)
       throw error
     }
-    if (path === '/v3/config') {
+    if (productConfig) {
       if (doc.reason) throw wbErr(doc.reason, { status, catalogFormat: true })
       // Root and data can hold different parts of one config. Do not unwrap
       // one at the expense of the other, including for optional chat metadata.
@@ -958,6 +976,8 @@ async function wbRequest(account, method, path, options = {}) {
       cfg.businessCode = business
       return cfg
     }
+    // Check ownership before unwrapping the enterprise console's data array.
+    if (options.optionalCatalog && (!wbCatalogAllowed(env, a) || (env.data != null && !wbCatalogAllowed(env.data, a)))) return []
     return env.data !== undefined ? env.data : env
   }
 }

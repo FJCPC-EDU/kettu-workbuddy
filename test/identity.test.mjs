@@ -21,7 +21,8 @@ for (const site of ['workbuddy', 'workbuddy-ai']) for (const identity of [undefi
       assert.equal(new URL(url).host, expected)
       assert.equal(init.headers.Authorization, 'Bearer ' + a.access)
       assert.equal(init.headers['X-Domain'], expected)
-      assert.match(init.headers['User-Agent'], /^kettu-workbuddy\//)
+      const version = p.store.get('boot-version')
+      assert.equal(init.headers['User-Agent'], (site === 'workbuddy' ? 'WorkBuddy/' + version + ' ' : '') + 'kettu-workbuddy/' + version)
       assert.doesNotMatch(JSON.stringify(init.headers), /unused-agent|old\.invalid|X-Client-Platform|X-Codebuddy|X-Stainless|VSCode|agent-cli/i)
     }
     const snap = await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')

@@ -6,8 +6,7 @@ function wbLoginUrlAllowed(url, site) {
   if (typeof url !== 'string' || url.length > 8192 || !WB_SITE_IDS.includes(site)) return false
   const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^\s\\]*)$/i.exec(url)
   if (!match) return false
-  const hosts = wbSite(site).ai ? ['www.workbuddy.ai', 'workbuddy.ai'] : ['copilot.tencent.com', 'www.workbuddy.cn', 'workbuddy.cn']
-  if (!hosts.includes(match[1].toLowerCase())) return false
+  if (!wbSite(site).loginHosts.includes(match[1].toLowerCase())) return false
   let tail = match[2]
   // Inspect encoded keys, nested parameters and hash routes before using the
   // original link. Repeated escaping must not conceal a callback or a secret.

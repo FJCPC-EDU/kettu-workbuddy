@@ -235,7 +235,7 @@ function wbUnlistedDenied(policy, model) {
 function wbRouteCatalogCheck(policy, target, rows, route, body) {
   const { model } = target
   const row = rows.find(m => m.id === model)
-  if (!row && (policy?.closed || policy?.denied?.includes(model.toLowerCase()) ||
+  if (!row && (target.requireListed || policy?.closed || policy?.denied?.includes(model.toLowerCase()) ||
       (rows.length && wbUnlistedDenied(policy, model)) || (/^custom:/i.test(model) && !target.account.enterpriseId))) {
     return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
   }
@@ -286,7 +286,8 @@ function wbRouteUnavailable(target, messages) {
 async function wbRouteTargets(ctx) {
   const { p, site, model, options, order } = ctx
   const first = await wbRoutePool(ctx, site, model)
-  if (first.account || !options.chat || ctx.owner || p.mode === 'manual' || ctx.tried.size || !first.allowRealm) return first
+  if (first.account || !options.chat || ctx.owner || p.mode === 'manual' || ctx.tried.size) return first
+  if (!('allowRealm' in first) || !first.allowRealm) return first
   const other = ctx.allowRealm ? WB_SITE_IDS.find(id => id !== site) : ''
   const targets = first.allowModel ? ctx.chain : []
   const realms = other ? [site, other] : [site]

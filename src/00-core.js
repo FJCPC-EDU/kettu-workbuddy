@@ -29,6 +29,7 @@ const WB_SITES = {
     nameZh: 'WorkBuddy 国内版',
     short: '国内版',
     endpoint: 'https://copilot.tencent.com',
+    loginHosts: ['copilot.tencent.com', 'www.workbuddy.cn', 'workbuddy.cn'],
     // WorkBuddy's personal and enterprise resource meters share this billing origin.
     billing: 'https://www.codebuddy.cn',
     chatBase: 'https://copilot.tencent.com/v2',
@@ -44,6 +45,7 @@ const WB_SITES = {
     nameZh: 'WorkBuddy AI 国际版',
     short: '国际版',
     endpoint: 'https://www.workbuddy.ai',
+    loginHosts: ['www.workbuddy.ai', 'workbuddy.ai'],
     billing: 'https://www.workbuddy.ai',
     chatBase: 'https://www.workbuddy.ai/v2',
     platform: 'workbuddy-ai',

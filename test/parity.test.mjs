@@ -49,8 +49,14 @@ for (const [site, endpoint] of [['workbuddy', 'https://copilot.tencent.com'], ['
       assert.equal(h['X-Enterprise-Id'], a.enterpriseId)
       assert.equal(h['X-Tenant-Id'], a.enterpriseId)
       assert.equal(h['X-Domain'], new URL(endpoint).host)
-      assert.match(h['User-Agent'], /^kettu-workbuddy\//)
-      assert.doesNotMatch(JSON.stringify(h), /UNTRUSTED|X-Untrusted|X-API-Key|X-Stainless|X-IDE|X-Client-Platform|X-Agent-Core|baggage|Origin|Referer/)
+      const cnConfig = site === 'workbuddy' && configs.includes(r)
+      const cnModel = cnConfig || (site === 'workbuddy' && r.open)
+      const version = p.store.get('boot-version')
+      assert.equal(h['User-Agent'], (cnModel ? 'WorkBuddy/' + version + ' ' : '') + 'kettu-workbuddy/' + version)
+      assert.equal(h['X-Requested-With'], cnModel ? 'XMLHttpRequest' : undefined)
+      assert.equal(h.Origin, cnConfig ? 'https://www.codebuddy.cn' : undefined)
+      assert.equal(h.Referer, cnConfig ? 'https://www.codebuddy.cn/' : undefined)
+      assert.doesNotMatch(JSON.stringify(h), /UNTRUSTED|X-Untrusted|X-API-Key|X-Stainless|X-IDE|X-Client-|X-Agent-Core|baggage/)
       if (!r.open) {
         assert.equal(h['X-Private-Data'], undefined)
         assert.equal(h['X-Agent-Intent'], undefined)
@@ -60,7 +66,7 @@ for (const [site, endpoint] of [['workbuddy', 'https://copilot.tencent.com'], ['
     for (const config of configs) {
       assert.equal(config.url, endpoint + '/v3/config')
       assert.equal(config.init.headers['Content-Type'], undefined)
-      assert.equal(config.init.headers.Accept, 'application/json')
+      assert.equal(config.init.headers.Accept, site === 'workbuddy' ? 'application/json, text/plain, */*' : 'application/json')
     }
     assert.equal(chats[0].url, endpoint + '/v2/chat/completions')
     const h = chats[0].init.headers

@@ -21,6 +21,13 @@ const config = {
 const snapshot = async p => (await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')).data.providers.workbuddy
 const sync = async p => (await p.sendFromPanel({ type: 'provider.sync' }, m => m.type === 'snapshot')).data.providers.workbuddy
 const ids = p => p.providers.get('cn').models.map(m => m.id)
+async function chat(p, model = two[0], path = 'chat/completions') {
+  const input = path === 'responses' ? { input: 'hello' } : { messages: [{ role: 'user', content: 'hello' }] }
+  const [answer] = await p.emit('network.request', { id: 'check-' + path, method: 'POST', path: '/v1/cn/' + path,
+    body: JSON.stringify({ model, ...input }) })
+  return answer
+}
+
 async function boot(fetch, account = cn, selected = two, storage = {}) {
   const hooks = {}
   const p = loadPlugin({ now, storage: { ...storageWithAccounts(Array.isArray(account) ? account : [account]), ...storage },
@@ -33,6 +40,116 @@ async function boot(fetch, account = cn, selected = two, storage = {}) {
   await p.settle()
   return Object.assign(p, hooks)
 }
+
+// Hub v2.9.7 remote_config_headers and _test_remote_catalog.py. The missing
+// document is a synthetic response, not a recording of an account's traffic.
+test('CN browser grant requests the product catalogue and delivers the selected chat on that same grant', async () => {
+  const a = { ...cn, source: 'workbuddy', domain: 'www.workbuddy.cn', identity: 'cli', userAgent: 'ignored-legacy' }
+  const p = await boot(async (url, { headers: h }) => {
+    if (url !== 'https://copilot.tencent.com/v3/config' || h.Authorization !== 'Bearer ' + a.access ||
+        h['X-User-Id'] !== a.uid || h['X-Domain'] !== a.domain || h['X-Requested-With'] !== 'XMLHttpRequest' ||
+        h.Accept !== 'application/json, text/plain, */*' || h.Origin !== 'https://www.codebuddy.cn' ||
+        h.Referer !== 'https://www.codebuddy.cn/' || !h['User-Agent'].startsWith('WorkBuddy/')) return apiResponse({ models: [] })
+    return apiResponse({ agents: [{ name: 'cli', models: [two[1]] }],
+      products: [{ models: [{ id: two[1], maxInputTokens: 32768 }, { id: 'retired' }] }] })
+  }, a)
+  const info = await snapshot(p)
+  assert.deepEqual(info.available.map(m => m.id), [two[1]])
+  assert.equal(info.available[0].contextWindow, 32768)
+  assert.deepEqual(info.selected, two)
+  assert.deepEqual(ids(p), [two[1]])
+  assert.equal(info.catalogError, '')
+  assert.equal(info.catalogStale, false)
+  assert.equal(p.requests.length, 1)
+  assert.equal((await chat(p, two[1])).status, 200)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  const version = p.store.get('boot-version')
+  for (const { init: { headers: h } } of p.requests) {
+    assert.equal(h['User-Agent'], 'WorkBuddy/' + version + ' kettu-workbuddy/' + version)
+    assert.equal(h['X-Domain'], a.domain)
+    assert.equal(h['X-User-Id'], a.uid)
+    assert.equal(h.Authorization, 'Bearer ' + a.access)
+    assert.doesNotMatch(JSON.stringify(h), /X-Client-|X-IDE-|X-API-Key|X-Device-|CLI\/|ignored-legacy/)
+  }
+  const upstream = p.requests.filter(r => r.open)
+  assert.equal(upstream.length, 1)
+  assert.equal(upstream[0].init.headers.Origin, undefined)
+  assert.equal(upstream[0].init.headers.Referer, undefined)
+  assert.equal(p.store.get('forward-live')[0].accountId, a.id)
+  assert.equal(p.opened.length, 0)
+})
+
+test('a missing CN catalogue cannot borrow the other login’s model for a chat', async () => {
+  const second = { ...cn, id: 'second', uid: 'user-second', access: 'second-access', domain: 'www.workbuddy.cn' }
+  const p = await boot(async (_, { headers: h }) => h.Authorization === 'Bearer ' + second.access
+    ? apiResponse({ uid: second.uid, agents: { cli: { models: [two[0]] } } })
+    : apiResponse({ models: [] }), [cn, second])
+  assert.deepEqual(ids(p), [two[0]])
+  assert.equal((await snapshot(p)).catalogPartial, true)
+  const preview = async () => (await p.sendFromPanel({ type: 'routing.preview', requestId: 77, model: two[0],
+    site: 'workbuddy' }, m => m.requestId === 77)).data
+  assert.equal((await preview()).selected.accountId, second.id)
+  assert.equal((await chat(p)).status, 200)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.deepEqual(p.requests.filter(r => r.open).map(r => r.init.headers.Authorization), ['Bearer ' + second.access])
+  assert.equal(p.store.get('forward-live')[0].accountId, second.id)
+  assert.deepEqual(Object.keys(p.store.get('routing-state').catalogs), [second.id])
+  assert.equal(p.requests.filter(r => r.init.headers['X-User-Id'] === cn.uid).length, 1)
+})
+
+test('a CN subscription gate restricts the known free login without promoting a priority badge or a tier ID', async () => {
+  const free = { ...cn, tier: { paid: false } }
+  const paid = { ...cn, id: 'paid', uid: 'paid-owner', access: 'paid-access', tier: { paid: true } }
+  const fetch = async () => apiResponse({ agents: { cli: { models: two } }, modelTiers: [
+    { modelIds: [two[0], 'unlisted'], requiredUserType: 'standard', accessMode: 'exclusive', badge: '订阅优先' },
+    { modelIds: [two[1]], requiredUserType: 'standard', badge: { labelEn: 'Subscription priority' } },
+    { modelIds: [two[1]], tier: 'standard', enabled: false },
+    { modelIds: [two[1]], tier: 'personal_free_user' },
+  ] })
+  const p = await boot(fetch, [free, paid], null)
+  const rows = a => p.store.get('routing-state').catalogs[a.id].models.map(m => m.id)
+  assert.deepEqual(rows(free), [two[1]])
+  assert.deepEqual(rows(paid), two)
+  assert.deepEqual(ids(p).sort(), two)
+  assert.equal((await chat(p)).status, 200)
+  assert.deepEqual(p.requests.filter(r => r.open).map(r => r.init.headers['X-User-Id']), [paid.uid])
+  const q = await boot(fetch, cn, null)
+  assert.deepEqual(ids(q), two, 'an unknown subscription is not a free subscription')
+})
+
+for (const [name, failed] of [
+  ['no agents', apiResponse({ models: [] })],
+  ['empty agent', apiResponse({ agents: { cli: { models: [] } } })],
+  ['error envelope', apiResponse({ error: { code: 403 }, agents: config.agents })],
+  ['changed membership', apiResponse({ agents: { cli: { models: [two[1]] } } })],
+]) test('an advertised model must still belong to the selected login before sending, ' + name, async () => {
+  let response = apiError(200, config)
+  const p = await boot(async () => response)
+  response = failed
+  assert.ok((await chat(p)).status >= 400)
+  assert.equal(p.requests.some(r => r.open || r.start), false)
+  assert.deepEqual((await snapshot(p)).selected, two)
+})
+
+test('loss of the only listed model cannot make another login eligible as an unlisted call', async () => {
+  const second = { ...cn, id: 'second', uid: 'second-owner', access: 'second-grant' }
+  let listed = true
+  const p = await boot(async (_, { headers }) => listed && headers['X-User-Id'] === cn.uid
+    ? apiError(200, config) : apiResponse({ models: [] }), [cn, second], null)
+  listed = false
+  assert.ok((await chat(p)).status >= 400)
+  assert.equal(p.requests.some(r => r.open || r.start), false)
+})
+
+for (const path of ['chat/completions', 'responses', 'messages']) test('old selections cannot authorize ' + path + ' after a failed CN read', async () => {
+  const selected = ['claude-example', two[0]]
+  for (const failed of [apiResponse({ models: [] }), apiResponse({ agents: [] }), apiResponse({ error: { code: 403 } })]) {
+    const p = await boot(async () => failed, cn, selected)
+    assert.ok((await chat(p, selected[0], path)).status >= 400)
+    assert.equal(p.requests.some(r => r.open || r.start), false)
+    assert.deepEqual((await snapshot(p)).selected, selected)
+  }
+})
 
 test('reload with two selections and an empty WorkBuddy agent takes the longest active cli list, with root and nested metadata', async () => {
   const p = await boot(async () => apiError(200, config))
@@ -55,9 +172,7 @@ test('reload with two selections and an empty WorkBuddy agent takes the longest 
   assert.deepEqual(full.capAliases, [two])
   const [listed] = await p.emit('network.request', { id: 'models', method: 'GET', path: '/v1/cn/models' })
   assert.deepEqual(JSON.parse(listed.body).data.filter(m => m.type === 'chat').map(m => m.id), two)
-  const [answer] = await p.emit('network.request', { id: 'chat', method: 'POST', path: '/v1/cn/chat/completions',
-    body: JSON.stringify({ model: two[0], messages: [{ role: 'user', content: 'hello' }] }) })
-  assert.equal(answer.status, 200)
+  assert.equal((await chat(p)).status, 200)
   const upstream = p.requests.find(r => r.open)
   assert.equal(JSON.parse(upstream.init.body).reasoning_effort, 'high')
   assert.equal(upstream.init.headers.Authorization, 'Bearer ' + cn.access)
@@ -100,6 +215,8 @@ for (const [name, answer, why] of [
   ['null', apiError(200, null), /根层为null.*HTTP 200/],
   ['array', apiError(200, [config]), /根层为数组.*HTTP 200/],
   ['data array', apiResponse([config]), /data 为数组.*HTTP 200/],
+  ['no agents', apiResponse({ models: [] }), /缺少 agents.*data 为对象.*HTTP 200.*code 0/],
+  ['empty agents', apiResponse({ agents: [], products: [{ models: [{ id: 'retired' }] }] }), /聊天模型列表为空.*HTTP 200/],
   ['nested metadata', apiResponse({ 'private-fixture': config }), /缺少 agents.*data 为对象.*HTTP 200/],
   ['media metadata only', apiResponse({ models: [{ id: 'movie', tags: ['image-to-video'] }] }), /缺少 agents.*HTTP 200/],
   ['bad agents', apiResponse({ agents: 'private-fixture' }), /data.agents 为字符串.*HTTP 200/],
@@ -173,6 +290,39 @@ test('enterprise custom models require a matching grant and cannot override an e
   const q = await boot(fetch, cn, null)
   assert.deepEqual(ids(q), ['shared'])
   assert.equal(q.requests.length, 1)
+})
+
+// magpie-community/plugins #2915, enterprise-models.test.mjs. The separate
+// console list is authoritative only for the matching tenant's custom IDs.
+test('CN enterprise switches without agents can use only that enterprise’s current console models', async () => {
+  const team = { ...cn, enterpriseId: 'org-1' }
+  const switches = { enterpriseId: team.enterpriseId, productFeatures: {}, agentControl: {} }
+  const custom = { id: 'custom:one|team', supportsToolCall: true }
+  let product = apiResponse(switches)
+  let consoleReply = apiResponse([custom, { id: 'custom:foreign', enterpriseId: 'org-2' }, { id: 'custom:off', disabled: true },
+    { id: 'custom:photo', type: 'image' }, { id: 'standard' }])
+  const p = await boot(async url => url.endsWith('/v3/config') ? product : consoleReply, team, null)
+  assert.deepEqual(ids(p), [custom.id])
+  assert.equal(p.requests[1].url, 'https://copilot.tencent.com/console/enterprises/org-1/config/models')
+  for (const r of p.requests) {
+    assert.equal(r.init.headers['X-User-Id'], team.uid)
+    assert.equal(r.init.headers['X-Enterprise-Id'], team.enterpriseId)
+    assert.equal(r.init.headers.Authorization, 'Bearer ' + team.access)
+  }
+  assert.equal((await chat(p, custom.id)).status, 200)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.equal(JSON.parse(p.requests.find(r => r.open).init.body).model, custom.id)
+  for (consoleReply of [apiResponse([]), apiResponse([custom], { code: 403 }), apiResponse([custom], { uid: 'another' }),
+    apiResponse({ enterpriseId: 'org-2', list: [custom] }), apiError(403, {})]) {
+    const info = await sync(p)
+    assert.deepEqual(info.available, [])
+    assert.equal(info.placeholder, 'error')
+  }
+  consoleReply = apiResponse([custom])
+  for (product of [apiResponse({ ...switches, enterpriseId: 'org-2' }), apiResponse({ ...switches, success: false }),
+    apiResponse({ ...switches, agents: 'broken' }), apiResponse({ ...switches, allowedModelIds: [] })]) {
+    assert.deepEqual((await sync(p)).available, [])
+  }
 })
 
 for (const change of [{ loginAt: now }, { uid: 'new-owner' }, { enterpriseId: 'new-org' }, { site: 'workbuddy-ai' }, { expired: true }]) {

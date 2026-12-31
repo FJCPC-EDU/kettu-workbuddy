@@ -45,7 +45,7 @@ async function wbRelayHeaders(site, account, model, kind) {
   const salt = (await wbLoadState()).salt || ''
   const hex = await wbRandomHex(32)
   const ids = { message: hex, turn: hex, conv: await wbRelayConversationId(account.id, String(salt) + ':relay:' + (kind || 'media'), 32) }
-  const headers = await wbForwardChatHeaders(site, account, ids, model || '')
+  const headers = await wbForwardChatHeaders(site, account, ids, model || '', kind || 'media')
   if (kind === 'speech') {
     return Object.assign({}, headers, { Accept: 'text/event-stream' })
   }

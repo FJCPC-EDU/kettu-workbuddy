@@ -163,7 +163,9 @@ async function wbListAccounts(strict = false) {
 }
 
 // Account-object writes and removal share one queue. Work started before removal may not recreate the row.
+/** @type {Promise<unknown>} */
 let wbAccountWrites = Promise.resolve()
+/** @template T @param {() => T | PromiseLike<T>} work */
 function wbAccountWrite(work) {
   const task = wbAccountWrites.then(work)
   wbAccountWrites = task.catch(() => {})

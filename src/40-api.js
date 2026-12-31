@@ -612,6 +612,9 @@ async function wbEnterpriseCustomModels(account) {
 }
 
 const wbCatalogReads = new Map()
+// A failed lookup is different from a login that hasn't been checked yet.
+// Remember only the expiry, never a rejected document or an empty model cache.
+const wbCatalogMissUntil = new Map()
 
 function wbModelCatalogAll(account) {
   const key = wbLoginKey(account)
@@ -627,7 +630,11 @@ async function wbClearLoginCatalog(account, startedAt) {
   if (wbMediaCatalogs.get(key)?.at <= startedAt) wbMediaCatalogs.delete(key)
   await wbRouteAtomic(async state => {
     const cached = state.catalogs[account.id]
-    if (!cached || cached.at > startedAt || !wbSameLogin(account, await wbLoadAccount(account.id, true))) return
+    if (cached?.at > startedAt || !wbSameLogin(account, await wbLoadAccount(account.id, true))) return
+    wbCatalogMissUntil.delete(key)
+    wbCatalogMissUntil.set(key, Date.now() + WB_CATALOG_TTL_MS)
+    if (wbCatalogMissUntil.size > 500) wbCatalogMissUntil.delete(wbCatalogMissUntil.keys().next().value)
+    if (!cached) return
     delete state.catalogs[account.id]
     await wbRoutePersist(state)
   })
@@ -652,6 +659,7 @@ async function wbReadCatalog(account) {
   else if (!await wbRouteCatalog(account, rows, capAliases, cfg.policy)) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
   const media = wbMediaModelsFromConfig(cfg)
   const key = wbLoginKey(account)
+  if (rows.length) wbCatalogMissUntil.delete(key)
   wbMediaCatalogs.delete(key)
   wbMediaCatalogs.set(key, { at: Date.now(), media })
   if (wbMediaCatalogs.size > 500) wbMediaCatalogs.delete(wbMediaCatalogs.keys().next().value)

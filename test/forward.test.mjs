@@ -90,7 +90,7 @@ test('POST /v1/chat/completions uses the WorkBuddy grant and streams the answer'
   assert.equal(h['X-Product'], 'SaaS')
   for (const name of ['X-IDE-Type', 'X-Client-Platform', 'X-Agent-Core', 'baggage']) assert.equal(h[name], undefined)
   assert.equal(h['X-Private-Data'], 'true')
-  assert.match(h['User-Agent'], /^kettu-workbuddy\//)
+  assert.match(h['User-Agent'], /^WorkBuddy\/(\d+\.\d+\.\d+) kettu-workbuddy\/\1$/)
   assert.ok(h['X-Conversation-ID'])
   assert.ok(h['X-Conversation-Request-ID'])
   assert.ok(h['X-Conversation-Message-ID'])

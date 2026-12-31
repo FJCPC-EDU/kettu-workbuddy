@@ -44,10 +44,36 @@ async function boot({ accounts = [], storage, prefs, answer } = {}) {
   return p
 }
 
+test('a browser grant retains its WorkBuddy domain across login, catalogue, chat and renewal', async () => {
+  const domain = 'www.workbuddy.cn'
+  const p = await boot({ answer: async path => {
+    if (path.endsWith('/auth/token')) return apiResponse({ ...grant, domain })
+    if (path.endsWith('/auth/token/refresh')) return apiResponse({ accessToken: 'renewed-grant', expiresIn: 3600 })
+  } })
+  const done = await poll(p, (await start(p)).id)
+  assert.equal(done.type, 'login.done')
+  const key = 'account:' + done.account.id
+  assert.equal(p.store.get(key).domain, domain)
+  await p.waitFor(() => p.providers.get('cn')?.models[0]?.id === 'vision')
+  await p.settle()
+  p.store.set(key, { ...p.store.get(key), expires: now + 1000 })
+  assert.equal((await chat(p)).status, 200)
+  assert.equal(p.store.get(key).domain, domain)
+  const requests = p.requests.filter(r => /login\/account|\/v3\/config|token\/refresh|chat\/completions/.test(r.url))
+  for (const { url, init } of requests) {
+    assert.equal(new URL(url).origin, 'https://copilot.tencent.com')
+    assert.equal(init.headers['X-Domain'], domain)
+  }
+  assert.equal(requests.filter(r => r.url.endsWith('/token/refresh')).length, 1)
+  assert.equal(requests.find(r => r.open).init.headers.Authorization, 'Bearer renewed-grant')
+  assert.equal(p.opened.length, 1)
+})
+
 test('0.5.20 history and empty, expired, or mismatched grants never authorize a call', async () => {
   const rows = [legacy, { ...legacy, id: 'wb_other', uid: 'other', access: 'ignored-other', expires: now + 3600000 },
     makeAccount({ id: 'blank', uid: 'blank', access: '   ' }), makeAccount({ id: 'absent', uid: 'none', access: '' }),
     makeAccount({ id: 'old', uid: 'old', expires: now, refreshExpiresAt: now }),
+    makeAccount({ id: 'mismatch', uid: 'foreign', domain: 'www.workbuddy.ai', expires: now + 3600000 }),
     makeAccount({ id: 'expired', uid: 'expired', expired: true }), makeAccount({ id: 'no-uid', uid: '' }),
     makeAccount({ id: 'no-access', access: undefined, uid: 'invalid' })]
   const storage = { 'windows-cli-affinity': { sessions: [['legacy', {}]] },
@@ -323,6 +349,7 @@ for (const [label, who, token] of [
   ['other UID', { ...profile, uid: 'different' }, grant],
   ['other site', { ...profile, site: 'workbuddy-ai' }, grant],
   ['other token site', profile, { ...grant, site: 'workbuddy-ai' }],
+  ['other token domain', profile, { ...grant, domain: 'WWW.WorkBuddy.AI' }],
   ['other enterprise', { ...profile, type: 'enterprise', enterpriseId: 'different', enterpriseName: 'Other' }, grant],
   ['expired grant', profile, { ...grant, expiresAt: now }],
 ]) test('panel card target cannot be converted into a new account on ' + label, async () => {

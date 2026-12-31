@@ -1,6 +1,19 @@
 // Request correlation and optional device proofs returned by WorkBuddy itself.
 'use strict'
 
+// The CN catalogue selects a product by User-Agent (Hub remote_config_headers).
+// Use the browser platform and this plugin's application ID and version, as
+// in UserAgentHttpInterceptor.buildUserAgent. No desktop, IDE or CLI version.
+function wbModelHeaders(site, account) {
+  const headers = wbSignedHeaders(site, account)
+  headers['X-Domain'] = wbDomainOf(account)
+  if (!site.ai) {
+    headers['User-Agent'] = site.name + '/' + WB_VERSION + ' ' + WB_USER_AGENT
+    headers['X-Requested-With'] = 'XMLHttpRequest'
+  }
+  return headers
+}
+
 async function wbRelayConversationId(uid, salt, length) {
   const digest = await kettu.call('crypto.sha256', { data: String(salt) + ':' + String(uid) })
   return String(digest && digest.hex ? digest.hex : '').slice(0, length || 36)

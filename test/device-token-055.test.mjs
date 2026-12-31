@@ -31,9 +31,14 @@ function assertNoPrivateAccess(p) {
   for (const frame of p.nativeSent) assert.ok(['info', 'workbuddyStatus'].includes(frame.type), frame.type)
   for (const frame of p.nativeSent.filter(f => f.type === 'workbuddyStatus')) assert.deepEqual(Object.keys(frame).sort(), ['id', 'type'])
   for (const { name, args } of p.calls) if (name.startsWith('storage.')) assert.doesNotMatch(String(args[0]), /^(device-token|windows-cli|codebuddy|adopt-)/i)
-  for (const { init } of p.requests) {
-    for (const key of Object.keys(init.headers)) assert.doesNotMatch(key, /^(x-device-|x-channel-device-|x-stainless-|x-client-|x-ide-|x-codebuddy|baggage|origin|referer)/i)
-    assert.match(init.headers['User-Agent'], /^kettu-workbuddy\/\d+\.\d+\.\d+$/)
+  for (const { url, init } of p.requests) {
+    for (const key of Object.keys(init.headers)) assert.doesNotMatch(key, /^(x-device-|x-channel-device-|x-stainless-|x-client-|x-ide-|x-codebuddy|baggage)/i)
+    const config = url === 'https://copilot.tencent.com/v3/config'
+    const model = config || url === 'https://copilot.tencent.com/v2/chat/completions'
+    const version = p.store.get('boot-version')
+    assert.equal(init.headers.Origin, config ? 'https://www.codebuddy.cn' : undefined)
+    assert.equal(init.headers.Referer, config ? 'https://www.codebuddy.cn/' : undefined)
+    assert.equal(init.headers['User-Agent'], (model ? 'WorkBuddy/' + version + ' ' : '') + 'kettu-workbuddy/' + version)
   }
   assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.notifications, p.nativeSent, p.store.get('log')]), /old-\w+-proof|fixture-private|fixture-auth-/)
 }
