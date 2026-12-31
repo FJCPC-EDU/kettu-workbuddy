@@ -130,7 +130,7 @@ async function wbAccessKey() {
 
 /**
  * Resolves the incoming listener path into the internal path + auth decision.
- * Returns { ok: true, path } or { ok: false, answer }.
+ * Only a validated client key earns the non-secret routing ID 'local'.
  * - `/health` is public.
  * - `/workbuddy/v1/...`, `/workbuddy/mcp` (the fixed path after Kettu's listener secret): the
  *   user key is always required (header: Authorization: Bearer / X-API-Key), even on loopback;
@@ -159,7 +159,7 @@ async function wbAccessResolve(event, rawPath) {
     const key = await wbAccessKey()
     const presented = wbAccessHeaderKey(event)
     if (!key || !presented || !wbAccessKeyEqual(presented, key)) return { ok: false, answer: wbAccessUnauthorized() }
-    return { ok: true, path: rest }
+    return { ok: true, path: rest, keyId: 'local' }
   }
   const isUserRoute = path === '/u' || path.indexOf('/u/') === 0
   if (!isUserRoute) {
@@ -186,7 +186,7 @@ async function wbAccessResolve(event, rawPath) {
   const headerKey = wbAccessHeaderKey(event)
   const presented = headerKey || pathKey
   if (!key || !presented || !wbAccessKeyEqual(presented, key)) return { ok: false, answer: wbAccessUnauthorized() }
-  return { ok: true, path: rest }
+  return { ok: true, path: rest, keyId: 'local' }
 }
 
 /** The listener's secret path ('/secret...') from its local URL, or '' when not up. */

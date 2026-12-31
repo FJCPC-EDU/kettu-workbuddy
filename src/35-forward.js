@@ -1318,6 +1318,8 @@ async function wbForwardChat(event, body, control) {
   let route
   try { route = await wbChatRoute(body, control.live) }
   catch (e) { return wbErrorResponse(e.status || 503, e.status === 400 ? e.message : '无法确认 WorkBuddy 会话') }
+  route.control = control
+  route.keyId = control.keyId
   const tried = new Set(), attempts = []
   let fixedBody = body, finalAnswer, initialTrace
   for (let n = 0; n < 8; n++) {
@@ -1328,34 +1330,26 @@ async function wbForwardChat(event, body, control) {
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.conflict ? 409 : target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
-      if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
-      return answer
+      return finalAnswer || wbRouteUnavailable(target)
     }
     const a = target.account, at = Date.now()
     tried.add(a.id)
     fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
     const answer = await wbForwardChatAttempt(event, body, control, target, route)
     const parsed = wbJsonParse(answer.body || ''), error = parsed.ok && parsed.value && parsed.value.error
-    let refusal = !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
-    if (error && error.code === 'model-unavailable') refusal = { reason: 'model-unavailable', scope: 'model', until: 0, safe: true }
-    if (error && ['context-too-small', 'unsupported-content'].includes(error.code)) refusal = { reason: error.code, scope: 'request', until: 0, safe: true }
+    // Only a local catalogue check before submission may eliminate a candidate.
+    const preflight = !target.backup && wbChatActive.get(control.live)?.sent === false &&
+      ['model-unavailable', 'context-too-small', 'unsupported-content'].includes(error?.code)
+    const refusal = preflight ? { reason: error.code, scope: error.code === 'model-unavailable' ? 'model' : 'request', until: 0 } : route.refusal
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    if (answer.status === 401) {
-      if (refusal && refusal.reason === 'rate-limit') await wbRouteBlock(a, target.model, refusal)
-      wbForwardCountFailure(control.live)
+    if (refusal) await wbChatRefused(a, target.model, refusal, answer)
+    if (!preflight) {
+      if (answer.more) wbForwardStats.lastError = ''
+      else wbForwardCountFailure(control.live)
       return answer
     }
-    if (refusal) {
-      if (['balance-exhausted', 'model-quota'].includes(refusal.reason)) {
-        if (refusal.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
-        else delete answer.headers['retry-after']
-      }
-      if (refusal.scope !== 'request') await wbRouteBlock(a, target.model, refusal)
-    }
-    if (answer.more || !refusal || !refusal.safe) { if (!answer.more) wbForwardCountFailure(control.live); else wbForwardStats.lastError = ''; return answer }
     finalAnswer = answer
   }
   wbForwardCountFailure(control.live)
@@ -1383,26 +1377,12 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   // Optional model metadata can refine the request. It cannot renew a rejected login.
   let catalog = null
   try {
-    const cfg = await wbGet(target.account, '/v3/config', { noRetry: true, optionalCatalog: true })
-    const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
-    if (!await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))) return wbErrorResponse(409, 'WorkBuddy 登录已变化，请重新发起请求')
-    const agent = wbConfigAgent(cfg, site.id)
-    if (Array.isArray(agent?.models) && !rows.some(m => m.id === target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
-    const row = rows.find((m) => m.id === target.model)
-    if (wbChatUnsupported(row, route)) return wbErrorResponse(409, 'Model does not support this request', { code: 'unsupported-content' })
-    if (row && row.contextWindow > 0 && (context ? context.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0) > row.contextWindow) return wbErrorResponse(409, 'Known model context is too small', { code: 'context-too-small' })
-    // Read default efforts and real display names off the config when present.
-    const models = (cfg && cfg.models) || []
-    if (Array.isArray(agent?.models)) {
-      catalog = agent.models.map((id) => {
-        const d = models.find((m) => m && m.id === id) || {}
-        const r = d.reasoning || {}
-        const efforts = Array.isArray(r.supportedEfforts) ? r.supportedEfforts : r.effort ? [r.effort] : []
-        return { id: id, name: d.name || id, reasoning: efforts.length > 0, defaultEffort: r.defaultEffort || (efforts.length ? efforts[0] : '') }
-      })
-    }
+    const { rows, denied } = await wbRouteChatCatalog(target, route, body)
+    if (denied) return denied
+    catalog = rows
   } catch (e) {
     if (e.verification || e.renewalFailed || e.authChanged || wbSignInGone(e)) return wbErrorResponse(e.status || 502, wbScrubText(e.message, target.account))
+    if (target.backup || target.unlisted) return wbErrorResponse(e.status || 503, '无法核对 WorkBuddy 模型权限')
     // A catalogue can be unavailable while chat is still authorized.
   }
   wbForwardCheck(control)
@@ -1477,6 +1457,7 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
       text = typeof res.body === 'string' ? res.body : ''
     }
     const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
+    route.refusal = refusal
     if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
     const rejected = wbUpstreamError(res.status, res.headers || {}, text)
     wbForwardStats.lastError = wbJsonParse(rejected.body).value.error.message
@@ -1526,6 +1507,7 @@ async function wbForwardModels(siteOnly) {
   const accounts = (await wbListAccounts()).filter(wbCanAuthorize)
   const out = []
   const push = (row) => {
+    if (row.id.includes('*')) return
     if (!out.some((x) => x.id === row.id)) out.push(row)
   }
   for (const siteId of sites) {
@@ -1596,7 +1578,7 @@ async function wbForwardRequest(event) {
     }
   }
   const protocol = /^\/v1\/(?:cn\/|intl\/)?(chat\/completions|responses|messages)\/?$/.exec(path)
-  if (protocol) return wbChatRequest(reqEvent, protocol[1] === 'chat/completions' ? 'chat' : protocol[1])
+  if (protocol) return wbChatRequest(reqEvent, protocol[1] === 'chat/completions' ? 'chat' : protocol[1], access.keyId)
   const extra = /^\/v1\/(?:images\/|videos|media\/|audio\/|embeddings)/.test(path)
   if (!extra) return wbErrorResponse(404, 'Use POST /v1/chat/completions or GET /v1/models')
   const liveExtra = wbLiveStart(reqEvent)
@@ -1618,14 +1600,14 @@ async function wbForwardRequest(event) {
 
 // One header budget includes reading the request, authorization, catalogue
 // lookup, uploads and every attempt. The response pump owns the body afterwards.
-async function wbChatRequest(event, format) {
+async function wbChatRequest(event, format, keyId) {
   const messages = format === 'messages'
   const responses = format === 'responses'
   const error = (status, message) => messages ? wbAnthropicError(status, message) : wbErrorResponse(status, message)
   if (String(event.method || '').toUpperCase() !== 'POST') return error(405, 'Use POST for ' + event.path)
   const live = wbLiveStart(event)
   wbLiveUpdate(live, { kind: format })
-  const control = { cancelled: false, handle: event.bodyHandle || '', live }
+  const control = { cancelled: false, handle: event.bodyHandle || '', live, keyId }
   const run = async () => {
     let text
     try { text = await wbListenerBody(event, WB_FORWARD_MAX_BODY, control) }
@@ -1636,6 +1618,7 @@ async function wbChatRequest(event, format) {
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) return error(400, 'Invalid JSON body')
     const body = parsed.value
     if (typeof body.model !== 'string' || !body.model.trim() || body.model.length > 256) return error(400, 'model is required')
+    control.bodyChars = text.length
     wbLiveUpdate(live, { requestedModel: body.model, stream: body.stream === true })
     if (messages) return wbRelayMessages(event, body, control)
     if (responses) control.responses = wbResponsesToChat(body)

@@ -207,38 +207,20 @@ function wbRelayStatusError(res, kind, phase) {
   const f = wbMediaFailure(res.status, env && (env.msg || env.message) ? JSON.stringify(env) : res.text || '', phase || kind)
   return f
 }
-
-/**
- * Shared multi-account loop for non-chat relay calls.
- * run(account, site, target) returns { answer } or { refusal, answer } where refusal comes from wbRouteRefusal.
- * Account-level restrictions (403 / restricted) never rotate to another account.
- */
+// Local selection is final before a potentially billable media submission.
 async function wbRelayLoop(event, routeBody, control, opts) {
-  const tried = new Set()
-  let lastAnswer = null
   const targetModel = opts.liveModel || opts.blockModel || opts.scopeModel
-  for (let n = 0; n < 8; n++) {
-    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
-    wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
-    if (!target.account) {
-      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
-      wbForwardCountFailure(control.live)
-      return lastAnswer
-    }
-    const a = target.account
-    tried.add(a.id)
-    wbLiveUpdate(control.live, { model: opts.liveModel || target.model || opts.scopeModel, requestedModel: opts.liveModel || target.model || opts.scopeModel, accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    const got = await opts.run(a, target)
-    if (!got.refusal) return got.answer
-    const refusal = got.refusal
-    lastAnswer = got.answer
-    if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
-    // Never rotate after an account-level restriction; explicit safe refusals may try the next account.
-    if (refusal.reason === 'restricted' || !refusal.safe) return got.answer
-    if (got.noRotate) return got.answer
+  const target = await wbRouteSelect(routeBody || {}, event.path || '', new Set(), '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
+  wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
+  if (!target.account) {
+    wbForwardCountFailure(control.live)
+    return wbRouteUnavailable(target)
   }
-  wbForwardCountFailure(control.live)
-  return lastAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
+  const a = target.account
+  wbLiveUpdate(control.live, { model: opts.liveModel || target.model || opts.scopeModel, requestedModel: opts.liveModel || target.model || opts.scopeModel, accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+  const { answer, refusal } = await opts.run(a, target)
+  if (refusal && refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
+  return answer
 }
 
 // ---- Anthropic Messages ------------------------------------------------------
@@ -292,21 +274,26 @@ async function wbRelayMessages(event, body, control) {
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
-  const tried = new Set()
-  let lastAnswer = null
-  for (let n = 0; n < 8; n++) {
-    wbForwardCheck(control)
-    const target = await wbRouteSelect({ ...body, model: 'workbuddy:' + picked.model }, event.path || '', tried, route.turn, route)
-    wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
-    if (!target.account) {
-      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503
-      wbForwardCountFailure(control.live)
-      return lastAnswer || wbAnthropicError(target.conflict ? 409 : st, target.error)
-    }
+  route.control = control
+  route.keyId = control.keyId
+  route.nativeMessages = true
+  wbForwardCheck(control)
+  const target = await wbRouteSelect({ ...body, model: 'workbuddy:' + picked.model }, event.path || '', new Set(), route.turn, route)
+  wbForwardCheck(control)
+  wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
+  if (target.account) {
+    chat.model = target.model
     const a = target.account
-    tried.add(a.id)
     wbLiveUpdate(control.live, { accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
     const site = wbSite(a.site)
+    if (target.backup || target.unlisted || !wbRouteModels(wbRouteData, a, Date.now())) {
+      const { denied } = await wbRouteChatCatalog(target, route, body)
+      if (denied) {
+        wbForwardCountFailure(control.live)
+        return wbAnthropicError(denied.status, wbRelayAnswerError(denied))
+      }
+      wbForwardCheck(control)
+    }
     const start = Date.now()
     let account = a
     let res = null
@@ -355,22 +342,21 @@ async function wbRelayMessages(event, body, control) {
       const choice = chat.tool_choice || {}
       const names = new Set((chat.tools || []).map(t => t.name))
       const ids = new Set(chat.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool_use').map(b => b.id) : []))
-      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model, choice, names, ids }, account, control.live)
+      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: target.model, choice, names, ids }, account, control.live)
     }
     let errText = ''
     try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
     const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
     if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
-    if (res.status === 401 && refusal?.reason === 'rate-limit') await wbRouteBlock(account, picked.model, refusal)
     const answer = wbAnthropicError(res.status, wbJsonParse(wbUpstreamError(res.status, res.headers, errText).body).value.error.message, res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
-    lastAnswer = answer
-    if (!refusal || refusal.reason === 'restricted' || !refusal.safe) { wbForwardCountFailure(control.live); return answer }
-    await wbRouteBlock(account, picked.model, refusal)
+    if (refusal) await wbChatRefused(account, target.model, refusal, answer)
+    wbForwardCountFailure(control.live)
+    return answer
   }
   wbForwardCountFailure(control.live)
-  return lastAnswer || wbAnthropicError(503, 'Routing attempt limit reached')
+  return wbRouteUnavailable(target, true)
 }
 
 /** Incremental Anthropic SSE join state (for stream:false). */

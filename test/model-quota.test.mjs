@@ -102,9 +102,14 @@ test('6004 rests only that account and model; sibling models and other accounts 
     },
   })
   const until = Date.parse('2026-12-26T18:00:00+08:00')
-  // First call: a0 refused with 6004, the same request safely rotates to a1.
-  assert.equal((await p.emit('network.request', request('first')))[0].status, 200)
-  assert.deepEqual(hits.map((h) => h.uid), ['u-0', 'u-1'])
+  const [limited] = await p.emit('network.request', request('first'))
+  assert.equal(limited.status, 429)
+  assert.equal(JSON.parse(limited.body).error.code, '6004')
+  assert.equal(JSON.parse(limited.body).error.reset_at, until)
+  assert.equal(limited.headers['retry-after'], String((until - NOW) / 1000))
+  assert.deepEqual(hits, [{ uid: 'u-0', model: 'deepseek-v4.1-flash' }])
+  assert.equal((await p.emit('network.request', request('first')))[0].status, 409)
+  assert.equal(hits.length, 1, 'the same turn must never cross to a1')
   const state = p.store.get('routing-state')
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].reason, 'model-quota')
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].until, until)
@@ -161,9 +166,12 @@ test('6004 upstream reset survives restart, keeps the model rested, and restores
   const p = await boot({
     handler: (url, init) => refused && init.headers['X-User-Id'] === 'u-0' ? { status: 429, body: JSON.stringify({ code: 6004, msg: 'usage will reset at 2026-12-26 12:00:00 UTC+8' }) } : { status: 200 },
   })
-  // Only a0 fails 6004; the request rotates to a1.
+  // The refusal and the binding survive a restart. A separate session can use a1.
   const first = await p.emit('network.request', request('before'))
-  assert.equal(first[0].status, 200)
+  assert.equal(first[0].status, 429)
+  assert.equal(JSON.parse(first[0].body).error.code, '6004')
+  assert.equal(first[0].headers['retry-after'], '7200')
+  assert.deepEqual(openedUid(p), ['u-0'])
   assert.equal(p.store.get('routing-state').blocks['wb_a0|deepseek-v4.1-flash'].until, until)
   refused = false
   const saved = Object.fromEntries(p.store)
@@ -403,7 +411,11 @@ test('product config ModelRateLimitCap lines pair a paid alias into the same quo
       return { status: 200 }
     },
   })
-  assert.equal((await p.emit('network.request', request('paid', 'deepseek-v4.1-flash-paid')))[0].status, 200)
+  const [limited] = await p.emit('network.request', request('paid', 'deepseek-v4.1-flash-paid'))
+  assert.equal(limited.status, 429)
+  assert.equal(limited.headers['retry-after'], '28800')
+  assert.equal(JSON.parse(limited.body).error.code, '6004')
+  assert.deepEqual(hits, [{ uid: 'u-0', model: 'deepseek-v4.1-flash-paid' }])
   const state = p.store.get('routing-state')
   assert.deepEqual(state.capAliases.workbuddy['deepseek-v4.1-flash-paid'], ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-paid'])
   assert.equal(state.blocks['wb_a0|deepseek-v4.1-flash'].reason, 'model-quota', 'alias 6004 is stored under the canonical window model')
