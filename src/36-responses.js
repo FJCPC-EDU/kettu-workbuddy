@@ -33,7 +33,7 @@ function wbResponsesToChat(body) {
     if (!item || typeof item !== 'object') invalid('Invalid input item')
     const type = item.type || (item.role ? 'message' : '')
     if (type === 'function_call') {
-      if (typeof item.call_id !== 'string' || !item.call_id || seen.has(item.call_id) || typeof item.name !== 'string' || !item.name || typeof item.arguments !== 'string') invalid('Invalid or duplicate function_call')
+      if (typeof item.call_id !== 'string' || !item.call_id || seen.has(item.call_id) || typeof item.name !== 'string' || !item.name) invalid('Invalid or duplicate function_call')
       if (!calls) {
         if (pending.size) invalid('Provide results for earlier function calls first')
         const last = messages[messages.length - 1]
@@ -84,7 +84,7 @@ function wbResponsesToChat(body) {
     }
     else invalid('Unsupported Responses tool_choice')
   }
-  if (typeof body.parallel_tool_calls === 'boolean') chat.parallel_tool_calls = body.parallel_tool_calls
+  if (body.parallel_tool_calls != null) chat.parallel_tool_calls = body.parallel_tool_calls
   return chat
 }
 
@@ -95,7 +95,8 @@ function wbResponsesFrame(type, fields) {
 function wbResponsesFailure(answer) {
   const parsed = wbJsonParse(answer.body || '')
   const error = parsed.ok && parsed.value && parsed.value.error
-  return wbResponsesFrame('error', { sequence_number: 0, code: String(error?.code || 'server_error'), message: error?.message || 'WorkBuddy request failed', param: error?.param ?? null })
+  return wbResponsesFrame('error', { sequence_number: 0, code: String(error?.code || 'server_error'), message: error?.message || 'WorkBuddy request failed',
+    param: error?.param ?? null, retry_after: error?.retry_after, reset_at: error?.reset_at })
 }
 
 function wbResponsesOutput(model, messageId, streaming) {
@@ -156,7 +157,7 @@ function wbResponsesOutput(model, messageId, streaming) {
           row.item.call_id = call.id
         }
         const fn = call.function || {}
-        if (fn.name != null) {
+        if (fn.name) {
           if (typeof fn.name !== 'string' || (row.started && fn.name !== row.name)) throw wbErr('Invalid WorkBuddy function name')
           if (!row.started) row.name += fn.name
         }
@@ -192,9 +193,14 @@ function wbResponsesOutput(model, messageId, streaming) {
       frames += event('response.output_item.done', { output_index: row.index, item })
     }
     const input = usage?.prompt_tokens || 0, out = usage?.completion_tokens || 0
-    Object.assign(resp, { status: incomplete ? 'incomplete' : 'completed', output: output.map((row) => row.item), usage: { input_tokens: input, output_tokens: out, total_tokens: usage?.total_tokens ?? input + out } })
+    Object.assign(resp, { status: incomplete ? 'incomplete' : 'completed', output: output.map((row) => row.item),
+      usage: { input_tokens: input, output_tokens: out, total_tokens: usage?.total_tokens ?? input + out,
+        input_tokens_details: { cached_tokens: usage?.cached_tokens || 0 } } })
     if (incomplete) resp.incomplete_details = { reason: finish === 'length' ? 'max_output_tokens' : 'content_filter' }
     return streaming ? frames + event(incomplete ? 'response.incomplete' : 'response.completed', { response: resp }) : JSON.stringify(resp)
   }
-  return { chunk, end, error: (message) => event('error', { code: 'upstream_error', message, param: null }) }
+  return { chunk, end, error: (message, code) => {
+    if (!code) return event('error', { code: 'upstream_error', message, param: null })
+    return start() + event('response.failed', { response: { ...resp, status: 'failed', error: { code, message } } })
+  } }
 }

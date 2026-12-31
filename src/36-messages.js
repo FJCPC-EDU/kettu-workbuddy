@@ -13,12 +13,13 @@ function wbMessagesKeys(value, keys) {
 function wbMessagesToChat(body) {
   const invalid = () => { wbInvalidContent('Invalid Messages history') }
   if (!wbMessagesKeys(body, ['model', 'messages', 'system', 'max_tokens', 'stream', 'tools', 'tool_choice',
-    'temperature', 'top_p', 'metadata', 'conversation_id']) ||
+    'temperature', 'top_p', 'metadata', 'conversation_id', 'stop_sequences']) ||
+    (body.stop_sequences != null && !Array.isArray(body.stop_sequences)) ||
     (body.metadata != null && (!wbMessagesKeys(body.metadata, ['user_id']) || typeof body.metadata.user_id !== 'string'))) wbInvalidContent('Unsupported Messages option')
   if (!Array.isArray(body.messages) || !body.messages.length) invalid()
   const messages = []
   const chat = { model: body.model, messages, max_tokens: body.max_tokens, stream: body.stream ?? false,
-    temperature: body.temperature, top_p: body.top_p, conversation_id: body.conversation_id }
+    temperature: body.temperature, top_p: body.top_p, conversation_id: body.conversation_id, stop: body.stop_sequences }
   const part = (block, allowImage) => {
     if (block?.type === 'text' && wbMessagesKeys(block, ['type', 'text']) && typeof block.text === 'string') return block
     if (block?.type !== 'image' || !allowImage || block.source?.type !== 'base64') invalid()
@@ -40,7 +41,8 @@ function wbMessagesToChat(body) {
       } else if (m.role === 'user' && b?.type === 'tool_result') {
         if (content.length || !wbMessagesKeys(b, ['type', 'tool_use_id', 'content', 'is_error']) ||
             (b.is_error != null && typeof b.is_error !== 'boolean')) invalid()
-        const result = parts(b.content).map(v => part(v, true))
+        const empty = b.content == null || (Array.isArray(b.content) && !b.content.length)
+        const result = parts(empty ? '' : b.content).map(v => part(v, true))
         if (b.is_error) result.unshift({ type: 'text', text: '[Tool error] ' })
         messages.push({ role: 'tool', tool_call_id: b.tool_use_id, content: result })
       } else content.push(part(b, m.role === 'user'))
@@ -97,7 +99,7 @@ function wbMessagesOutput(model, messageId, streaming, tools) {
     const reason = ({ tool_calls: 'tool_use', stop: 'end_turn', length: 'max_tokens', content_filter: 'refusal' })[finish]
     if (!reason || (!text && !tools.calls.size && reason === 'end_turn')) throw wbErr('Incomplete Messages output')
     let frames = text ? event('content_block_stop', { index: 0 }) : event('message_start', { message: msg })
-    for (let i = 0; i < tools.calls.size; i++) {
+    for (const i of [...tools.calls.keys()].sort((a, b) => a - b)) {
       const { id, function: fn } = tools.calls.get(i)
       const index = msg.content.length
       const block = { type: 'tool_use', id, name: fn.name, input: {} }
@@ -109,12 +111,14 @@ function wbMessagesOutput(model, messageId, streaming, tools) {
     msg.stop_reason = reason
     const input = usage?.prompt_tokens || 0
     const cached = Math.min(usage?.cached_tokens || 0, input)
-    msg.usage = { input_tokens: input - cached, cache_read_input_tokens: cached, output_tokens: usage?.completion_tokens || 0 }
+    const created = Math.min(usage?.prompt_cache_write_tokens || 0, input - cached)
+    msg.usage = { input_tokens: input - cached - created, cache_read_input_tokens: cached,
+      cache_creation_input_tokens: created, output_tokens: usage?.completion_tokens || 0 }
     return streaming ? frames + event('message_delta', { delta: { stop_reason: reason, stop_sequence: null }, usage: msg.usage }) +
       event('message_stop', {}) : JSON.stringify(msg)
   }
-  return { chunk, end, error: message => {
-    const body = wbAnthropicError(502, message).body
+  return { chunk, end, error: (message, code) => {
+    const body = wbAnthropicError(code === '429' || code === '6004' ? 429 : 502, message, undefined, { code }).body
     return streaming ? 'event: error\ndata: ' + body + '\n\n' : body
   } }
 }
