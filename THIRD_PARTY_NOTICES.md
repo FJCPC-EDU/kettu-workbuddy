@@ -6,6 +6,8 @@
 
 ## 参考与移植的开源项目
 
+0.5.22 另参考 [niyouqianma/workbuddy2api-hub v2.9.6](https://github.com/niyouqianma/workbuddy2api-hub/tree/4bdd6e57acebb31f967dfebd2f99bdc19b88c131) 及 [v2.9.5 更新记录](https://github.com/niyouqianma/workbuddy2api-hub/blob/6cc407e1872e5e51b1e51d2248300aea3b932f9e/docs/CHANGELOG.md) 中的慢速模式、路由优先级、授权并发、积分包、任务、筛选及工具流式处理。源码与本地验证对应关系见 [差异清单](docs/hub-0.5.22.md)。上游 [MIT 许可](https://github.com/niyouqianma/workbuddy2api-hub/blob/v2.9.6/LICENSE) 的版权行为 Copyright (c) 2026，许可全文见下文。
+
 | 项目 | 许可证与版权 | 本项目中的参考 / 移植内容 |
 | --- | --- | --- |
 | [magpie-community/plugins · `packages/workbuddy`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy) | MIT，Copyright (c) 2026 magpie-community contributors | 浏览器登录与令牌续期流程（`src/20-auth.js`）、请求包装与聊天转发管线（`src/35-forward.js`，移植自 `packages/workbuddy/index.mjs`）、每日签到与 `/v3/config` 模型目录解析、请求头（`src/40-api.js`）；`src/34-routing.js` 的模型 token 窗口与 `src/65-jobs.js` 的续期退避说明也参考其实现 / README。 |
