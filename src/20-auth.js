@@ -899,16 +899,18 @@ async function wbRequest(account, method, path, options = {}) {
     const init = { method, headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
     const res = await wbHttp(base + path, init, a, taskDay)
-    const env = wbParseEnvelope(res)
+    const doc = path === '/v3/config' ? wbCatalogDocument(res) : null
+    const env = doc ? doc.env || {} : wbParseEnvelope(res)
     const topCode = wbResponseCode(env)
-    const business = catalog && (topCode === '0' || !topCode) ? wbResponseCode(env.error) || wbResponseCode(env.data) || topCode : topCode
+    const business = catalog ? [topCode, wbResponseCode(env.error), wbResponseCode(env.data), wbResponseCode(env.data?.error)]
+      .find(value => value && value !== '0') || topCode : topCode
     const code = /^-?\d{1,8}$/.test(business) ? Number(business) : 0
     const status = res.status
     if (catalog) {
       const latest = await wbLoadAccount(a.id, true)
       if (!wbSameCredentials(a, latest) || !wbAccessValid(latest)) throw wbErr('WorkBuddy 授权已变化，请重新读取目录', { status: 409, authChanged: true })
     }
-    if (status < 500 && wbRevokedResponse(res.headers, res.body)) {
+    if (status < 500 && !doc?.reason && wbRevokedResponse(res.headers, doc?.body || res.body)) {
       const reason = /invalid_grant/i.test(res.body) ? 'invalid_grant' : '登录已被 WorkBuddy 撤销'
       await wbMarkExpired(a, reason)
       throw wbErr('登录已被撤销，请重新登录', { status: 401, upstreamStatus: status, code, signInGone: true })
@@ -932,17 +934,21 @@ async function wbRequest(account, method, path, options = {}) {
       await wbSleep(wbBackoffMs(res.headers, attempt))
       continue
     }
-    if (status < 200 || status >= 300 || (business && business !== '0') || env.error || env.ok === false || env.success === false) {
+    const envelopeFailed = env.error || env.ok === false || env.success === false ||
+      (catalog && (env.data?.error || env.data?.ok === false || env.data?.success === false))
+    if (status < 200 || status >= 300 || (business && business !== '0') || envelopeFailed) {
       const restricted = wbIsRestricted(status, env)
       const why = wbVerificationError(env) || (restricted ? '账号受限' : status === 429 ? '上游限流' : catalog ? '模型目录不可用' : 'WorkBuddy 请求失败')
       const codeLabel = code ? '，code ' + code : business && business !== '0' ? '，业务码异常' : ''
       const error = wbErr(why + '（HTTP ' + status + codeLabel + '）', {
-        status, code, restricted, businessError: !!business && business !== '0', limited: status === 429, retryAt: wbRetryAfterAt(res.headers),
+        status, code, restricted, businessError: !!business && business !== '0', catalogFailure: catalog && !!envelopeFailed,
+        limited: status === 429, retryAt: wbRetryAfterAt(res.headers),
       })
       if (taskDay) return wbTaskRefusal(a, error)
       throw error
     }
     if (path === '/v3/config') {
+      if (doc.reason) throw wbErr(doc.reason, { status, catalogFormat: true })
       // Root and data can hold different parts of one config. Do not unwrap
       // one at the expense of the other, including for optional chat metadata.
       const custom = a.enterpriseId && wbCatalogAllowed(env, a) && (!env.data || wbCatalogAllowed(env.data, a))

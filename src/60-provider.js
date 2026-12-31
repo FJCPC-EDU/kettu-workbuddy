@@ -209,10 +209,13 @@ function wbCatalogReadError(e) {
   if (e.authChanged) return '授权已变化，请重新读取目录'
   if (e.renewalFailed) return '账号续期未完成，无法读取目录'
   if (e.network) return '目录网络请求失败'
+  if (e.notSent || !e.status) return '本机读取目录异常'
   const http = e.upstreamStatus || e.status
   const status = Number.isInteger(http) && http >= 100 && http <= 599 ? 'HTTP ' + http : ''
   const code = Number.isSafeInteger(e.code) && e.code ? 'code ' + e.code : e.businessError ? '业务码异常' : ''
-  const reason = e.redirect ? '目录请求被重定向，已停止' : e.signInGone ? '登录已失效' : e.verification ? '需要官方设备验证' : e.catalogAuthRefusal ? '目录鉴权失败' : '目录请求失败'
+  const reason = e.redirect ? '目录请求被重定向，已停止' : e.signInGone ? '登录已失效' : e.verification ? '需要官方设备验证' :
+    e.catalogAuthRefusal || e.code === 401 ? '目录鉴权失败' : http === 403 || e.code === 403 || e.restricted ? '账号无目录权限' :
+    e.catalogFormat ? e.message : e.catalogFailure || e.businessError ? '目录业务失败' : '目录请求失败'
   const detail = [status, code].filter(Boolean).join('，')
   return reason + (detail ? '（' + detail + '）' : '')
 }

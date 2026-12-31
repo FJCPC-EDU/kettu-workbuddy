@@ -86,7 +86,27 @@ test('longest other list when cli is empty, no metadata-only legacy IDs, media o
   assert.equal(info.services.length, 3)
 })
 
+test('catalogue accepts a UTF-8 BOM and preserves selection', async () => {
+  const p = await boot(async () => ({ status: 200, body: '\uFEFF' + JSON.stringify(config) }))
+  assert.deepEqual(ids(p), two)
+  assert.deepEqual((await snapshot(p)).selected, two)
+})
+
 for (const [name, answer, why] of [
+  ['local read', { status: 200, body: { raw: 'private-fixture' } }, /本机读取目录异常.*HTTP 200/],
+  ['HTML', { status: 200, body: '<html>private-fixture</html>' }, /HTML.*HTTP 200/],
+  ['broken JSON', { status: 200, body: '{private-fixture' }, /无效 JSON.*HTTP 200/],
+  ['blank', { status: 200, body: ' ' }, /正文为空.*HTTP 200/],
+  ['null', apiError(200, null), /根层为null.*HTTP 200/],
+  ['array', apiError(200, [config]), /根层为数组.*HTTP 200/],
+  ['data array', apiResponse([config]), /data 为数组.*HTTP 200/],
+  ['nested metadata', apiResponse({ 'private-fixture': config }), /缺少 agents.*data 为对象.*HTTP 200/],
+  ['media metadata only', apiResponse({ models: [{ id: 'movie', tags: ['image-to-video'] }] }), /缺少 agents.*HTTP 200/],
+  ['bad agents', apiResponse({ agents: 'private-fixture' }), /data.agents 为字符串.*HTTP 200/],
+  ['bad models', apiResponse({ agents: { 'private-fixture': { models: {} } } }), /data.agents.*models 为对象.*HTTP 200/],
+  ['nested refusal', apiResponse({ success: false, agents: config.agents }), /业务失败.*HTTP 200/],
+  ['nested error', apiResponse({ code: 0, error: { code: 403 }, agents: config.agents }), /权限.*HTTP 200.*403/],
+  ['no code', apiError(200, { ok: false, data: config }), /业务失败.*HTTP 200/],
   ['empty', apiResponse({ agents: [{ name: 'cli', models: [] }], models: [{ id: 'hy4free' }, { id: 'default', isDefault: true }] }), /列表为空.*HTTP 200/],
   ['unrecognized', apiResponse({ models: [{ id: 'orphan' }] }), /无法识别.*HTTP 200/],
   ['wrong list member type', apiResponse({ agents: { cli: { models: [{ id: 'orphan' }] } } }), /无法识别.*HTTP 200/],
@@ -116,7 +136,7 @@ for (const [name, answer, why] of [
   assert.equal(p.store.get('routing-state')?.catalogs?.[cn.id], undefined)
   assert.deepEqual(info.selected, two)
   assert.deepEqual(p.store.get('prefs').models.workbuddy, two)
-  assert.equal(info.media.length, name === 'media' ? 1 : 0)
+  assert.equal(info.media.length, name === 'media' || name === 'media metadata only' ? 1 : 0)
   assert.equal(info.services.length, 3)
   assert.equal(p.requests.some(r => r.url.endsWith('/token/refresh')), false)
   assert.doesNotMatch(JSON.stringify([p.store.get('providers'), p.posted, p.logs]), /private-fixture|access-token-aaaa|refresh-token-aaaa/)

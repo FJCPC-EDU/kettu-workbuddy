@@ -640,7 +640,8 @@ async function wbReadCatalog(account) {
   try {
     cfg = await wbGet(account, '/v3/config', { base: site.endpoint, noRetry: true })
   } catch (e) {
-    if (e.catalogAuthRefusal || e.signInGone || e.redirect || e.status === 403 || (e.businessError && e.status < 400)) {
+    if (e.catalogAuthRefusal || e.signInGone || e.redirect || e.catalogFormat || e.restricted ||
+        (!e.network && !e.notSent && !e.authChanged && !(e.status >= 500))) {
       await wbClearLoginCatalog(account, startedAt)
     }
     throw e
@@ -654,7 +655,7 @@ async function wbReadCatalog(account) {
   wbMediaCatalogs.delete(key)
   wbMediaCatalogs.set(key, { at: Date.now(), media })
   if (wbMediaCatalogs.size > 500) wbMediaCatalogs.delete(wbMediaCatalogs.keys().next().value)
-  const reason = media.length ? '仅返回媒体模型，聊天模型列表为空' : cfg.reason
+  const reason = media.length && cfg.reason === '聊天模型列表为空' ? '仅返回媒体模型，聊天模型列表为空' : cfg.reason
   const catalogError = rows.length ? '' : reason + '（HTTP ' + cfg.httpStatus + (cfg.businessCode ? '，code ' + cfg.businessCode : '') + '）'
   return { rows, media, capAliases, catalogError, policy: cfg.policy }
 }

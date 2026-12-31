@@ -4,6 +4,24 @@
 
 const WB_NORMALIZED_CONFIG = Symbol('WorkBuddy product config')
 
+function wbCatalogType(value) {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return '数组'
+  return { object: '对象', string: '字符串', number: '数字', boolean: '布尔值' }[typeof value] || '缺失'
+}
+
+// Only describe fixed protocol fields. Never echo keys, values or parser errors.
+function wbCatalogDocument(res) {
+  if (typeof res.body !== 'string') return { reason: '本机读取目录异常' }
+  const body = res.body.replace(/^\uFEFF/, '')
+  if (!body.trim()) return { reason: '目录正文为空' }
+  const parsed = wbJsonParse(body)
+  if (!parsed.ok) return { reason: wbGatewayHtml(res.headers, body) ? '目录返回 HTML 或标记文本' : '目录返回无效 JSON' }
+  const env = parsed.value
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return { reason: '目录格式不兼容，根层为' + wbCatalogType(env) }
+  return { env, body }
+}
+
 function wbCatalogAllowed(row, account) {
   if (!row || typeof row !== 'object' || row.disabled === true || row.isDisabled === true || row.enabled === false ||
       row.isEnabled === false || row.eligible === false || row.available === false || row.isAvailable === false ||
@@ -97,16 +115,18 @@ function wbProductConfig(payload, options = {}) {
   const lists = roots.flatMap(root => [root.allowedModelIds, root.allowedModels]).filter(Array.isArray)
   const permitted = id => !restricted && !denied.has(id.toLowerCase()) && lists.every(list => list.includes(id))
   const active = id => permitted(id) && wbChatModelId(id, details.get(id.toLowerCase()))
-  let best, hasList = false, hasAgents = false, hadIds = false, malformed = false, nonChat = false
+  let best, hasList = false, hasAgents = false, hadIds = false, malformed = '', nonChat = false
   for (const root of roots) {
     const agents = root.agents
-    if (!agents || typeof agents !== 'object') continue
+    if (agents === undefined) continue
+    const path = root === payload ? '根层 agents' : 'data.agents'
+    if (!agents || typeof agents !== 'object') { malformed = path + ' 为' + wbCatalogType(agents); continue }
     hasAgents = true
     const pairs = Array.isArray(agents) ? agents.map(a => [a?.name, a]) : Object.entries(agents)
     for (const [name, entry] of pairs) {
-      if (!Array.isArray(entry?.models)) { malformed = true; continue }
+      if (!Array.isArray(entry?.models)) { malformed = path + ' 中 models 为' + wbCatalogType(entry?.models); continue }
       hasList = true
-      if (entry.models.length && !entry.models.some(id => typeof id === 'string')) malformed = true
+      if (entry.models.length && !entry.models.some(id => typeof id === 'string' && id.trim())) malformed = path + ' 中 models 缺少字符串 ID'
       if (!wbCatalogAllowed(entry, account)) {
         hadIds = true
         for (const raw of entry.models) {
@@ -147,7 +167,8 @@ function wbProductConfig(payload, options = {}) {
   let reason = ''
   if (!ids.length) {
     if (restricted) reason = '账号无目录权限'
-    else if (!hasAgents || (malformed && !hadIds)) reason = '无法识别模型目录结构'
+    else if (malformed && !hadIds) reason = '无法识别模型目录结构，' + malformed
+    else if (!hasAgents) reason = '无法识别模型目录结构，缺少 agents，data 为' + wbCatalogType(payload?.data)
     else if (nonChat) reason = '仅返回媒体服务或虚拟别名，聊天模型列表为空'
     else if (hadIds) reason = '没有符合权限或有效期的聊天模型'
     else reason = '聊天模型列表为空'
