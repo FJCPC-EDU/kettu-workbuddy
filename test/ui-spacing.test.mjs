@@ -40,9 +40,11 @@ test('panel stacks keep cards and controls separated', () => {
   for (const selector of ['.panel', '.cards', '.usage-grid', '.live-overview']) {
     assertRule(panel, selector, { gap: 'var(--wb-card-gap)' })
   }
-  for (const selector of ['.import-card', '.provider-card', '.task-account']) {
+  for (const selector of ['.login-card', '.provider-card']) {
     assertRule(panel, selector, { gap: 'var(--s-5)' })
   }
+  assertRule(panel, '#panel-tasks .tc-account', { gap: 'var(--s-4)' })
+  assertRule(panel, '#panel-tasks .tc-grid', { gap: 'var(--wb-card-gap)' })
   assertRule(panel, '.auto-row', { padding: 'var(--s-5) 0' })
   assertRule(panel, '.nc-pill', { 'flex-wrap': 'wrap', 'max-width': '100%' })
   assertRule(panel, '.log-row', { padding: 'var(--s-5) var(--wb-card-pad)' })

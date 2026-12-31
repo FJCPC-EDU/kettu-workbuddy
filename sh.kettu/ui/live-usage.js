@@ -11,7 +11,7 @@ const STR = {
   zh: {
     title: 'WorkBuddy 实时用量',
     headlineNone: '未添加账号',
-    headlineReady: '{alive}/{total} 个账号可用',
+    headlineReady: '{alive}/{total} 个账号已启用路由',
     headlineIdle: '转发未启动',
     headlineConnecting: '正在连接…',
     live: '实时',
@@ -38,8 +38,9 @@ const STR = {
     statTokensSub: '↑{prompt} ↓{completion}',
     cardTokenCache: '缓存 {n}',
     cardAccounts: '账号',
-    cardAccountsSub: '可路由 {n}',
-    cardAccountsSubBlocked: '{n} 个受限 / 过期',
+    cardAccountsSub: '已启用路由 {n}',
+    cardAccountsSubOff: '手动停用 {n}',
+    cardAccountsSubBlocked: '待登录 {n}',
     relayOn: '转发 :{port}',
     relayOff: '转发未启动',
     viewModels: '模型',
@@ -79,7 +80,7 @@ const STR = {
     stateDone: '成功',
     stateFailed: '失败',
     stateLimited: '限流',
-    stateExpired: '过期',
+    stateExpired: '授权未通过',
     siteCn: '国内版',
     siteIntl: '国际版',
     statusCredits: '{n} 积分',
@@ -101,7 +102,7 @@ const STR = {
   en: {
     title: 'WorkBuddy Live Usage',
     headlineNone: 'No account yet',
-    headlineReady: '{alive}/{total} accounts ready',
+    headlineReady: '{alive}/{total} enabled for routing',
     headlineIdle: 'Relay not running',
     headlineConnecting: 'Connecting…',
     live: 'Live',
@@ -128,8 +129,9 @@ const STR = {
     statTokensSub: '↑{prompt} ↓{completion}',
     cardTokenCache: 'cache {n}',
     cardAccounts: 'Accounts',
-    cardAccountsSub: '{n} routable',
-    cardAccountsSubBlocked: '{n} restricted / expired',
+    cardAccountsSub: '{n} enabled for routing',
+    cardAccountsSubOff: '{n} manually off',
+    cardAccountsSubBlocked: '{n} need sign-in',
     relayOn: 'Relay :{port}',
     relayOff: 'Relay off',
     viewModels: 'Models',
@@ -169,7 +171,7 @@ const STR = {
     stateDone: 'Done',
     stateFailed: 'Failed',
     stateLimited: 'Limited',
-    stateExpired: 'Expired',
+    stateExpired: 'Authorization failed',
     siteCn: 'China',
     siteIntl: 'International',
     statusCredits: '{n} credits',
@@ -581,7 +583,7 @@ function renderHead(data) {
   let text = ''
   if (!data) text = t('headlineConnecting')
   else if (!total) text = t('headlineNone')
-  else text = t('headlineReady', { alive: alive, total: total })
+  else text = t('headlineReady', { alive: routable, total: total })
   if (data && total && alive > 0 && routable > 0) dotCls = running ? 'live' : 'ok'
   else if (data && total) dotCls = 'warn'
   if (data && total && alive > 0 && !forwardOn) dotCls = 'bad'
@@ -769,6 +771,7 @@ function renderKpis(data) {
   }
   const accSub = []
   accSub.push(t('cardAccountsSub', { n: routable }))
+  if (idle > 0) accSub.push(t('cardAccountsSubOff', { n: idle }))
   if (blocked > 0) accSub.push(t('cardAccountsSubBlocked', { n: blocked }))
   const relayOn = !!forward.running
   const accCard = el('div', { class: 'lu-card lu-acc' },

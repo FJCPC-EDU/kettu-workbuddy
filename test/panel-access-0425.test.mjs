@@ -97,7 +97,7 @@ function snapshot(extra) {
       usage: { day: new Date(now + 8 * 3600e3).toISOString().slice(0, 10), total: 0, estimated: 0, count: 0, callsTotal: 0, tokensTotal: 0, mediaCalls: 0, mediaCredits: 0, accounts: [], models: [], kinds: [], sources: { http: { credits: 0, calls: 0 }, mcp: { credits: 0, calls: 0 } }, history: [] },
       mcp: { name: 'workbuddy-media', registered: true, error: '' },
       access: { running: true, enabled: false, hasKey: true, keyTail: 'cdef', port: 57675, loopbackOrigin: 'http://127.0.0.1:57675', lanIp: '', lanOrigin: '', listenerName: 'WorkBuddy models' },
-      accounts: [],
+      accounts: [{ id: 'demo', site: 'workbuddy', name: 'Demo', expired: false }],
       logins: [], job: null, log: [],
       providers: {
         workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: true, models: 1, available: [{ id: 'glm-5.3', name: 'GLM-5.3', title: 'GLM-5.3', dev: 'zhipu', rate: 0.29, tags: [], free: false, contextWindow: 200000 }], media: [{ id: 'hunyuan-image-alpha', name: 'Hunyuan Image', title: 'Hunyuan Image', tags: ['text-to-image'], kinds: ['文生图'] }, { id: 'kling-video-v3', name: 'Kling Video', title: 'Kling Video', tags: ['text-to-video', 'image-to-video'], kinds: ['文生视频', '图生视频'] }], services: [{ id: 'workbuddy-tts', kind: 'tts', title: 'WorkBuddy TTS', tags: ['tts'] }, { id: 'bge-m3', kind: 'embedding', title: 'BGE-M3 Embeddings', tags: ['embedding'] }], catalogStale: false, lastError: '', placeholder: '', selected: null, source: 'catalog' },
@@ -115,8 +115,13 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
-  // Snapshot mismatch triggers access.get; the reply carries the full key + addresses.
-  assert.ok(host.requests('access.get').length >= 1, 'settings asks for the full LAN access info')
+  assert.equal(host.requests('access.get').length, 0)
+  doc.getElementById('tab-settings').click()
+  assert.equal(host.requests('access.get').length, 0, 'settings uses the public summary by default')
+  assert.equal(doc.querySelector('.access-key-input').value, '')
+  assert.equal(doc.querySelector('.access-key-input').getAttribute('type'), 'password')
+  doc.querySelector('.access-show').click()
+  assert.equal(host.requests('access.get').length, 1, 'only a reveal requests the full LAN access info')
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
   const settings = doc.getElementById('panel-settings')
@@ -153,13 +158,19 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   assert.ok(domTextOf(doc.getElementById('toast')).includes('局域网 IPv4'))
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
-  // The key input is prefilled, masked by default, and reveals on "show".
+  // Revealing is scoped to this visit to Settings.
   const input = settings.querySelector('.access-key-input')
   assert.ok(input)
   assert.equal(input.value, 'wk-0123456789abcdef0123456789abcdef')
-  assert.equal(input.getAttribute('type'), 'password')
-  buttonWith(settings, '显示密钥').click()
-  assert.equal(doc.getElementById('panel-settings').querySelector('.access-key-input').getAttribute('type'), 'text')
+  assert.equal(input.getAttribute('type'), 'text')
+  doc.getElementById('tab-accounts').click()
+  host.emit({ type: 'access', data: accessInfo() })
+  clock.advance(80)
+  assert.equal(settings.childElementCount, 0, 'leaving clears sensitive addresses, including late replies')
+  doc.getElementById('tab-settings').click()
+  assert.equal(settings.querySelector('.access-key-input').value, '')
+  assert.equal(settings.querySelector('.access-key-input').getAttribute('type'), 'password')
+  assert.ok(!domTextOf(settings).includes('secret-relay-token'))
   // The snapshot alone (without the access reply) never shows the full key or the listener secret.
   const snapOnly = JSON.stringify(snapshot().data.access)
   assert.ok(!snapOnly.includes('wk-0123456789abcdef0123456789abcdef'))
@@ -170,6 +181,8 @@ test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, h
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
+  doc.getElementById('tab-settings').click()
+  doc.querySelector('.access-show').click()
   host.emit({ type: 'access', data: accessInfo() })
   clock.advance(80)
   host.clearPosted()
@@ -236,6 +249,7 @@ test('0.4.25 provider/media: non-chat cards show the /v1/models ids + type tags 
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
+  doc.getElementById('tab-provider').click()
   const provider = doc.getElementById('panel-provider')
   const text = domTextOf(provider)
   assert.ok(text.includes('workbuddy:hunyuan-image-alpha'), 'media model id in /v1/models form')
@@ -245,7 +259,7 @@ test('0.4.25 provider/media: non-chat cards show the /v1/models ids + type tags 
   assert.ok(text.includes('包含在 /v1/models 与「获取模型」结果中'))
   assert.ok(text.includes('获取模型'), 'provider card mentions fetch models')
   const cards = byClass(provider, 'nonchat-card')
-  assert.equal(cards.length, 2)
+  assert.equal(cards.length, 1, 'only the edition with a catalogue shows media')
   assert.ok(byClass(cards[0], 'nc-model-id').some((n) => domTextOf(n) === 'workbuddy:hunyuan-image-alpha'))
   assert.ok(byClass(cards[0], 'nc-pill').some((n) => n.getAttribute('data-type') === 'image'))
   assert.ok(byClass(cards[0], 'nc-pill').some((n) => n.getAttribute('data-type') === 'video'))

@@ -96,7 +96,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   vm.createContext(sandbox); vm.runInContext(panel, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }
   const now = NOW
-  const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: '', routingBlocks: [], modelLimits: [] }, extra || {})
+  const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, routingBlocks: [], modelLimits: [] }, extra || {})
   const snap = {
     type: 'snapshot', data: {
       version: '0.5.1', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200,
@@ -129,12 +129,14 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   assert.ok(!textOf(byCard['账号exp']).includes('预留 20 积分'), 'expired account shows expired, not the reserve hint')
   assert.ok(!textOf(byCard['账号key']).includes('预留 20 积分'), 'API-key account has no balance reserve hint')
   // Routing view row shows the same badge under 20, not for 20.
+  doc.getElementById('tab-provider').click()
   const provider = doc.getElementById('panel-provider')
   const rows = provider.querySelectorAll('.route-account')
   assert.equal(rows.length, 4)
   assert.ok(textOf(rows[0]).includes('预留 20 积分 · 已暂停路由') && textOf(rows[0]).includes('余额 19.5'))
   assert.ok(!textOf(rows[1]).includes('预留 20 积分'))
   // English locale text.
+  doc.getElementById('tab-accounts').click()
   host.setLocale('en'); clock.advance(80)
   const enText = textOf(doc.getElementById('panel-accounts'))
   assert.ok(enText.includes('Reserved 20 credits · routing paused'), 'en badge rendered')

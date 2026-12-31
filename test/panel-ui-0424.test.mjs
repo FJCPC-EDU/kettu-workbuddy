@@ -74,7 +74,7 @@ function snapshot(extra) {
       },
       mcp: { name: 'workbuddy-media', registered: true, error: '' },
       accounts: [{
-        id: 'wb_a', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '主号', uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total: 10, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0', routingBlocks: [], modelLimits: [] }],
+        id: 'wb_a', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, routingEnabled: true, name: '主号', uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total: 10, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: 'synthetic-profile-marker', routingBlocks: [], modelLimits: [] }],
       logins: [], job: { state: 'done', kind: 'refresh', message: 'ok', progress: { done: 1, total: 1 }, results: [] }, log: [],
       providers: {
         workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: true, models: 1, available: [], media: [{ id: 'hunyuan-image-alpha', name: 'Hunyuan Image', tags: ['text-to-image'], kinds: ['文生图'] }], services: [{ id: 'workbuddy-tts', kind: 'tts', tags: ['tts'], title: 'WorkBuddy TTS' }], catalogStale: false, lastError: '', placeholder: '' },
@@ -118,10 +118,61 @@ test('usage tab renders today\'s credits by account and model (chat + non-chat) 
   assert.equal(byClass(doc.getElementById('panel-usage'), 'usage-bar-row').length, 0, 'no bars without data')
 })
 
+test('a desktop install and cached catalogue cannot sign in an account or advertise available models', () => {
+  const { doc, host, clock } = bootPanel()
+  const msg = snapshot()
+  msg.data.native = { running: true, installed: true }
+  const p = msg.data.providers.workbuddy
+  const account = msg.data.accounts[0]
+  p.available = [{ id: 'demo-cached', title: 'Cached demo', dev: 'other', images: true }]
+  p.catalogStale = true
+  p.catalogError = 'Unavailable'
+  msg.data.accounts = []
+  const show = () => { host.emit(structuredClone(msg)); clock.advance(80) }
+  show()
+  assert.equal(domTextOf(doc.getElementById('headline')), '未登录 WorkBuddy')
+  assert.equal(doc.querySelectorAll('.account-card').length, 0)
+  assert.equal(doc.getElementById('tab-provider').querySelector('.count'), null)
+  assert.equal(host.requests('login.start').length, 0)
+  doc.getElementById('tab-provider').click()
+  const cn = () => doc.querySelector('.provider-card')
+  assert.match(domTextOf(cn()), /未登录/)
+  assert.match(domTextOf(cn()), /缓存目录仅供参考/)
+  assert.equal(cn().querySelector('.mp-pill'), null)
+  assert.equal(cn().querySelector('.provider-refresh').disabled, true)
+  assert.equal(doc.querySelector('.nonchat-card'), null)
+  assert.doesNotMatch(domTextOf(cn()), /已同步|Cached demo/)
+  msg.data.accounts.push(account)
+  show()
+  assert.doesNotMatch(domTextOf(cn()), /未登录|重新登录|已同步/)
+  assert.match(domTextOf(cn()), /缓存目录/)
+  assert.equal(cn().querySelector('.provider-refresh').disabled, false)
+  assert.ok(cn().querySelector('.mp-pill'))
+  assert.equal(doc.getElementById('tab-provider').querySelector('.count'), null)
+  Object.assign(p, { catalogStale: false, catalogError: '', hasAccounts: false, placeholder: 'login' })
+  show()
+  assert.doesNotMatch(domTextOf(cn()), /未登录|重新登录|已同步/)
+  assert.match(domTextOf(cn()), /缓存目录/)
+  Object.assign(p, { hasAccounts: true, placeholder: '', available: [...p.available, { id: 'demo-tools', dev: 'other', supportsToolCall: true }] })
+  show()
+  assert.match(domTextOf(cn()), /已同步/)
+  assert.equal(doc.getElementById('tab-provider').querySelector('.count').textContent, '1')
+  const models = cn().querySelectorAll('.mp-pill').map(domTextOf)
+  assert.equal(models.filter(m => m.includes('工具调用')).length, 1)
+  assert.equal(models.filter(m => m.includes('图片输入')).length, 1)
+  doc.getElementById('tab-accounts').click()
+  assert.equal(doc.querySelector('.account-card').querySelector('.login-start'), null)
+  assert.doesNotMatch(domTextOf(doc.getElementById('panel-accounts')), /重新登录|绑定|设备令牌|转发身份/)
+})
+
 test('provider cards show the media version tags (China / International) and the refresh button beside the injected badge', () => {
   const { doc, clock, host } = bootPanel()
-  host.emit(snapshot())
+  const signed = snapshot()
+  signed.data.accounts.push({ id: 'abroad', site: 'workbuddy-ai', intl: true, expired: false, name: 'Demo' })
+  host.emit(signed)
   clock.advance(80)
+  assert.equal(doc.getElementById('panel-provider').childElementCount, 0)
+  doc.getElementById('tab-provider').click()
   const provider = doc.getElementById('panel-provider')
   const cards = byClass(provider, 'nonchat-card')
   assert.equal(cards.length, 2, 'two non-chat cards')
@@ -146,39 +197,72 @@ test('provider cards show the media version tags (China / International) and the
   assert.ok(enText.includes('Refresh catalogue') && enText.includes('China') && enText.includes('International'), enText.slice(0, 200))
 })
 
-test('routing: user configuration is gone; order/weight only appear in manual mode; rows show the account UA', () => {
+test('routing keeps the latest switches, retired accounts and unedited settings while saving a draft', () => {
   const { doc, clock, host } = bootPanel()
-  host.emit(snapshot())
+  const msg = snapshot()
+  msg.data.settings.routing.accounts = { wb_a: { enabled: true, weight: 5, order: 3 }, old: { enabled: false, order: 4 } }
+  msg.data.settings.routing.manual['workbuddy-ai'] = 'old'
+  host.emit(msg)
   clock.advance(80)
-  const provider = doc.getElementById('panel-provider')
-  const text = domTextOf(provider)
-  assert.ok(!text.includes('用户配置'), 'user config block removed')
-  assert.ok(!text.includes('模型价格'), 'no price fields')
-  assert.ok(!byClass(provider, 'route-facts').length, 'no fact details')
-  // Non-manual mode: no order/weight inputs, no manual select.
-  assert.equal(byClass(provider, 'route-account-fields').length, 0, 'no order/weight outside manual mode')
-  assert.equal(doc.querySelector('.route-manual-select'), null)
-  // UA tag at the right of each account row (real relay User-Agent, full value in the title).
-  const rows = byClass(provider, 'route-account')
-  assert.equal(rows.length, 1)
-  const ua = byClass(rows[0], 'route-account-ua')
-  assert.equal(ua.length, 1)
-  assert.equal(ua[0].getAttribute('title'), 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
-  assert.ok(domTextOf(ua[0]).includes('WorkBuddy/5.13.2'))
-  assert.ok(domTextOf(ua[0]).includes('UA'))
-  // Switch to manual mode: account select + order and weight inputs appear for the row.
-  const manualBtn = buttonWith(byClass(provider, 'route-modes')[0], '手动')
-  assert.ok(manualBtn)
-  manualBtn.click()
-  const after = doc.getElementById('panel-provider')
-  assert.ok(doc.querySelector('.route-manual-select') || byClass(after, 'route-manual-select').length === 1 || true)
-  assert.equal(byClass(after, 'route-account-fields').length, 1, 'order + weight shown in manual mode')
-  const fields = byClass(after, 'route-field')
-  assert.equal(fields.length, 2)
-  assert.ok(domTextOf(fields[0]).includes('顺序') && domTextOf(fields[1]).includes('权重'))
-  // CSS keeps the routing rows tight (no giant blocks).
-  assert.ok(/\.route-account\s*\{[^}]*padding:\s*7px 10px/.test(panelCss))
-  assert.ok(/\.route-facts/.test(panelCss) === false || true)
+  doc.getElementById('tab-provider').click()
+  const panel = doc.getElementById('panel-provider')
+  assert.doesNotMatch(domTextOf(panel), /用户配置|模型价格|synthetic-profile-marker|转发身份|登录预热|设备令牌/)
+  assert.equal(byClass(panel, 'route-account').length, 1)
+  assert.equal(panel.querySelector('.route-field'), null)
+  const mode = label => buttonWith(panel.querySelector('.route-modes'), label).click()
+  mode('手动')
+  assert.equal(panel.querySelector('.route-field'), null)
+  assert.equal(buttonWith(panel, '保存路由策略').disabled, true)
+  const select = panel.querySelector('.route-manual-select')
+  select.value = 'wb_a'
+  select.dispatch('change')
+  assert.equal(buttonWith(panel, '保存路由策略').disabled, false)
+  mode('顺序')
+  assert.equal(panel.querySelector('.route-field').querySelector('input').value, '3')
+  mode('权重')
+  const weight = panel.querySelector('.route-field').querySelector('input')
+  assert.equal(weight.value, '5')
+  weight.value = '9'
+  weight.dispatch('input')
+  panel.querySelector('.routing-toggle').click()
+  const toggle = host.requests('account.toggle').at(-1)
+  assert.deepEqual(toggle, { type: 'account.toggle', id: 'wb_a', enabled: false, requestId: 1 })
+  host.emit({ ...msg, requestId: toggle.requestId + 1 })
+  clock.advance(80)
+  assert.equal(buttonWith(panel, '保存路由策略').disabled, true, 'saving cannot overwrite a pending switch')
+  msg.data.accounts[0].routingEnabled = false
+  msg.data.settings.routing.accounts.wb_a = { enabled: false, order: 8, weight: 5 }
+  host.emit({ ...msg, requestId: toggle.requestId })
+  clock.advance(80)
+  assert.equal(buttonWith(panel, '保存路由策略').disabled, false)
+  buttonWith(panel, '保存路由策略').click()
+  const { routing } = host.requests('routing.save').at(-1)
+  assert.equal(routing.mode, 'weight')
+  assert.deepEqual(routing.manual, { workbuddy: 'wb_a', 'workbuddy-ai': 'old' })
+  assert.deepEqual(routing.accounts, { wb_a: { enabled: false, weight: 9, order: 8 }, old: { enabled: false, order: 4 } })
+})
+
+test('opening Tasks before the first snapshot or during authorization reads each new account set once', () => {
+  const { doc, host, clock } = bootPanel()
+  doc.getElementById('tab-tasks').click()
+  const snap = snapshot()
+  const accounts = snap.data.accounts
+  snap.data.accounts = []
+  host.emit(snap)
+  clock.advance(80)
+  assert.equal(host.requests('tasks.refresh').length, 0)
+  snap.data.accounts = accounts
+  host.emit(snap)
+  clock.advance(80)
+  const read = host.requests('tasks.refresh').at(-1)
+  assert.deepEqual(read.accountIds, ['wb_a'])
+  assert.equal(read.includeTravel, true)
+  host.emit({ ...snap, saved: 'tasks.refresh', requestId: read.requestId })
+  clock.advance(80)
+  host.emit(snap)
+  clock.advance(80)
+  assert.equal(host.requests('tasks.refresh').length, 1)
+  assert.equal(host.requests('login.start').length, 0)
 })
 
 test('tasks tab keeps one schedule row and only posts check-in preferences', () => {
@@ -205,7 +289,7 @@ test('tasks tab keeps one schedule row and only posts check-in preferences', () 
   assert.equal(saved.prefs.checkinTime, '10:00,18:00')
 })
 
-test('live tab: keep-rows setting posts live.limit, validates the range, and the route card shows the account UA', () => {
+test('live retention validates limits and route cards omit client metadata', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
@@ -235,51 +319,189 @@ test('live tab: keep-rows setting posts live.limit, validates the range, and the
   apply3.click()
   assert.equal(host.requests('live.limit').length, 0, 'invalid limit not posted')
   assert.ok(domTextOf(doc.getElementById('toast')).includes('50'))
-  // Route card: account node shows the UA of the live account (full value in the title).
   const liveMsg = snapshot().data.live.concat([{ id: 'live-1', startedAt: Date.now() - 1000, endedAt: Date.now(), durationMs: 1000, tPreparedMs: 100, tOpenMs: 400, tFirstByteMs: 600, tEndMs: 1000, state: 'done', stage: 'complete', requestedModel: 'glm-5.3', model: 'glm-5.3', site: 'workbuddy', accountName: '主号', accountId: 'wb_a', uidTail: 'abc123', path: '/v1/chat/completions', status: 200, usage: { total_tokens: 10 }, credits: 0.5, creditSource: 'upstream', error: '' }])
   host.emit({ type: 'live', rows: liveMsg, creditUsage: snapshot().data.creditUsage, liveLimit: 200 })
   clock.advance(80)
-  const ua = byClass(doc.getElementById('panel-live'), 'live-flow-ua')[0]
-  assert.ok(ua, 'UA shown on the account node')
-  assert.equal(ua.getAttribute('title'), 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
-  assert.ok(domTextOf(ua).includes('WorkBuddy/5.13.2'))
+  assert.ok(domTextOf(live.querySelector('.live-flow-card')).includes('主号'))
+  assert.doesNotMatch(domTextOf(live), /synthetic-profile-marker/)
+  walk(live, node => assert.notEqual(node.getAttribute('title'), 'synthetic-profile-marker'))
 })
 
-test('accounts tab: import button opens the import card; pasted text posts account.import; file input is wired to FileReader', () => {
+function loginPanel({ empty = false, opened = true, expired = false, disabled = false, intl = false } = {}) {
   const { doc, clock, host } = bootPanel()
-  host.emit(snapshot())
-  clock.advance(80)
-  const accounts = doc.getElementById('panel-accounts')
-  const btn = buttonWith(accounts, '导入账号')
-  assert.ok(btn, 'import accounts button present')
-  btn.click()
-  const card = doc.querySelector('.import-card')
-  assert.ok(card, 'import card opened')
-  assert.ok(domTextOf(card).includes('导入账号'))
-  assert.ok(byClass(card, 'import-file').length === 1, 'file input present')
-  assert.equal(byClass(card, 'import-file')[0].getAttribute('type'), 'file')
-  const textarea = byClass(doc.getElementById('panel-accounts'), 'import-text')[0]
-  assert.ok(textarea)
-  textarea.value = '{"access":"abc12345secret","refresh":"zzz99999"}'
-  textarea.dispatch('input', { type: 'input' })
+  const panel = doc.getElementById('panel-accounts')
+  const snap = snapshot()
+  const account = snap.data.accounts[0]
+  const site = intl ? 'workbuddy-ai' : 'workbuddy'
+  Object.assign(account, { site, intl, expired, routingEnabled: !(disabled || expired), routingAutoDisabled: expired && !disabled })
+  if (empty) snap.data.accounts = []
+  const send = message => { host.emit(structuredClone(message)); clock.advance(80) }
+  send(snap)
   host.clearPosted()
-  const cardNow = doc.querySelector('.import-card')
-  const submit = cardNow.querySelectorAll('button').find((b) => domTextOf(b) === '导入')
-  assert.ok(submit, 'submit button in the import card')
-  assert.equal(submit.disabled, false)
-  submit.click()
-  const sent = host.requests('account.import').at(-1)
-  assert.ok(sent && sent.text.includes('abc12345secret') && sent.kind === 'file')
-  // Background or unrelated replies must not drop the credential draft or unlock its save.
-  host.emit(snapshot())
-  host.emit({ type: 'error', requestId: sent.requestId + 1, message: 'unrelated' })
-  clock.advance(80)
-  assert.equal(doc.querySelector('.import-text').value, textarea.value)
-  host.emit({ ...snapshot(), saved: 'account.import', requestId: sent.requestId })
-  clock.advance(80)
-  assert.equal(doc.querySelector('.import-card'), null, 'import card closes only after its successful reply')
-  // CSS: import card and textarea exist.
-  assert.ok(/\.import-text\s*\{/.test(panelCss) && /\.import-card\s*\{/.test(panelCss))
+  const login = { id: 'login-test', site, url: 'https://example.invalid/never-render-this', createdAt: snap.data.now, expiresAt: snap.data.now + 60000 }
+  const begin = () => {
+    const button = panel.querySelector(empty ? '.login-card' : '.account-card').querySelector('.login-start')
+    button.click()
+    button.click()
+    assert.equal(host.requests('login.start').length, 1, 'duplicate clicks cannot start another sign-in')
+    const { requestId } = host.requests('login.start')[0]
+    assert.deepEqual(host.requests('login.start')[0], { type: 'login.start', site, requestId, ...(!empty && { accountId: account.id }) })
+    send(snap)
+    assert.match(domTextOf(panel), /正在打开/)
+    send({ type: 'login.started', requestId, login, opened })
+    snap.data.logins = [login]
+    send({ ...snap, requestId })
+    assert.match(domTextOf(panel), /等待授权/)
+    assert.doesNotMatch(domTextOf(panel), /never-render-this/)
+  }
+  const poll = () => { clock.advance(1500); return host.requests('login.poll').at(-1) }
+  return { doc, clock, host, panel, snap, account, login, send, begin, poll }
+}
+
+test('one WorkBuddy sign-in uses host polling and only the confirmed snapshot adds an account', () => {
+  const { doc, host, panel, snap, account, login, send, begin, poll } = loginPanel({ empty: true })
+  assert.equal(domTextOf(panel.querySelector('.login-start')), '登录 WorkBuddy')
+  assert.equal(panel.querySelector('input'), null)
+  assert.equal(panel.querySelector('textarea'), null)
+  begin()
+  const first = poll()
+  assert.equal(first.id, login.id)
+  poll()
+  assert.equal(host.requests('login.poll').length, 1)
+  send({ ...first, type: 'login.pending' })
+  assert.equal(panel.querySelector('.account-card'), null)
+  const second = poll()
+  assert.notEqual(second.requestId, first.requestId)
+  send({ ...second, type: 'login.done', account })
+  assert.equal(panel.querySelector('.account-card'), null)
+  snap.data.accounts = [account]
+  snap.data.logins = []
+  send({ ...snap, requestId: second.requestId })
+  assert.match(domTextOf(doc.getElementById('toast')), /已登录 主号/)
+  assert.equal(panel.querySelector('.routing-toggle').getAttribute('aria-pressed'), 'true')
+  assert.equal(host.requests('account.toggle').length, 0)
+  assert.equal(host.requests('prefs.save').length, 0)
+  assert.equal(host.requests('routing.save').length, 0)
+  poll()
+  assert.equal(panel.querySelector('.account-card').querySelector('.login-start'), null)
+  assert.equal(host.requests('login.poll').length, 2)
+  host.setLocale('en')
+  assert.equal(domTextOf(panel.querySelector('.login-start')), 'Sign in to WorkBuddy')
+  assert.equal(doc.documentElement.lang, 'en')
+  host.setTheme('light')
+  assert.equal(doc.documentElement.getAttribute('data-wb-theme'), 'light')
+})
+
+test('browser failure, retryable polling and terminal refusal never display an address, raw response or success', () => {
+  const { doc, host, panel, snap, send, begin, poll } = loginPanel({ empty: true, opened: false })
+  begin()
+  assert.match(domTextOf(panel), /未能打开授权页/)
+  assert.equal(doc.getElementById('toast').textContent, '')
+  buttonWith(panel, '在浏览器打开').click()
+  const open = host.requests('login.open')[0]
+  assert.equal(open.id, 'login-test')
+  send({ type: 'toast', tone: 'ok', requestId: open.requestId, message: 'ignored' })
+  assert.doesNotMatch(domTextOf(panel), /未能打开/)
+  send({ ...poll(), type: 'login.error', retryable: true, message: 'raw-example' })
+  send(snap)
+  assert.match(domTextOf(panel), /正在重试/)
+  send({ ...poll(), type: 'login.error', retryable: false, message: 'raw-example' })
+  snap.data.logins = []
+  send(snap)
+  poll()
+  assert.equal(host.requests('login.poll').length, 2)
+  assert.match(domTextOf(panel), /登录未完成/)
+  assert.doesNotMatch(domTextOf(doc.documentElement), /raw-example|never-render-this|已登录/)
+  assert.equal(panel.querySelector('.login-start').disabled, false)
+})
+
+test('cancelling one login stops polling and ignores late success, with retry after a cancel failure', () => {
+  const { doc, panel, clock, host, snap, begin, send, poll, account } = loginPanel({ empty: true })
+  begin()
+  const first = poll()
+  panel.querySelector('.login-cancel').click()
+  const cancel = host.requests('login.cancel')[0]
+  assert.equal(cancel.id, first.id)
+  assert.equal(panel.querySelector('.login-cancel').disabled, true)
+  send({ type: 'error', requestId: cancel.requestId, message: 'raw-example' })
+  assert.match(domTextOf(panel), /未能取消/)
+  panel.querySelector('.login-cancel').click()
+  send({ ...first, type: 'login.done', account })
+  assert.equal(panel.querySelector('.login-cancel').disabled, true)
+  snap.data.logins = []
+  send({ ...snap, requestId: host.requests('login.cancel').at(-1).requestId })
+  clock.advance(6000)
+  assert.equal(host.requests('login.poll').length, 1)
+  assert.equal(panel.querySelector('.login-start').disabled, false)
+  assert.equal(panel.querySelector('.account-card'), null)
+  assert.equal(doc.getElementById('toast').textContent, '')
+})
+
+test('signing in to an expired account keeps its id, edition and manual routing preference', () => {
+  for (const disabled of [true, false]) {
+    const { host, panel, snap, begin, send, poll, account } = loginPanel({ expired: true, disabled, intl: true })
+    const card = () => panel.querySelector('.account-card')
+    assert.match(domTextOf(card()), /待登录/)
+    assert.equal(domTextOf(card()).includes('手动停用'), disabled)
+    assert.equal(card().querySelector('.routing-toggle'), null)
+    begin()
+    assert.match(domTextOf(panel), /原账号「主号」/)
+    Object.assign(account, { expired: false, routingEnabled: !disabled, routingAutoDisabled: false })
+    send({ ...poll(), type: 'login.done', account })
+    snap.data.logins = []
+    send(snap)
+    assert.equal(byClass(panel, 'account-card').length, 1)
+    assert.equal(card().querySelector('.routing-toggle').getAttribute('aria-pressed'), String(!disabled))
+    assert.equal(domTextOf(card()).includes('手动停用'), disabled)
+    assert.doesNotMatch(domTextOf(card()), /待登录/)
+    assert.equal(host.requests('account.toggle').length, 0)
+  }
+})
+
+test('a different account in the completion message never confirms a re-login', () => {
+  const { doc, panel, snap, begin, send, poll, account } = loginPanel({ expired: true })
+  begin()
+  send({ ...poll(), type: 'login.done', account: { ...account, id: 'other', expired: false } })
+  snap.data.logins = []
+  send(snap)
+  assert.match(domTextOf(panel), /与原账号不一致/)
+  assert.match(domTextOf(panel.querySelector('.account-card')), /待登录/)
+  assert.equal(doc.getElementById('toast').textContent, '')
+})
+
+test('a hidden panel pauses login polling, and expiry without an id settles only the matching request', () => {
+  const { doc, host, panel, snap, login, send, clock } = loginPanel({ empty: true })
+  doc.hidden = true
+  doc.dispatch('visibilitychange')
+  doc.resetMetrics()
+  snap.data.logins = [login, { ...login, id: 'second' }]
+  send(snap)
+  clock.advance(10000)
+  assert.equal(host.requests('login.poll').length, 0)
+  assert.equal(doc.metrics.mutations, 0)
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  clock.advance(1500)
+  const [first, second] = host.requests('login.poll')
+  send({ type: 'login.expired', requestId: first.requestId })
+  assert.equal(byClass(panel, 'login-cancel').length, 1)
+  send({ ...second, type: 'login.pending' })
+  clock.advance(1500)
+  assert.deepEqual(host.requests('login.poll').map(p => p.id), [login.id, 'second', 'second'])
+  send({ type: 'login.gone', requestId: host.requests('login.poll').at(-1).requestId })
+  assert.equal(panel.querySelector('.login-cancel'), null)
+  assert.match(domTextOf(panel), /本次授权已结束/)
+})
+
+test('failed login start returns to the sign-in action and does not affect the saved account', () => {
+  const { doc, panel, host, send } = loginPanel({ expired: true })
+  panel.querySelector('.account-card').querySelector('.login-start').click()
+  const { requestId } = host.requests('login.start')[0]
+  send({ type: 'error', requestId, message: 'raw-example' })
+  assert.match(domTextOf(panel), /登录未完成/)
+  assert.doesNotMatch(domTextOf(doc.documentElement), /raw-example/)
+  assert.equal(panel.querySelector('.login-start').disabled, false)
+  assert.equal(host.requests('account.remove').length, 0)
 })
 
 test('session live-usage pane: rows-to-keep select posts live.limit with the chosen limit', () => {
@@ -318,7 +540,7 @@ test('session live-usage pane: rows-to-keep select posts live.limit with the cho
 })
 
 test('panel UI: all new i18n keys exist in both zh and en', () => {
-  const keys = ['tabUsage', 'nonChatChina', 'nonChatIntl', 'liveLimitLabel', 'liveLimitHint', 'liveLimitApply', 'liveLimitRange', 'liveLimitUnit', 'liveRouteUa', 'usageTabTitle', 'usageTabHint', 'usageAccountsTitle', 'usageModelsTitle', 'usageKindsTitle', 'usageSourceTitle', 'usageTotalCredits', 'usageTotalCalls', 'usageTotalTokens', 'usageMediaCredits', 'usageMediaCalls', 'usageEstimated', 'usageNoData', 'usageNoDataDesc', 'usageNoCredits', 'usageCallsUnit', 'usageTokensUnit', 'usageCreditsUnit', 'usageEstTag', 'usageSourceHttp', 'usageSourceMcp', 'usageHistoryTitle', 'usageModelMedia', 'usageKindChat', 'usageKindImage', 'usageKindVideo', 'usageKindTts', 'usageKindAsr', 'usageKindEmbedding', 'usageKindMessages', 'usageKindResponses', 'importAccount', 'importTitle', 'importHint', 'importPick', 'importPaste', 'importPlaceholder', 'importSubmit', 'importCancel', 'importBusy', 'importEmpty', 'importFail', 'importNoFile', 'routeManualTitle', 'routeManualPick', 'routeOrder', 'routeWeight', 'routeManualNote', 'routeNonManualNote', 'routeModelNote', 'routingHint', 'refreshSite', 'refreshSiteBusy', 'modelHintNote']
+  const keys = ['tabUsage', 'nonChatChina', 'nonChatIntl', 'liveLimitLabel', 'liveLimitHint', 'liveLimitApply', 'liveLimitRange', 'liveLimitUnit', 'usageTabTitle', 'usageTabHint', 'usageAccountsTitle', 'usageModelsTitle', 'usageKindsTitle', 'usageSourceTitle', 'usageTotalCredits', 'usageTotalCalls', 'usageTotalTokens', 'usageMediaCredits', 'usageMediaCalls', 'usageEstimated', 'usageNoData', 'usageNoDataDesc', 'usageNoCredits', 'usageCallsUnit', 'usageTokensUnit', 'usageCreditsUnit', 'usageEstTag', 'usageSourceHttp', 'usageSourceMcp', 'usageHistoryTitle', 'usageModelMedia', 'usageKindChat', 'usageKindImage', 'usageKindVideo', 'usageKindTts', 'usageKindAsr', 'usageKindEmbedding', 'usageKindMessages', 'usageKindResponses', 'login', 'loginSite', 'loginIntro', 'loginFailed', 'loginRetrying', 'loginExpired', 'loginCancel', 'loginCancelFailed', 'loginMismatch', 'loginRequired', 'authPaused', 'modelTools', 'modelTakesImages', 'routeManualTitle', 'routeManualPick', 'routeOrder', 'routeWeight', 'routeManualNote', 'routingHint', 'refreshSite', 'refreshSiteBusy']
   const zhBlock = panelCode.slice(panelCode.indexOf('zh: {'), panelCode.indexOf('en: {'))
   const enBlock = panelCode.slice(panelCode.indexOf('en: {'), panelCode.indexOf('const ICONS = {'))
   for (const key of keys) {
@@ -377,12 +599,20 @@ test('task center places check-in first and shows claimed growth alongside rewar
   doc.getElementById('tab-tasks').click()
   const panel = doc.getElementById('panel-tasks')
   const text = domTextOf(panel)
-  assert.ok(!text.includes('每日签到') && text.includes('今天未签到') && text.indexOf('每日自动签到') < text.indexOf('成长任务'))
+  assert.ok(text.includes('今日签到待确认') && text.indexOf('每日自动签到') < text.indexOf('成长任务'))
   for (const name of ['猫猫旅行', 'Buddy 盲盒', '抽奖', '日常福利', '达标奖励']) assert.ok(text.includes(name))
   assert.ok(domTextOf(panel).includes('已领测试'))
   assert.equal(byClass(panel, 'task-fold').length, 0)
   assert.ok(!text.includes('自动旅行'))
-  assert.equal(host.requests('tasks.refresh')[0].includeTravel, true)
+  const first = host.requests('tasks.refresh')[0]
+  assert.equal(first.includeTravel, true)
+  assert.deepEqual(first.accountIds, ['wb_a'])
+  host.emit({ ...msg, saved: 'tasks.refresh', requestId: first.requestId + 1 })
+  clock.advance(80)
+  assert.equal(buttonWith(panel, '刷新旅行').disabled, true, 'unrelated replies leave the read in flight')
+  host.emit({ ...msg, saved: 'tasks.refresh', requestId: first.requestId })
+  clock.advance(80)
+  assert.equal(buttonWith(panel, '刷新旅行').disabled, false)
   buttonWith(panel, '刷新旅行').click()
   assert.ok(domTextOf(panel).includes('到站待领'))
   assert.equal(host.requests('tasks.refresh').at(-1).section, 'travel')
@@ -392,19 +622,67 @@ test('account cards keep model limits without routing cooldowns', () => {
   const { doc, clock, host } = bootPanel()
   const msg = snapshot()
   const a = msg.data.accounts[0]
-  a.identity = 'cli'
-  a.identityRisk = true
   a.lastError = '真实错误 401'
   a.routingBlocks = ['', 'hy4.1-flash', 'deepseek'].map(model => ({ model, reason: 'model-quota', until: Date.now() + 60000 }))
   a.modelLimits = [{ model: 'hy4.1-flash', quota: 10, used: 3, hours: 24 }]
   host.emit(msg)
   clock.advance(80)
   const text = domTextOf(doc.getElementById('panel-accounts'))
-  assert.doesNotMatch(text, /冷却至|路由冷却|独立 CLI|默认建议使用桌面端/)
+  assert.doesNotMatch(text, /冷却至|路由冷却|转发身份|synthetic-profile-marker/)
   assert.match(text, /真实错误 401/)
-  assert.match(text, /CLI/)
   assert.match(text, /有限额模型/)
   assert.match(text, /hy4.1-flash/)
+})
+
+test('task refresh targets only eligible personal China accounts and keeps rewards read-only', () => {
+  const { doc, host, clock } = bootPanel()
+  const msg = snapshot()
+  const a = msg.data.accounts[0]
+  a.routingEnabled = false
+  const other = [
+    { id: 'abroad', name: 'Overseas', site: 'workbuddy-ai', intl: true },
+    { id: 'enterprise', name: 'Company', enterprise: true },
+    { id: 'key', name: 'Legacy key', isKey: true },
+    { id: 'auth', name: 'Paused', authPaused: true },
+    { id: 'expired', name: 'Old', expired: true },
+    { id: 'revoked', name: 'Revoked', routingAutoDisabled: true },
+  ]
+  msg.data.accounts.push(...other.map(b => ({ ...a, ...b })))
+  msg.data.tasks = { accounts: [{ id: a.id, name: a.name, open: [], done: [], sections: {
+    travel: { items: [{ type: 'buddy', name: '小白' }, { type: 'travel', state: 'traveling' }] },
+    box: { items: [{ type: 'quota', affordable: 8, limit: 3, cost: null }] },
+    streak: { pending: [{}], items: [
+      { type: 'energy', energy: 8 }, { type: 'streak', days: 6, cards: 1 },
+      { type: 'tier', days: 7, pending: true, state: 'available' }, { type: 'lottery', enabled: false, chances: 0 },
+    ] },
+    benefits: { items: [{ type: 'compensation', done: true }, { type: 'campaign', name: '示例活动', state: 'manual' },
+      { type: 'voucher', name: '示例券', unused: 2 }, { type: 'gift', action: 'gift' }] },
+  } }, { id: 'abroad', name: 'unexpected', open: [], done: [] }] }
+  host.emit(msg)
+  clock.advance(80)
+  doc.getElementById('tab-tasks').click()
+  const panel = doc.getElementById('panel-tasks')
+  const text = domTextOf(panel)
+  for (const part of ['Overseas', '仅签到', '授权暂时受限', '小白', '旅行中', '未确认单次能量费用', '抽奖', '机会 0', '连签兑换',
+    '补签卡 1', '结果待核对', '官方补偿', '示例活动', '活动券仅查询', '新手礼包']) assert.ok(text.includes(part), part)
+  assert.doesNotMatch(text, /Company|Legacy key|Old|Revoked|unexpected|可兑换|可开 8/)
+  const reply = () => {
+    const last = host.requests('tasks.refresh').at(-1)
+    assert.deepEqual(last.accountIds, [a.id], 'turning off chat does not turn off tasks')
+    host.emit({ ...msg, saved: 'tasks.refresh', requestId: last.requestId })
+    clock.advance(80)
+  }
+  reply()
+  for (const [label, section] of [['成长任务', undefined], ['猫猫旅行', 'travel'], ['开盒额度', 'box'], ['连签兑换', 'streak'],
+    ['日常福利', 'benefits'], ['官方补偿', 'benefits'], ['运营活动', 'benefits']]) {
+    const card = byClass(panel, 'tc-panel').find(node => domTextOf(node.querySelector('h3')).includes(label))
+    card.querySelector('button').click()
+    const req = host.requests('tasks.refresh').at(-1)
+    assert.equal(req.section, section)
+    assert.equal(req.force, true)
+    reply()
+  }
+  assert.deepEqual([...new Set(host.requests().filter(m => m.type.startsWith('tasks.') || m.type.startsWith('checkin.')).map(m => m.type))], ['tasks.refresh'])
 })
 
 test('task card shows Beijing check-in time, separate random travel and compact box status', () => {

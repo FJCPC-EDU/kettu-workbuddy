@@ -22,7 +22,7 @@ for (const type of ['account.importAuto', 'account.import', 'account.importPath'
   })
 }
 
-// ---- panel UI: one-click toolbar + fallback opens the manual card without dropping drafts ----
+// The panel accepts only a browser sign-in, including for an existing installation.
 
 const panelCode = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
 
@@ -77,10 +77,10 @@ function panelSnapshot(extra) {
       mcp: { name: 'workbuddy-media', registered: true, error: '' },
       accounts: [{
         id: 'wb_a', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
-        identity: 'desktop', identityRisk: false, routingEnabled: true, name: '主号', uidTail: 'abc123',
+        routingEnabled: true, name: '主号', uidTail: 'abc123',
         enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3,
         hasRefresh: true, credits: { total: 10, soonest: 0, at: now }, checkin: null, streak: null,
-        lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0', routingBlocks: [], modelLimits: [],
+        lastError: '', lastErrorAt: 0, tasksAt: 0, routingBlocks: [], modelLimits: [],
       }],
       logins: [], job: null, log: [],
       providers: {
@@ -94,39 +94,14 @@ function panelSnapshot(extra) {
   }, extra || {})
 }
 
-test('panel toolbar adds one-click import/export and opens the manual card on fallback without dropping drafts', () => {
+test('account toolbar never scans local profiles or requests a credential file', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(panelSnapshot())
   clock.advance(80)
   const accounts = doc.getElementById('panel-accounts')
-  assert.ok(buttonWith(accounts, '一键导入'), 'one-click import button rendered')
-  assert.ok(buttonWith(accounts, '一键导出'), 'one-click export button rendered')
-  const manual = buttonWith(accounts, '导入账号')
-  assert.ok(manual, 'manual import fallback button remains available')
-
-  manual.click()
-  clock.advance(80)
-  const textarea = doc.querySelector('.import-text')
-  textarea.value = '{"access":"draft-token-12345"}'
-  textarea.dispatch('input', { type: 'input' })
-  host.clearPosted()
-  buttonWith(doc.getElementById('panel-accounts'), '一键导入').click()
-  const request = host.requests('account.importAuto').at(-1)
-  assert.ok(request && request.requestId > 0)
-  assert.equal(buttonWith(doc.getElementById('panel-accounts'), '正在扫描…').disabled, true)
-
-  host.emit(panelSnapshot({ saved: 'account.importAuto', importFallback: true, message: '未找到本机凭证，请手动导入', requestId: request.requestId }))
-  clock.advance(80)
-  assert.ok(doc.querySelector('.import-card'), 'fallback opens the manual import card')
-  assert.equal(doc.querySelector('.import-text').value, '{"access":"draft-token-12345"}', 'fallback keeps the existing draft')
-  assert.ok(domTextOf(doc.querySelector('.import-card')).includes('未找到本机凭证，请手动导入'))
-  assert.ok(domTextOf(doc.querySelector('.import-card')).includes('导入账号'))
-
-  host.clearPosted()
-  buttonWith(doc.getElementById('panel-accounts'), '一键导出').click()
-  const exportReq = host.requests('account.export').at(-1)
-  assert.ok(exportReq && exportReq.requestId > 0)
-  host.emit(panelSnapshot({ saved: 'account.export', requestId: exportReq.requestId }))
-  clock.advance(80)
-  assert.ok(buttonWith(doc.getElementById('panel-accounts'), '一键导出'))
+  assert.equal(accounts.querySelector('textarea'), null)
+  assert.equal(accounts.querySelector('input'), null)
+  assert.doesNotMatch(domTextOf(accounts), /一键导入|导入账号|一键导出|粘贴凭证/)
+  buttonWith(accounts, '登录 WorkBuddy').click()
+  assert.deepEqual(host.requests().map(m => m.type), ['hello', 'accounts.autoRefresh', 'login.start'])
 })

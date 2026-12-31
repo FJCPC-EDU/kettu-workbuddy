@@ -8,10 +8,9 @@ const STR = {
     liveModel: '模型', liveStatus: '状态', liveTime: '时间', liveElapsed: '耗时', liveResult: '结果', liveUsage: '↑输入 ↓输出',
     refresh: '刷新',
     tabAccounts: '账号', tabUsage: '用量',
-    identityLabel: '转发身份', identityDesktop: '桌面端', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: '切换后从下一次转发生效；签到与积分不受影响。',
-    tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '账号过期', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
+    tabLive: '实时', liveAll: '全部', liveDone: '成功', liveFailed: '失败', liveRunning: '进行中', liveLimited: '限流', liveClear: '清空记录', liveEmpty: '还没有请求记录', liveRecent: '最近', liveTotal: '最近请求', liveCredits: '积分', liveNoCredits: '积分未返回', liveDelta: '余额差估算', liveUpstream: '上游返回', liveDetails: '请求详情', livePrepare: '准备', liveRoute: '路由', liveOpen: '上游连接', liveResponse: '响应中', liveComplete: '完成', liveHeaders: '等待响应头', liveInterrupted: '已中断', liveTokens: '输入 / 输出 / 总 tokens', liveSummary: '消息 / 工具 / max tokens', liveEnded: '结束时间', liveExpired: '授权未通过', liveChina: '国内版', liveIntl: '国际版', livePending: '待路由',
     nonChatChina: 'WorkBuddy 国内版', nonChatIntl: 'WorkBuddy AI 国际版',
-    liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}', liveRouteUa: 'UA',
+    liveRouteTitle: '请求路由', liveRouteClient: 'KETTU / 客户端', liveRouteModel: '模型', liveRouteSite: '版本', liveRouteAccount: '账号', liveRouteResult: '结果', liveRoutePick: '选择一条请求查看路由、耗时拆解与上下文组成', liveRouteResolved: '解析为 {model}',
     liveLimitLabel: '保留条数', liveLimitHint: '实时页最多保留最近多少条请求记录（{min}–{max}），默认 200；修改后立即生效并保存。', liveLimitApply: '应用', liveLimitRange: '请输入 {min}–{max} 之间的整数', liveLimitSaved: '实时记录将保留最近 {n} 条', liveLimitUnit: '条',
     usageTabTitle: '今日用量', usageTabHint: '按北京时间自然日统计每个账号与每个模型消耗的积分（含图片、改图、视频、语音合成与转写、文本嵌入），以及调用次数与 tokens。积分来自上游返回或余额差估算；未返回积分的调用只计入次数，不编造数值。', usageAccountsTitle: '按账号', usageModelsTitle: '按模型', usageKindsTitle: '按类型', usageSourceTitle: '来源',
     usageTotalCredits: '今日积分', usageTotalCalls: '调用次数', usageTotalTokens: 'Tokens', usageMediaCredits: '非聊天模型积分', usageMediaCalls: '非聊天调用', usageEstimated: '含估算 {n}', usageNoData: '今日还没有消耗记录', usageNoDataDesc: '向 WorkBuddy 聊天模型或图片 / 视频 / 语音 / 嵌入模型发起请求后，这里会按账号与模型统计用量。', usageNoCredits: '未返回积分', usageCallsUnit: '{n} 次', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} 积分', usageEstTag: '估', usageSourceHttp: '本机 HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: '最近 {n} 天', usageModelMedia: '非聊天', usageKindChat: '聊天', usageKindImage: '图片', usageKindVideo: '视频', usageKindTts: '语音合成', usageKindAsr: '语音转写', usageKindEmbedding: '嵌入', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: '模型积分 + 调用次数 + tokens', usageCreditHintAccount: '账号积分 + 调用次数',
@@ -24,93 +23,85 @@ const STR = {
     tasksTitle: '任务中心',
     tasksRefresh: '刷新任务',
     tasksEmpty: '今天没有可做的任务',
-    tasksEnterpriseSkip: '企业账号不参与成长任务',
-    tasksDone: '已完成 {n}',
-    tasksHideNote: '需真人操作的任务（例如关注公众号）已隐藏，不会伪造完成。',
+    tasksDone: '已完成',
+    tasksHideNote: '按 WorkBuddy 返回的进度展示。需本人完成的任务，请在官方应用中操作后刷新。',
     tasksReward: '奖励 {credit} 积分',
     tasksProgress: '进度 {current}/{target}',
     tasksBusy: '处理中…',
     tasksUpdated: '更新于 {time}',
-    deviceTokenTitle: '设备令牌（国内版防踢）',
-    deviceTokenReady: '已生效',
-    deviceTokenNotReady: '未生效',
-    deviceTokenSource: '来源 {source}',
-    deviceTokenExpires: '有效至 {time}',
-    deviceTokenDetected: '检测到：{clients}',
-    deviceTokenNoClient: '当前没有可用设备令牌',
-    deviceTokenGuideClient: '已找到本机官方客户端。点击「立即生成」即可生成真实设备令牌，之后会自动刷新。',
-    deviceTokenGuideInstall: '请安装带有官方 SDK 的 WorkBuddy 桌面端。CodeBuddy CLI 设备令牌不能用于桌面端。',
-    deviceTokenGuideError: '最近一次生成失败：{reason}',
-    deviceTokenRefresh: '立即生成',
-    deviceTokenWorking: '生成中…',
-    keyAdd: '添加 API Key',
-    keyAddTitle: '添加 API Key 账号',
-    keyAddHint: '在 WorkBuddy 的密钥页（国内版 workbuddy.cn/profile/keys，国际版 workbuddy.ai/profile/keys）创建 API Key，粘贴到这里即可作为备用账号参与模型与媒体转发。密钥只保存在本机账号存储中，不参与积分查询与自动续期。',
     pinComposer: '固定到输入框下方',
     pinComposerHint: '关闭后输入框下方不再显示 WorkBuddy 积分条',
-    keySiteLabel: '版本',
-    keyPlaceholder: '粘贴 API Key（如 ck_… / pt_…）',
-    keySave: '保存 API Key',
-    keyCancel: '取消',
     keyBadge: 'API Key',
     keyNoCredits: '积分未知（API Key 账号）',
-    keyTail: '密钥 …{tail}',
     tabProvider: '模型',
     tabLog: '记录',
-    headlineNone: '未添加账号',
-    headline: '{alive}/{total} 个账号可用',
+    headlineNone: '未登录 WorkBuddy',
+    headline: '{alive}/{total} 个账号参与路由',
     headlineBusy: '正在执行…',
     statAccounts: '账号',
-    statAlive: '可用',
-    statRoutingSub: '路由 {n}',
+    statAlive: '模型路由',
+    statRoutingSub: '手动停用 {n}',
     statChecked: '今日已签到',
     statCredits: '积分合计',
     statUsedToday: '今日已用积分（合计）', statUsedTodayEst: '含估算 {n}', statUsedTodayCount: '{n} 次',
     bootLoading: '正在加载…',
-    addCn: '添加国内版账号',
-    addIntl: '添加国际版账号',
-    importAccount: '导入账号', importTitle: '导入账号', importHint: '选择导出的账号文件（单个账号 JSON、账号数组，或 {"accounts":[…] } 导出均可；也支持 access=… 形式的凭证文本），或在下方粘贴内容。插件在本地解析并提取身份凭证，自动补全 id、显示名、默认状态等缺失字段后写入本机账号存储；文件只在面板内读取，不会上传或写入日志。', importPick: '选择文件', importPaste: '粘贴凭证或 JSON', importPlaceholder: '粘贴账号 JSON 或 access=… / refresh=… 文本', importSubmit: '导入', importCancel: '取消', importBusy: '正在导入…', importEmpty: '请先选择文件或粘贴账号凭证', importFail: '读取文件失败', importNoFile: '无法读取该文件内容', importParsed: '已导入 {n} 个账号', importUpdated: '，更新 {n} 个',
-    importAuto: '一键导入', importAutoBusy: '正在扫描…', importAutoHint: '自动扫描本机 WorkBuddy 桌面客户端与 CLI 的常用凭据和下载目录里的导出文件，只在本机读取并导入，不上传、不写入日志；找不到时会打开手动导入。', exportAll: '一键导出', exportBusy: '正在导出…', exportHint: '把当前全部账号（含完整凭据）导出到下载目录的 workbuddy-accounts-YYYYMMDD-HHmmss.json，文件只保存在本机。', importFallback: '未自动找到可导入的 WorkBuddy 凭证，请在下方选择文件或粘贴凭证。',
-    modelHintNote: '路由只使用官方 /v3/config 模型目录中的真实数据（倍率、上下文、促销）；不再提供用户自定义价格 / 容量 / 免费到期。', routeManualTitle: '手动指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重', routeManualNote: '手动模式下按「顺序」依次尝试所选账号，权重仅用于权重模式。', routeNonManualNote: '当前为非手动模式：顺序与权重使用默认值（顺序按账号列表，权重 1），仅在「手动」或「权重」模式下需要调整。', routeModelNote: '价格按目录倍率（rate）比较，免费取目录免费标记或当前免费促销，容量取目录上下文窗口。', routingHint: '额度耗尽或风控后持续避让；未给恢复时间则显示未知。账号页「刷新」可确认余额并恢复未知模型/渠道限制；不会将已知空余额直接解除。每次最多尝试 8 个账号，开始输出后不切换。', routeDefault: '默认', routeModelCtx: '目录上下文',
+    login: '登录 WorkBuddy',
+    loginSite: 'WorkBuddy 版本',
+    loginIntro: '在浏览器中完成一次 WorkBuddy 官方授权，模型与任务共用这次登录。可用功能取决于账号权限。',
+    addAccount: '添加账号',
+    addAccountHint: '需要更多账号时，可在浏览器中授权另一个 WorkBuddy 账号。',
+    signedIn: '已登录',
+    routeManualTitle: '指定账号', routeManualPick: '请选择账号', routeOrder: '顺序', routeWeight: '权重',
+    routeManualNote: '请选择已启用的账号。未指定账号的版本不会处理模型请求。',
+    routingHint: '账号开关立即生效，只影响模型请求。已开始输出的请求不会切换账号。',
     refreshSite: '刷新模型目录', refreshSiteBusy: '刷新中…', injectedLabel: '{name} 已注入', notInjectedLabel: '{name} 未注入',
     checkinJob: '签到任务',
     refreshAll: '刷新余额',
     accountSection: '账号',
-    pendingSection: '等待登录',
-    pendingHint: '已在浏览器打开登录页，完成登录后会自动添加账号。',
-    pendingHintClosed: '请在浏览器中打开下面的登录地址完成登录。',
+    loginStarting: '正在打开 WorkBuddy 授权页…',
+    pendingSection: '等待授权',
+    pendingHint: '请在浏览器中完成 WorkBuddy 授权。完成后账号会自动更新。',
+    pendingAccount: '请在浏览器中选择原账号「{name}」完成授权。',
+    pendingHintClosed: '未能打开授权页，请点「在浏览器打开」重试。',
+    loginFailed: '登录未完成。请确认 WorkBuddy 官方授权可用后重试。',
+    loginRetrying: '暂时无法确认授权，正在重试…',
+    loginMismatch: '授权账号与原账号不一致。请使用原账号重新登录。',
+    loginExpired: '授权已超时，请重新登录。',
+    loginEnded: '本次授权已结束，请查看账号状态。',
+    loginDone: '已登录 {name}',
+    loginCancel: '取消登录',
+    loginCancelling: '正在取消…',
+    loginCancelFailed: '未能取消登录，请重试。',
     openBrowser: '在浏览器打开',
     cancel: '取消',
-    loginWaiting: '等待在浏览器完成登录…',
-    noAccountsTitle: '还没有 WorkBuddy 账号',
-    noAccountsDesc: '点击上方按钮添加一个 WorkBuddy 国内版或 WorkBuddy AI 国际版账号。登录在浏览器中完成，令牌只保存在本机。',
+    noAccountsTitle: '登录后开始使用',
     refreshAccount: '刷新',
     relogin: '重新登录',
     remove: '移除',
-    confirmRemove: '移除账号 {name}？',
+    confirmRemove: '确认移除',
+    removeWarning: '要从插件中移除「{name}」吗？',
+    removing: '移除中…',
     credits: '积分',
     creditsUpdated: '上次更新 {time}',
     streak: '连登 {n} 天',
     checkedToday: '今日已签到',
-    notCheckedToday: '今日未签到',
+    notCheckedToday: '今日签到待确认',
     noActivity: '当前没有签到活动',
     checkinIneligible: '今日不可签到',
     checkinFailed: '今日签到失败',
+    loginRequired: '待登录',
+    authPaused: '授权暂时受限',
     expired: '已过期',
-    routingOffBadge: '仅签到与刷新',
     routingOnBtn: '已启用',
-    routingOffBtn: '未启用',
-    routingToggleAria: '切换账号 {name} 的会话路由启用状态',
-    routingOnTitle: '当前已启用会话路由，点击改为未启用（仅签到、刷新和自动续签）',
-    routingOffTitle: '当前未启用会话路由（仅签到、刷新和自动续签），点击启用会话路由',
+    routingOffBtn: '手动停用',
+    routingToggleAria: '切换 {name} 的模型路由',
+    routingOnTitle: '停用此账号的模型请求，保留适用的自动任务',
+    routingOffTitle: '恢复此账号的模型请求',
     modelLimitUpstreamTag: '上游限额', modelLimitUpstreamTagTitle: '上游已提示该模型额度用满；本地统计未到时按满值显示', modelLimitUpstreamFullNote: '上游提示已用满', modelLimitUpstreamNote: '上游额度用满', modelLimitCalls: '{n} 次调用',
     modelLimitsLabel: '有限额模型', modelLimitEstimated: '估算', modelLimitEstimatedTitle: '额度按本机使用记录与实测上限估算，不是上游给出的数值', modelLimitQuotaDaily: '日额度 {quota}', modelLimitQuotaWindow: '{hours} 小时额度 {quota}', modelLimitUsed: '已用 {used}', modelLimitResetAt: '{time} 重置', modelLimitUpstreamReset: '上游重置 {time}', modelLimitUpstreamFull: '上游额度用满', modelLimitReservePaused: '已暂停路由（保留 5%）',
-    sessionRevokedBadge: '会话已吊销', sessionRevokedHint: '登录已被 WorkBuddy 吊销，会话路由已自动停用；重新登录后自动恢复。',
     enterprise: '企业',
     tokenValidUntil: '登录有效至 {time}',
-    neverChecked: '今日未签到',
-    privacyNote: '账号令牌只保存在本机插件存储中，不会显示在面板、日志或通知里。',
-    needAccount: '请先添加账号，或重新登录已过期的账号。',
+    privacyNote: '登录信息仅保存在本机。',
     jobTitle: '最近一次执行',
     jobRunning: '进行中',
     jobDone: '完成',
@@ -122,51 +113,51 @@ const STR = {
     scheduleNext: '下次 {day} {clock}（北京时间）',
     scheduleToday: '今天',
     scheduleTomorrow: '明天',
-    providerTitle: '模型供应商',
-    providerHint: '安装后即向 Kettu 注入 WorkBuddy 模型供应商；未登录时是占位模型，登录后自动写入模型目录。在 Kettu 的 设置 → 模型供应商 里为智能体开启后生效。',
-    providerRegistered: '已注入',
+    providerTitle: '模型供应商', modelSettings: '模型设置',
+    providerHint: '模型目录由 WorkBuddy 自动同步，实际可用范围取决于账号权限。',
+    providerRegistered: '已同步',
+    providerWaiting: '目录待同步',
     providerNotRegistered: '未注入',
     relayOriginNeeded: 'Kettu 要求本机回环地址由你亲手保存一次。打开本插件页的「设置」，地址已填好，点一次「保存」就会自动注入（之后升级不再询问）。',
-    providerPlaceholderLogin: '已注入（等待登录）',
-    providerPlaceholderNone: '已注入（未勾选模型）',
-    providerPlaceholderError: '已注入（模型目录读取失败）',
-    providerCatalogStale: '已注入（目录刷新失败）',
+    providerPlaceholderLogin: '未登录',
+    providerPlaceholderNone: '未选择模型',
+    providerPlaceholderError: '目录读取失败',
+    providerCatalogStale: '缓存目录',
     providerPortBusy: '端口被占用',
     providerOff: '未启用',
     providerFailed: '注入失败',
-    models: '已注入模型',
+    models: '已选模型',
     catalogAt: '目录读取',
     catalogNext: '下次自动刷新',
     catalogTtlNote: '每 60 分钟自动重新读取',
     retryCatalog: '重试',
     endpoint: '接口地址',
     syncCatalog: '同步模型目录',
-    providerLimit: '转发方式：插件在本机开一个 OpenAI 兼容接口，Kettu 的模型供应商指向它。你向这个模型发消息时，插件用已登录账号的令牌把请求包装成官方客户端的请求再发到 WorkBuddy，并原样转发回答。',
-    providerModelsNote: '模型列表只来自已登录账号读取的 /v3/config 模型目录，每 60 分钟自动重新读取一次；没有内置模型列表。读取失败时不会写入假模型，会显示错误并可在下方重试。',
+    providerModelsNote: '模型目录每小时更新一次。刷新失败时会保留上次读取的列表并提示。',
     providerNonChatTitle: '图片 / 视频 / 语音 / 嵌入模型',
-    providerNonChatHint: '这些模型来自同一份 /v3/config 目录（按 tags 识别图片、改图、视频）以及插件固定的服务模型；Kettu 的模型供应商只接受聊天模型，所以它们不会写进聊天模型列表（智能体也不会拿它们当聊天模型）。它们与聊天共用同一个 OpenAI 兼容端口（/v1），设置里的「在 /v1/models 中列出媒体 / 语音 / 嵌入模型」开启时（默认开启）也会出现在 GET /v1/models 与 Kettu「获取模型 / 测试连接」读取的模型列表里，并按类型标注（type / capabilities）；端点：图片 /v1/images/generations 与 /v1/images/edits，视频 /v1/videos（异步任务，GET /v1/videos/{id} 查询，/cancel 取消），语音 /v1/audio/speech 与 /v1/audio/transcriptions，嵌入 /v1/embeddings；完整清单见 GET /v1/media/models。',
+    providerNonChatHint: '图片和视频模型来自账号目录，语音和嵌入来自独立服务。使用前请确认当前账号有相应权限。',
     providerMediaImage: '图片 / 改图',
     providerMediaVideo: '视频',
     providerServices: '语音 / 嵌入服务',
-    providerMediaNone: '该版本的 /v3/config 目录里还没有图片或视频模型（登录并同步模型目录后显示）。',
+    providerMediaNone: '当前目录未列出图片或视频模型。',
     providerMediaOff: '媒体模型清单开关已关闭；端点仍可使用，但 /v1/models 只列出聊天模型。',
-    providerMediaToggle: '在 /v1/models 中列出媒体 / 语音 / 嵌入模型',
-    providerMediaToggleDesc: '关闭后 /v1/models 只列出聊天模型；/v1/media/models 与各端点不受影响。开启时这些模型以 type / capabilities 标注类型，并随 Kettu「获取模型」一起出现。',
+    providerMediaToggle: '在模型列表中显示媒体、语音和嵌入服务',
+    providerMediaToggleDesc: '关闭后 /v1/models 仅列出聊天模型，媒体服务仍可单独查询。',
     providerMediaInList: '包含在 /v1/models 与「获取模型」结果中',
     providerMediaNotListed: '未包含在 /v1/models（媒体模型开关已关闭）',
-    providerFetchModelsHint: 'Kettu 的「获取模型 / 测试连接」读取本供应商的 /v1/{build}/models：同时列出聊天模型与媒体 / 语音 / 嵌入模型（受 /v1/models 开关控制）。',
+    providerFetchModelsHint: 'Kettu 的「获取模型 / 测试连接」会读取此版本的模型列表。',
     providerEfforts: '推理档位',
     providerImages: '支持图片输入',
     providerEffortsNone: '未声明推理档位',
     providerCustom: '企业自有',
-    providerKeyOnly: '只有 API Key 账号：仅 ck_ / pt_ 开头的密钥可以读取 /v3/config 模型目录，其他密钥不会列出模型。',
+    providerKeyOnly: '此版本仅有已保存的密钥账号。',
     providerMediaModels: '媒体模型',
     providerSearchPh: '查找非聊天模型…',
     providerSearchClear: '清除查找',
     providerTaskWaitTitle: '视频任务',
-    modelCatalogEmpty: '尚未读取到模型目录。请检查账号状态后点「同步模型目录」重试。',
-    modelCatalogErrorHint: '无法读取 /v3/config 模型目录，因此没有写入真实模型列表。',
-    modelCatalogStaleHint: '最近一次刷新失败，当前列表是上次成功读取的目录：{reason}',
+    modelCatalogEmpty: '此版本尚未同步模型目录。',
+    modelCatalogErrorHint: '本次未能读取模型目录，请稍后刷新。',
+    modelCatalogStaleHint: '缓存目录仅供参考，当前账号可用的模型尚未确认。',
     modelPickTitle: '选择要让 Kettu 看到的模型',
     modelPickHint: '点选模型即可切换是否写入 Kettu；按模型开发商分组，可搜索和查找。',
     modelSearchPh: '搜索模型名称或 ID…',
@@ -185,13 +176,12 @@ const STR = {
     modelTagNew: '新',
     modelTagPromo: '限时',
     modelFree: '免费',
-    modelTakesImages: '图片',
+    modelTakesImages: '图片输入', modelTools: '工具调用', modelReasoning: '推理',
     modelEfforts: '推理 {n} 档',
     modelCustom: '企业',
     context: '上下文',
     modelSaved: '模型选择已保存',
     modelSelectNone: '未选择任何模型（Kettu 将只看到占位模型）',
-    modelLoginFirst: '登录账号后这里会列出该版本的全部模型，可点选。',
     devNames: {
       deepseek: 'DeepSeek',
       qwen: 'Qwen',
@@ -215,11 +205,11 @@ const STR = {
     settingsTitle: '设置',
     secGeneral: '通知与模型',
     setAutoCheckin: '每日自动签到',
-    setAutoCheckinDesc: '北京时间，最多两个时间点，用逗号分隔。国内个人账号每 15 分钟检查达标奖励，旅行到站领奖后再派，并自动开盒、抽奖和兑换连签奖励。仅使用任务能量、机会、补签卡和连签券，资格或费用不明时跳过。',
+    setAutoCheckinDesc: '北京时间，最多两个时点，用逗号分隔。国内个人账号还会定时检查奖励。旅行、开盒、抽奖和连签兑换仅在已确认资格和费用时执行。',
     setCheckinTime: '签到时间',
     setCheckinTimePh: 'HH:MM，例如 09:05',
     setNotify: '系统通知',
-    setNotifyDesc: '签到 / 刷新完成、需要重新登录时发送通知。',
+    setNotifyDesc: '签到、刷新完成或账号授权失效时发送通知。',
     secAccess: '局域网访问',
     accessEnable: '允许局域网设备访问（偏好开关）',
     accessEnableDesc: '默认关闭。打开后伴随程序在本机局域网 IPv4 的固定端口上提供无随机段的固定地址（仍需用户密钥），离线时也可用宿主开关控制是否放行局域网：建议同时打开本开关和 Kettu 插件页「它自己能做什么 / What it may do on its own」中的「允许局域网访问 / Allow from your local network」（宿主开关仅控制 Kettu 监听器自身绑定 0.0.0.0，脚本读不到它）。',
@@ -227,7 +217,6 @@ const STR = {
     balanceReserveBadge: '预留 20 积分 · 已暂停路由',
     balanceReserveHint: '余额低于 20 积分，后续请求不再路由到这个账号；充值或余额回到 20 以上后自动恢复。',
     accessHostSavedToast: '已保存本机局域网 IP',
-    accessHostHint: '填写这台电脑的局域网 IPv4（Windows 命令提示符运行 ipconfig，看「无线局域网适配器 / 以太网适配器」的 IPv4 地址；Kettu 插件页「接收请求 / Receives requests」也显示局域网地址）。Kettu 的插件 API 不把网卡 IP 提供给脚本，所以需要填一次；填好后下面所有局域网地址和复制内容直接显示真实 IP，不再是占位符。',
     accessHostLabel: '本机局域网 IP',
     accessHostPh: '例如 192.168.1.10（留空 = 清除）',
     accessHostSave: '保存 IP',
@@ -236,8 +225,8 @@ const STR = {
     accessHostMissing: '还没有读到本机局域网 IP：点「重新探测」让原生伴随程序自动读取，或在下面手动填写（局域网地址与复制内容会直接显示真实 IP）。',
     accessHostMissingShort: '未检测到局域网 IP',
     accessHostNoLan: '点「重新探测」自动读取局域网 IP，或在上方手动填写后显示局域网地址与接口',
-    accessPathNote: '路径固定为 /workbuddy（例如 /workbuddy/v1/models）。局域网访问开启后，原生伴随程序在本机固定端口上提供不带随机段的地址 http://<局域网IP>:<端口>/workbuddy/v1/...（仍需用户密钥）；下面的 /<监听器路径>/workbuddy/... 地址仍然可用，前面的随机串是 Kettu 监听器强制校验的密钥路径，不写入日志或快照。',
-    accessAuthNote: '固定路径 /workbuddy/v1/... 每次都要带 Authorization: Bearer <密钥>（也支持 X-API-Key）；旧的 /u/v1/...、/u/<密钥>/v1/... 仍可用。',
+    accessPathNote: '请妥善保管含随机路径的地址。仅在可信网络内使用局域网访问。',
+    accessAuthNote: '固定地址也需要访问密钥，可使用 Authorization 或 X-API-Key 请求头。',
     accessDetect: '重新探测',
     accessDetected: '自动读取',
     accessManual: '手动覆盖',
@@ -248,7 +237,7 @@ const STR = {
     accessLanIpsLabel: '本机局域网 IPv4（点击切换）',
     accessFixedBase: '固定地址（无随机段）',
     accessFixedLabel: '固定地址',
-    accessFixedOff: '局域网访问开启且伴随程序运行后可用：http://<局域网IP>:<端口>/workbuddy/v1/...（不带随机段）',
+    accessFixedOff: '开启局域网访问且伴随程序运行后可用。',
     accessFixedError: '固定地址代理出错：{e}',
     accessHostFixed: '固定地址',
     accessHostHint: '原生伴随程序会自动读取这台电脑的局域网 IPv4（可点「重新探测」刷新、点上方列表切换网卡）；这里填写会覆盖自动结果（留空 = 恢复自动）。',
@@ -259,8 +248,9 @@ const STR = {
     accessKeyRegenerate: '重新生成',
     accessKeySaved: '已保存访问密钥，旧密钥已失效',
     accessKeyInvalid: '密钥需为 8–64 位，只能包含字母、数字和 . _ -',
-    accessKeyShow: '显示密钥',
-    accessKeyHide: '隐藏密钥',
+    accessKeyShow: '显示密钥与地址',
+    accessKeyHide: '隐藏密钥与地址',
+    accessKeyCopy: '复制密钥',
     accessKeyHint: '完整密钥只需在本页查看与复制；在 Kettu 设置 → 模型供应商等客户端里填写下面任一 Base URL，并带上 Authorization 请求头。',
     accessPortLabel: '端口',
     accessPortDesc: '聊天与图片 / 视频 / 语音 / 嵌入共用同一个本机监听端口，在 Kettu 插件页「接收请求」里能看到同一个地址。',
@@ -278,10 +268,8 @@ const STR = {
     accessMcpNote: 'MCP 端点给智能体用（插件已自动注册到 Kettu）；外部访问同样需要 Bearer 密钥。',
     accessNotRunning: '本机转发监听尚未启动，地址会在启动后显示。',
     accessKeyMissing: '还没有生成密钥，点击「重新生成」创建。',
-    setRegisterProviders: '向 Kettu 注入 WorkBuddy 模型供应商',
-    setRegisterProvidersDesc: '关闭后会从 Kettu 移除 WorkBuddy 供应商，重新打开即恢复注入。',
-    setLoginWarmup: '登录预热（分钟，0 为关闭）',
-    setLoginWarmupDesc: '仅影响刚登录账号的路由优先级，不阻止签到。默认 0 关闭；与 hub 的 login_warmup_minutes 一致。',
+    setRegisterProviders: '在 Kettu 中提供 WorkBuddy 模型',
+    setRegisterProvidersDesc: '关闭后，Kettu 将不再列出这些模型。已保存的选择会保留。',
     saveSettings: '保存设置',
     resetDefaults: '恢复默认',
     settingsSaved: '设置已保存',
@@ -292,19 +280,14 @@ const STR = {
     logUnknownAccount: '系统',
     close: '关闭',
     requestFailed: '请求失败',
-    openedLogin: '已在浏览器打开登录页',
   },
   en: {
     liveModel: 'Model', liveStatus: 'Status', liveTime: 'Time', liveElapsed: 'Duration', liveResult: 'Result', liveUsage: '↑In ↓Out',
     refresh: 'Refresh',
     tabAccounts: 'Accounts', tabUsage: 'Usage',
-    identityLabel: 'Relay identity', identityDesktop: 'Desktop', identityVscode: 'VSCode', identityCli: 'CLI', identityHint: 'Applies to the next relay request. Check-in and credits keep their client profile.',
-    tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Account expired', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
+    tabLive: 'Live', liveAll: 'All', liveDone: 'Succeeded', liveFailed: 'Failed', liveRunning: 'Running', liveLimited: 'Rate limited', liveClear: 'Clear records', liveEmpty: 'No requests yet', liveRecent: 'Latest', liveTotal: 'Recent requests', liveCredits: 'Credits', liveNoCredits: 'Credits not returned', liveDelta: 'Balance estimate', liveUpstream: 'From upstream', liveDetails: 'Request details', livePrepare: 'Preparing', liveRoute: 'Routing', liveOpen: 'Opening upstream', liveResponse: 'Responding', liveComplete: 'Completed', liveHeaders: 'Waiting for headers', liveInterrupted: 'Interrupted', liveTokens: 'Input / output / total tokens', liveSummary: 'Messages / tools / max tokens', liveEnded: 'Ended at', liveExpired: 'Authorization failed', liveChina: 'China', liveIntl: 'International', livePending: 'Awaiting route',
     nonChatChina: 'WorkBuddy China', nonChatIntl: 'WorkBuddy AI International',
-    liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}', liveRouteUa: 'UA',
-    liveLimitLabel: 'Rows to keep', liveLimitHint: 'How many recent request records the Live tab keeps ({min}–{max}), default 200. Takes effect and saves immediately.', liveLimitApply: 'Apply', liveLimitRange: 'Enter an integer between {min} and {max}', liveLimitSaved: 'Live records now keep the latest {n}', liveLimitUnit: 'rows',
-    usageTabTitle: 'Usage today', usageTabHint: "Today's used credits by Beijing calendar day for every account and every model (chat plus image, edit, video, speech synthesis and transcription, embeddings), with call counts and tokens. Credits come from the upstream reply or a balance-difference estimate; calls without credit data count as calls only — never an invented number.", usageAccountsTitle: 'By account', usageModelsTitle: 'By model', usageKindsTitle: 'By kind', usageSourceTitle: 'Source',
-    usageTotalCredits: 'Credits today', usageTotalCalls: 'Calls', usageTotalTokens: 'Tokens', usageMediaCredits: 'Non-chat credits', usageMediaCalls: 'Non-chat calls', usageEstimated: 'incl. est. {n}', usageNoData: 'No usage yet today', usageNoDataDesc: 'Send a request to a WorkBuddy chat model or to an image / video / speech / embedding model and usage appears here per account and model.', usageNoCredits: 'No credit returned', usageCallsUnit: '{n} calls', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} credits', usageEstTag: 'est', usageSourceHttp: 'Local HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: 'Last {n} days', usageModelMedia: 'Non-chat', usageKindChat: 'Chat', usageKindImage: 'Image', usageKindVideo: 'Video', usageKindTts: 'Text to speech', usageKindAsr: 'Speech to text', usageKindEmbedding: 'Embedding', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: 'credits + calls + tokens', usageCreditHintAccount: 'credits + calls', liveRouteUa: 'UA',
+    liveRouteTitle: 'Request route', liveRouteClient: 'KETTU / Client', liveRouteModel: 'Model', liveRouteSite: 'Version', liveRouteAccount: 'Account', liveRouteResult: 'Result', liveRoutePick: 'Select a request to inspect its route, timing and context', liveRouteResolved: 'Resolved to {model}',
     liveLimitLabel: 'Rows to keep', liveLimitHint: 'How many recent request records the Live tab keeps ({min}–{max}), default 200. Takes effect and saves immediately.', liveLimitApply: 'Apply', liveLimitRange: 'Enter an integer between {min} and {max}', liveLimitSaved: 'Live records now keep the latest {n}', liveLimitUnit: 'rows',
     usageTabTitle: 'Usage today', usageTabHint: "Today's used credits by Beijing calendar day for every account and every model (chat plus image, edit, video, speech synthesis and transcription, embeddings), with call counts and tokens. Credits come from the upstream reply or a balance-difference estimate; calls without credit data count as calls only — never an invented number.", usageAccountsTitle: 'By account', usageModelsTitle: 'By model', usageKindsTitle: 'By kind', usageSourceTitle: 'Source',
     usageTotalCredits: 'Credits today', usageTotalCalls: 'Calls', usageTotalTokens: 'Tokens', usageMediaCredits: 'Non-chat credits', usageMediaCalls: 'Non-chat calls', usageEstimated: 'incl. est. {n}', usageNoData: 'No usage yet today', usageNoDataDesc: 'Send a request to a WorkBuddy chat model or to an image / video / speech / embedding model and usage appears here per account and model.', usageNoCredits: 'No credit returned', usageCallsUnit: '{n} calls', usageTokensUnit: '{n} tok', usageCreditsUnit: '{n} credits', usageEstTag: 'est', usageSourceHttp: 'Local HTTP', usageSourceMcp: 'MCP', usageHistoryTitle: 'Last {n} days', usageModelMedia: 'Non-chat', usageKindChat: 'Chat', usageKindImage: 'Image', usageKindVideo: 'Video', usageKindTts: 'Text to speech', usageKindAsr: 'Speech to text', usageKindEmbedding: 'Embedding', usageKindMessages: 'Messages', usageKindResponses: 'Responses', usageCreditHintModel: 'credits + calls + tokens', usageCreditHintAccount: 'credits + calls',
@@ -317,93 +300,85 @@ const STR = {
     tasksTitle: 'Task center',
     tasksRefresh: 'Refresh tasks',
     tasksEmpty: 'No tasks today',
-    tasksEnterpriseSkip: 'Enterprise accounts do not take part in growth tasks',
-    tasksDone: 'Completed {n}',
-    tasksHideNote: 'Tasks that need a real person (such as following the official account) are hidden and never faked.',
+    tasksDone: 'Completed',
+    tasksHideNote: 'Progress comes from WorkBuddy. Finish any personal steps in the official app, then refresh.',
     tasksReward: 'Reward {credit} credits',
     tasksProgress: 'Progress {current}/{target}',
     tasksBusy: 'Working…',
     tasksUpdated: 'Updated {time}',
-    deviceTokenTitle: 'Device token (CN risk control)',
-    deviceTokenReady: 'Active',
-    deviceTokenNotReady: 'Not active',
-    deviceTokenSource: 'Source {source}',
-    deviceTokenExpires: 'Valid until {time}',
-    deviceTokenDetected: 'Detected: {clients}',
-    deviceTokenNoClient: 'No device token available',
-    deviceTokenGuideClient: 'An official client was found. Press Generate now to create a real device token; it refreshes automatically afterwards.',
-    deviceTokenGuideInstall: 'Install the WorkBuddy desktop app with its official SDK. CLI device tokens are not used for desktop requests.',
-    deviceTokenGuideError: 'Last generation failed: {reason}',
-    deviceTokenRefresh: 'Generate now',
-    deviceTokenWorking: 'Generating…',
-    keyAdd: 'Add API key',
-    keyAddTitle: 'Add an API key account',
-    keyAddHint: 'Create an API key on the build\'s keys page (workbuddy.cn/profile/keys or workbuddy.ai/profile/keys) and paste it here to use it as a backup account for model and media relay. The key stays in this computer\'s account storage only; it is not renewed and has no credit balance.',
     pinComposer: 'Pin under composer',
     pinComposerHint: 'When off, the WorkBuddy credits row is hidden under the composer',
-    keySiteLabel: 'Build',
-    keyPlaceholder: 'Paste the API key (ck_… / pt_…)',
-    keySave: 'Save API key',
-    keyCancel: 'Cancel',
     keyBadge: 'API key',
     keyNoCredits: 'Credits unknown (API key account)',
-    keyTail: 'key …{tail}',
     tabProvider: 'Models',
     tabLog: 'Log',
-    headlineNone: 'No account yet',
-    headline: '{alive}/{total} accounts ready',
+    headlineNone: 'Not signed in to WorkBuddy',
+    headline: '{alive}/{total} accounts in routing',
     headlineBusy: 'Running…',
     statAccounts: 'Accounts',
-    statAlive: 'Ready',
-    statRoutingSub: 'Routing {n}',
+    statAlive: 'Model routing',
+    statRoutingSub: 'Manually off {n}',
     statChecked: 'Checked in today',
     statCredits: 'Total credits',
     statUsedToday: 'Credits used today', statUsedTodayEst: 'incl. est. {n}', statUsedTodayCount: '{n} req',
     bootLoading: 'Loading…',
-    addCn: 'Add China account',
-    addIntl: 'Add International account',
-    importAccount: 'Import accounts', importTitle: 'Import accounts', importHint: 'Choose an exported account file (a single account JSON, an array, or an {"accounts":[…]} export; access=… credential text works too) or paste it below. The plugin parses it locally, extracts the credentials and fills missing fields such as id, display name and defaults before saving to local account storage. The file is read in the panel only — never uploaded or logged.', importPick: 'Choose file', importPaste: 'Paste credentials or JSON', importPlaceholder: 'Paste account JSON or access=… / refresh=… text', importSubmit: 'Import', importCancel: 'Cancel', importBusy: 'Importing…', importEmpty: 'Choose a file or paste credentials first', importFail: 'Could not read the file', importNoFile: 'The file has no readable text', importParsed: 'Imported {n} account(s)', importUpdated: ', updated {n}',
-    importAuto: 'One-click import', importAutoBusy: 'Scanning…', importAutoHint: 'Scan this computer for WorkBuddy desktop/CLI credentials and export files in Downloads, read them locally and import them. Nothing is uploaded or logged; manual import opens as a fallback if nothing is found.', exportAll: 'One-click export', exportBusy: 'Exporting…', exportHint: 'Export all accounts (with full credentials) to workbuddy-accounts-YYYYMMDD-HHmmss.json in your Downloads folder. The file stays on this computer.', importFallback: 'No WorkBuddy credentials were found automatically. Choose an account file or paste credentials below.',
-    modelHintNote: 'Routing uses only real /v3/config catalogue data (rate, context, promotions); custom user prices / capacity / free expiry are removed.', routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight', routeManualNote: 'Manual mode tries the selected account first; order and weight apply to order / weight modes.', routeNonManualNote: 'Not in manual mode: order and weight stay at their defaults (list order, weight 1) and are only needed for Manual or Weight mode.', routeModelNote: 'Price compares the catalogue rate, free uses the catalogue free flag or a live free promotion, capacity uses the catalogue context window.', routingHint: 'Exhausted or restricted accounts stay blocked; unknown reset times remain unknown. Account Refresh confirms balance and clears unknown model/channel restrictions, never a known empty balance. At most 8 accounts per request; no switching after output.', routeDefault: 'Default', routeModelCtx: 'Catalogue context',
+    login: 'Sign in to WorkBuddy',
+    loginSite: 'WorkBuddy edition',
+    loginIntro: 'Sign in once in your browser for both WorkBuddy models and tasks. Features depend on account permissions.',
+    addAccount: 'Add an account',
+    addAccountHint: 'To use another WorkBuddy account, authorize it in your browser.',
+    signedIn: 'Signed in',
+    routeManualTitle: 'Manual account', routeManualPick: 'Select an account', routeOrder: 'Order', routeWeight: 'Weight',
+    routeManualNote: 'Choose an enabled account. Editions without a selection cannot handle model requests.',
+    routingHint: 'Account switches apply immediately to model requests. Accounts stay fixed once output begins.',
     refreshSite: 'Refresh catalogue', refreshSiteBusy: 'Refreshing…', injectedLabel: '{name} injected', notInjectedLabel: '{name} not injected',
     checkinJob: 'Check-in',
     refreshAll: 'Refresh balances',
     accountSection: 'Accounts',
-    pendingSection: 'Waiting for sign-in',
-    pendingHint: 'The sign-in page was opened in your browser. The account is added once you finish signing in.',
-    pendingHintClosed: 'Open the sign-in address below in your browser and finish signing in.',
+    loginStarting: 'Opening WorkBuddy…',
+    pendingSection: 'Waiting for approval',
+    pendingHint: 'Finish signing in to WorkBuddy in your browser. Your account will update automatically.',
+    pendingAccount: 'Sign in with the original account “{name}” in your browser.',
+    pendingHintClosed: 'The page did not open. Choose “Open in browser” to try again.',
+    loginFailed: 'Sign-in failed. Check that WorkBuddy sign-in is available and try again.',
+    loginRetrying: 'Unable to confirm approval yet. Retrying…',
+    loginMismatch: 'The account did not match. Sign in with the original account.',
+    loginExpired: 'Sign-in timed out. Please try again.',
+    loginEnded: 'This sign-in has ended. Check your account status.',
+    loginDone: 'Signed in as {name}',
+    loginCancel: 'Cancel sign-in',
+    loginCancelling: 'Cancelling…',
+    loginCancelFailed: 'Could not cancel sign-in. Please try again.',
     openBrowser: 'Open in browser',
     cancel: 'Cancel',
-    loginWaiting: 'Waiting for the browser sign-in…',
-    noAccountsTitle: 'No WorkBuddy account yet',
-    noAccountsDesc: 'Use the buttons above to add a WorkBuddy (China) or WorkBuddy AI (International) account. Sign-in happens in your browser and tokens stay on this computer.',
+    noAccountsTitle: 'Sign in to get started',
     refreshAccount: 'Refresh',
     relogin: 'Sign in again',
     remove: 'Remove',
-    confirmRemove: 'Remove account {name}?',
+    confirmRemove: 'Confirm removal',
+    removeWarning: 'Remove “{name}” from the plugin?',
+    removing: 'Removing…',
     credits: 'Credits',
     creditsUpdated: 'Updated {time}',
     streak: '{n} day streak',
     checkedToday: 'Checked in today',
-    notCheckedToday: 'Not checked in today',
+    notCheckedToday: 'No check-in confirmed today',
     noActivity: 'No check-in activity',
     checkinIneligible: 'Not eligible today',
     checkinFailed: 'Check-in failed today',
+    loginRequired: 'Sign-in required',
+    authPaused: 'Authorization paused',
     expired: 'Expired',
-    routingOffBadge: 'Check-in and refresh only',
     routingOnBtn: 'Enabled',
-    routingOffBtn: 'Disabled',
-    routingToggleAria: 'Toggle chat routing for account {name}',
-    routingOnTitle: 'Chat routing enabled; click to disable (check-in, refresh and token renewal still run)',
-    routingOffTitle: 'Chat routing disabled (check-in, refresh and token renewal still run); click to enable',
+    routingOffBtn: 'Manually off',
+    routingToggleAria: 'Toggle model routing for {name}',
+    routingOnTitle: 'Stop model requests for this account and keep eligible tasks running',
+    routingOffTitle: 'Resume model requests for this account',
     modelLimitUpstreamTag: 'upstream limit', modelLimitUpstreamTagTitle: 'Upstream reported this model\'s quota reached; shown full even before the local count gets there', modelLimitUpstreamFullNote: 'upstream reported full', modelLimitUpstreamNote: 'upstream full', modelLimitCalls: '{n} calls',
     modelLimitsLabel: 'Limited models', modelLimitEstimated: 'est.', modelLimitEstimatedTitle: 'Quota is estimated from local usage against a measured cap, not a value reported upstream', modelLimitQuotaDaily: 'Daily quota {quota}', modelLimitQuotaWindow: '{hours}h quota {quota}', modelLimitUsed: 'used {used}', modelLimitResetAt: 'resets {time}', modelLimitUpstreamReset: 'upstream reset {time}', modelLimitUpstreamFull: 'upstream quota reached', modelLimitReservePaused: 'routing paused (5% kept)',
-    sessionRevokedBadge: 'Session revoked', sessionRevokedHint: 'WorkBuddy revoked this sign-in; chat routing was switched off automatically and comes back after signing in again.',
     enterprise: 'Enterprise',
     tokenValidUntil: 'Sign-in valid until {time}',
-    neverChecked: 'Not checked in today',
-    privacyNote: 'Tokens stay in the plugin storage on this computer and never appear in the panel, log or notifications.',
-    needAccount: 'Add an account first, or sign in again to an expired one.',
+    privacyNote: 'Sign-in details stay on this device.',
     jobTitle: 'Last run',
     jobRunning: 'Running',
     jobDone: 'Done',
@@ -415,51 +390,51 @@ const STR = {
     scheduleNext: 'Next {day} {clock} (Beijing time)',
     scheduleToday: 'today',
     scheduleTomorrow: 'tomorrow',
-    providerTitle: 'Model providers',
-    providerHint: 'The WorkBuddy providers are injected into Kettu right after install: a placeholder model until you sign in, then the real catalogue. Enable them for an agent in Settings → Model providers.',
-    providerRegistered: 'Injected',
+    providerTitle: 'Model providers', modelSettings: 'Model settings',
+    providerHint: 'The WorkBuddy catalogue syncs automatically. Model access depends on account permissions.',
+    providerRegistered: 'Synced',
+    providerWaiting: 'Awaiting sync',
     providerNotRegistered: 'Not injected',
     relayOriginNeeded: 'Kettu lets a plugin provider reach a loopback address only after you save it once. Open this plugin\'s page, Settings, press Save with the filled address, and the models are injected; later upgrades keep it.',
-    providerPlaceholderLogin: 'Injected (waiting for sign-in)',
-    providerPlaceholderNone: 'Injected (no model ticked)',
-    providerPlaceholderError: 'Injected (catalogue read failed)',
-    providerCatalogStale: 'Injected (catalogue refresh failed)',
+    providerPlaceholderLogin: 'Not signed in',
+    providerPlaceholderNone: 'No models selected',
+    providerPlaceholderError: 'Catalogue unavailable',
+    providerCatalogStale: 'Cached catalogue',
     providerPortBusy: 'Port busy',
     providerOff: 'Off',
     providerFailed: 'Injection failed',
-    models: 'Injected models',
+    models: 'Selected models',
     catalogAt: 'Catalogue read',
     catalogNext: 'Next automatic refresh',
     catalogTtlNote: 'Re-read every 60 minutes',
     retryCatalog: 'Retry',
     endpoint: 'Endpoint',
     syncCatalog: 'Sync catalogue',
-    providerLimit: 'How it works: the plugin runs an OpenAI-compatible loopback relay and Kettu\'s WorkBuddy provider points at it. Chats to that model are wrapped as the official desktop client\'s request and relayed to WorkBuddy.',
-    providerModelsNote: 'The model list comes only from the /v3/config catalogue read with a signed-in account; it is re-read every 60 minutes. There is no built-in model list. A failed read never writes made-up models; the error is shown and can be retried below.',
+    providerModelsNote: 'The catalogue refreshes hourly. If a refresh fails, the previous list stays visible with a warning.',
     providerNonChatTitle: 'Image / video / speech / embedding models',
-    providerNonChatHint: 'These come from the same /v3/config catalogue (image, edit and video models by their tags) plus the plugin\'s fixed service models. Kettu model providers only take chat models, so they are never written into the chat list — they share the same OpenAI-compatible relay port (/v1) with chat. With "List media / speech / embedding models in /v1/models" on (the default) they are listed by GET /v1/models and by the model list Kettu\'s "fetch models / test connection" reads, tagged with `type` / `capabilities`; endpoints: images /v1/images/generations and /v1/images/edits, videos /v1/videos (async task; GET /v1/videos/{id}, POST /v1/videos/{id}/cancel), speech /v1/audio/speech and /v1/audio/transcriptions, embeddings /v1/embeddings; GET /v1/media/models lists them all.',
+    providerNonChatHint: 'Image and video models come from your catalogue. Speech and embeddings use separate services. Check that your account has access.',
     providerMediaImage: 'Image / edit',
     providerMediaVideo: 'Video',
     providerServices: 'Speech / embedding services',
-    providerMediaNone: 'No image or video model in this build\'s /v3/config catalogue yet (shown after sign-in and a catalogue sync).',
+    providerMediaNone: 'This catalogue lists no image or video models.',
     providerMediaOff: 'The media model listing switch is off; endpoints still work, but /v1/models lists chat models only.',
-    providerMediaToggle: 'List media / speech / embedding models in /v1/models',
-    providerMediaToggleDesc: 'When off, /v1/models lists chat models only; /v1/media/models and the endpoints keep working. When on, these models carry type / capabilities tags and come back with Kettu\'s "fetch models".',
+    providerMediaToggle: 'List media, speech and embedding services',
+    providerMediaToggleDesc: 'When off, /v1/models lists chat models only. Media services can still be queried separately.',
     providerMediaInList: 'Listed by /v1/models and "fetch models"',
     providerMediaNotListed: 'Not listed by /v1/models (media listing switch is off)',
-    providerFetchModelsHint: 'Kettu\'s "fetch models / test connection" reads this provider\'s /v1/{build}/models: chat models plus media / speech / embedding models (controlled by the /v1/models switch).',
+    providerFetchModelsHint: 'Kettu reads this model list when you use “fetch models / test connection”.',
     providerEfforts: 'Reasoning levels',
     providerImages: 'Takes images',
     providerEffortsNone: 'No reasoning levels declared',
     providerCustom: 'Enterprise',
-    providerKeyOnly: 'API key accounts only: only ck_ / pt_ keys read the /v3/config catalogue; other keys list no models.',
+    providerKeyOnly: 'Only saved key accounts exist for this edition.',
     providerMediaModels: 'Media models',
     providerSearchPh: 'Find a non-chat model…',
     providerSearchClear: 'Clear search',
     providerTaskWaitTitle: 'Video tasks',
-    modelCatalogEmpty: 'No model catalogue has been read yet. Check the account and click "Sync catalogue" to retry.',
-    modelCatalogErrorHint: 'The /v3/config model catalogue could not be read, so no real model list was written.',
-    modelCatalogStaleHint: 'The last refresh failed; this list is the last catalogue read successfully: {reason}',
+    modelCatalogEmpty: 'The catalogue for this edition has not synced yet.',
+    modelCatalogErrorHint: 'Unable to read the catalogue. Try refreshing later.',
+    modelCatalogStaleHint: 'This cached catalogue is for reference. Current model access is unconfirmed.',
     modelPickTitle: 'Choose the models Kettu should see',
     modelPickHint: 'Click a model to toggle whether it is written to Kettu; grouped by developer, with search and filters.',
     modelSearchPh: 'Search model name or ID…',
@@ -478,13 +453,12 @@ const STR = {
     modelTagNew: 'New',
     modelTagPromo: 'Limited',
     modelFree: 'Free',
-    modelTakesImages: 'Images',
+    modelTakesImages: 'Image input', modelTools: 'Tool calls', modelReasoning: 'Reasoning',
     modelEfforts: 'Reasoning {n} levels',
     modelCustom: 'Enterprise',
     context: 'Context',
     modelSaved: 'Model selection saved',
     modelSelectNone: 'No model selected (Kettu only sees a placeholder model)',
-    modelLoginFirst: 'After you sign in, every model of this build appears here to pick.',
     devNames: {
       deepseek: 'DeepSeek',
       qwen: 'Qwen',
@@ -508,11 +482,11 @@ const STR = {
     settingsTitle: 'Settings',
     secGeneral: 'Notifications and models',
     setAutoCheckin: 'Daily check-in',
-    setAutoCheckinDesc: 'Up to two comma-separated Beijing times. China personal accounts check rewards every 15 minutes, collect arrivals before travel, open boxes, draw and redeem streak rewards. Only task energy, chances, makeup cards and streak vouchers are used. Unknown eligibility or costs are skipped.',
+    setAutoCheckinDesc: 'Enter up to two Beijing times separated by a comma. China personal accounts also check rewards periodically. Travel, boxes, draws and streak redemptions require confirmed eligibility and costs.',
     setCheckinTime: 'Check-in time',
     setCheckinTimePh: 'HH:MM, such as 09:05',
     setNotify: 'System notifications',
-    setNotifyDesc: 'Tell when check-in or refresh finished, or an account needs signing in again.',
+    setNotifyDesc: 'Notify when check-in or refresh finishes or authorization expires.',
     secAccess: 'LAN access',
     accessEnable: 'Allow devices on the local network (preference switch)',
     accessEnableDesc: 'Off by default. When on, the native companion serves the fixed port on this computer\'s LAN IPv4 without the random segment (the user key is still required). For LAN devices, we also recommend turning on "Allow from your local network" on this plugin\'s page (what Kettu\'s own listener binds; the plugin can neither read nor change that host switch).',
@@ -531,7 +505,7 @@ const STR = {
     accessLanIpsLabel: 'This computer\'s LAN IPv4 (click to switch)',
     accessFixedBase: 'Fixed address (no random segment)',
     accessFixedLabel: 'Fixed',
-    accessFixedOff: 'Available with LAN access on and the companion running: http://<局域网IP>:<端口>/workbuddy/v1/...（不带随机段，地址始终显示真实 IP，无 `<LAN-IP>` 占位符）',
+    accessFixedOff: 'Available when LAN access is on and the companion is running.',
     accessFixedError: 'Fixed-address proxy error: {e}',
     accessHostFixed: 'Fixed',
     accessHostLabel: 'This computer\'s LAN IP',
@@ -542,8 +516,8 @@ const STR = {
     accessHostMissing: 'No LAN IP detected yet: click "Detect again" to let the native companion read it, or type it below (the LAN addresses and copy text show the real IP).',
     accessHostMissingShort: 'LAN IP not set',
     accessHostNoLan: 'Click "Detect again" to read the LAN IP automatically, or type it above to show the LAN addresses and endpoints',
-    accessPathNote: 'The path is fixed to /workbuddy (e.g. /workbuddy/v1/models). With LAN access on, the native companion serves the fixed port without the random segment: http://<LAN-IP>:<port>/workbuddy/v1/... (the user key is still required; addresses show the real IP, 无 `<LAN-IP>` 占位符). The /<listener path>/workbuddy/... addresses below keep working; the random listener path is never written to logs or snapshots.',
-    accessAuthNote: 'Fixed /workbuddy/v1/... always needs Authorization: Bearer <key> (X-API-Key works too); the older /u/v1/... and /u/<key>/v1/... still work.',
+    accessPathNote: 'Keep addresses with a random path private. Use LAN access on trusted networks only.',
+    accessAuthNote: 'Fixed addresses also require an access key in the Authorization or X-API-Key header.',
     accessKeyLabel: 'Access key (editable)',
     accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
     accessKeyPh: 'At least 8 chars: letters, digits, . _ -',
@@ -551,8 +525,9 @@ const STR = {
     accessKeyRegenerate: 'Regenerate',
     accessKeySaved: 'Access key saved; the old key no longer works',
     accessKeyInvalid: 'The key must be 8–64 characters of letters, digits and . _ -',
-    accessKeyShow: 'Show key',
-    accessKeyHide: 'Hide key',
+    accessKeyShow: 'Show key and addresses',
+    accessKeyHide: 'Hide key and addresses',
+    accessKeyCopy: 'Copy key',
     accessKeyHint: 'The full key is only shown and copied here; in Kettu Settings → Model providers and other clients, enter one of the base URLs below with the Authorization header.',
     accessPortLabel: 'Port',
     accessPortDesc: 'Chat and image / video / speech / embedding share the same local listener port; the plugin page ("Receives requests") shows the same address.',
@@ -570,10 +545,8 @@ const STR = {
     accessMcpNote: 'The MCP endpoint is for agents (already registered in Kettu automatically); external access still needs the Bearer key.',
     accessNotRunning: 'The local relay listener is not running yet; addresses appear once it starts.',
     accessKeyMissing: 'No key yet — click "Regenerate" to create one.',
-    setRegisterProviders: 'Inject WorkBuddy model providers into Kettu',
-    setRegisterProvidersDesc: 'Turning it off removes the WorkBuddy providers from Kettu; turning it on injects them again.',
-    setLoginWarmup: 'Login warm-up (minutes, 0 is off)',
-    setLoginWarmupDesc: 'Only lowers routing priority for a freshly signed-in account and never blocks check-in. Default 0 (off), matching the hub login_warmup_minutes.',
+    setRegisterProviders: 'Show WorkBuddy models in Kettu',
+    setRegisterProvidersDesc: 'Turning this off removes the models from Kettu. Your selections are saved.',
     saveSettings: 'Save settings',
     resetDefaults: 'Restore defaults',
     settingsSaved: 'Settings saved',
@@ -584,13 +557,11 @@ const STR = {
     logUnknownAccount: 'System',
     close: 'Close',
     requestFailed: 'Request failed',
-    openedLogin: 'Opened the sign-in page in your browser',
   },
 }
 
 const ICONS = {
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  download: '<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/>',
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 5v6h-6"/>',
   check: '<path d="m5 12.5 4.2 4.2L19 7"/>',
@@ -606,7 +577,6 @@ const ICONS = {
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l3 3M14 9l2 2"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17"/>',
   checkCircle: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.6 2.6L16 9.5"/>',
   alert: '<path d="M12 4 3 20h18z"/><path d="M12 10v4.5M12 17.2v.1"/>',
@@ -614,7 +584,6 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
-  upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 }
 
@@ -703,43 +672,33 @@ const state = {
   liveFollowing: true,
   tab: 'accounts',
   taskView: 'queue',
-  tasksBusy: false,
-  deviceTokenBusy: false,
-  showImportForm: false,
-  importText: '',
-  importName: '',
-  importBusy: false,
-  autoImportBusy: false,
-  exportBusy: false,
-  importFallbackNote: '',
+  taskQuery: '',
+  taskRequest: null,
+  taskMembers: '',
   liveLimitDraft: '',
   refreshingSite: '',
-  showKeyForm: false,
-  keySite: 'workbuddy',
-  keyDraft: '',
-  keySaving: false,
-  startingLogin: false,
-  polling: new Map(),
+  loginSite: 'workbuddy',
+  startingLogin: null,
+  logins: new Map(),
+  loginNotice: '',
+  removing: '',
   refreshing: new Set(),
-  togglingRouting: new Set(),
+  togglingRouting: new Map(),
   clearingLog: false,
   confirmRemove: '',
   prefsDraft: null,
-  prefsDirty: false,
   prefsDirtyKeys: new Set(),
   // LAN access (0.4.25): full key + addresses arrive in the `access` reply to `access.get`.
   access: null,
-  accessKeyTail: '',
   accessHost: 'loopback',
   accessKeyDraft: '',
   accessKeyDirty: false,
   accessShowKey: false,
-  accessRequested: false,
+  accessRequested: '',
   accessBusy: false,
   // 0.4.26: the computer's LAN IPv4 typed in the Settings block (saved to prefs.access.lanIp).
   accessLanIpDraft: '',
   accessLanIpDirty: false,
-  accessLanIpShow: false,
   // 0.5.0: host switch also offers the fixed-address proxy (no random segment) when active.
   accessFixedHost: true,
   routingDraft: null,
@@ -749,8 +708,7 @@ const state = {
   liveRevision: null,
   savingPrefs: false,
   savingModels: false,
-  rendering: false,
-  catalogSite: 'workbuddy',
+  catalogSite: '',
   modelQuery: {},
   modelFilter: {},
   themeDirty: false,
@@ -896,26 +854,8 @@ function finishDraft(msg) {
   const pending = state.draftRequests[msg.saved]
   if (!pending || pending.id !== msg.requestId) return
   delete state.draftRequests[msg.saved]
-  if (msg.saved === 'account.import' || msg.saved === 'account.importPath') {
-    state.importBusy = false
-    if (pending.stamp === state.importText) {
-      state.showImportForm = false
-      state.importText = ''
-      state.importName = ''
-    }
-  } else if (msg.saved === 'account.importAuto') {
-    state.autoImportBusy = false
-    if (msg.importFallback) {
-      state.importFallbackNote = String(msg.message || t('importFallback'))
-      state.showImportForm = true
-    } else {
-      state.importFallbackNote = ''
-    }
-  } else if (msg.saved === 'account.export') {
-    state.exportBusy = false
-  } else if (msg.saved === 'prefs.save') {
+  if (msg.saved === 'prefs.save') {
     for (const [key, value] of Object.entries(pending.stamp)) if (state.prefsDraft[key] === value) state.prefsDirtyKeys.delete(key)
-    state.prefsDirty = state.prefsDirtyKeys.size > 0
     state.savingPrefs = false
   } else if (msg.saved === 'access.save') {
     state.accessBusy = false
@@ -943,7 +883,7 @@ function post(message) {
 // ---- derived data ----------------------------------------------------------
 
 function accountCheckedToday(a) {
-  return !!(a.checkin && a.checkin.day === bjToday() && (a.checkin.outcome === 'claimed' || a.checkin.outcome === 'done' || (a.checkin.source === 'upstream' && a.checkin.outcome === 'done')))
+  return a.checkin?.day === bjToday() && ['claimed', 'done'].includes(a.checkin.outcome)
 }
 
 function checkinText(a) {
@@ -957,9 +897,31 @@ function checkinText(a) {
   return t('notCheckedToday')
 }
 
-function canAct() {
-  const snap = state.snap
-  return !!(snap && !snap.busy && snap.accounts.some((a) => !a.expired))
+function editionName(a) {
+  return t(a.intl || a.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina')
+}
+
+function needsLogin(a) {
+  return !!(a.expired || a.routingAutoDisabled)
+}
+
+function manuallyDisabled(a) {
+  return !a.routingAutoDisabled && !accountRoutingEnabled(a)
+}
+
+function participatesInRouting(a) {
+  const routing = state.snap.settings?.routing
+  return !needsLogin(a) && !a.authPaused && accountRoutingEnabled(a) && !accountBalanceReserved(a) &&
+    !a.routingBlocks?.some(block => !block.model && !block.kind) &&
+    (routing?.mode !== 'manual' || routing.manual?.[a.site] === a.id)
+}
+
+function personalAccount(a) {
+  return !a.isKey && !a.enterprise && !needsLogin(a)
+}
+
+function canRefresh(a) {
+  return !a.isKey && !needsLogin(a) && !a.authPaused
 }
 
 function jobStateLabel(job) {
@@ -990,17 +952,18 @@ function jobHeadline(job) {
 function renderHeader() {
   const snap = state.snap
   document.getElementById('version').textContent = snap ? 'v' + snap.version : 'v…'
-  const title = document.getElementById('title')
-  title.textContent = lang() === 'zh' ? 'WorkBuddy' : 'WorkBuddy'
+  document.documentElement.lang = lang() === 'zh' ? 'zh-CN' : 'en'
+  document.getElementById('title').textContent = 'WorkBuddy'
   const headline = document.getElementById('headline')
   if (!snap) headline.textContent = '…'
   else if (snap.busy) headline.textContent = t('headlineBusy')
   else if (!snap.accounts.length) headline.textContent = t('headlineNone')
-  else headline.textContent = t('headline', { alive: snap.accounts.filter((a) => !a.expired).length, total: snap.accounts.length })
+  else headline.textContent = t('headline', { alive: snap.accounts.filter(participatesInRouting).length, total: snap.accounts.length })
 
   const refresh = document.getElementById('refresh-btn')
-  refresh.title = t('refresh')
-  refresh.setAttribute('aria-label', t('refresh'))
+  refresh.title = t(state.snap?.accounts.some(canRefresh) ? 'refreshAll' : 'refresh')
+  refresh.setAttribute('aria-label', refresh.title)
+  refresh.disabled = !!snap?.busy
   refresh.replaceChildren(icon('refresh', 16))
   if (snap && snap.busy) refresh.classList.add('spinning')
   else refresh.classList.remove('spinning')
@@ -1013,8 +976,8 @@ function renderTabs() {
   const tabs = [
     ['accounts', 'user', 'tabAccounts', snap ? snap.accounts.length : 0],
     ['usage', 'chart', 'tabUsage', 0],
-    ['tasks', 'list', 'tabTasks', snap && snap.tasks ? snap.tasks.accounts.reduce((n, a) => n + (a.open && !a.stale ? a.open.filter(task => task.action === 'claim').length : 0), 0) : 0],
-    ['provider', 'layers', 'tabProvider', snap ? Object.keys(snap.providers || {}).filter((k) => snap.providers[k].registered).length : 0],
+    ['tasks', 'list', 'tabTasks', snap?.tasks?.accounts?.reduce((n, a) => n + (!a.stale && !a.error ? a.open?.filter(task => task.action === 'claim' && !task.pending).length || 0 : 0), 0)],
+    ['provider', 'layers', 'tabProvider', Object.entries(snap?.providers || {}).reduce((n, [id, p]) => n + providerStatus(id, p).count, 0)],
     ['settings', 'gear', 'tabSettings', 0],
     ['log', 'clock', 'tabLog', 0],
     ['live', 'activity', 'tabLive', 0],
@@ -1056,48 +1019,60 @@ function renderJobBanner() {
 
 // ---- render: accounts ------------------------------------------------------
 
+function loginBusy() {
+  return !!state.startingLogin || state.logins.size > 0
+}
+
+function loginButton(account) {
+  const label = t(account ? 'relogin' : 'login')
+  return el('button', {
+    class: 'btn login-start ' + (account ? 'small' : 'primary'), type: 'button',
+    'aria-label': account ? label + ' · ' + account.name : label,
+    disabled: loginBusy() || !!state.removing,
+    on: { click: () => {
+      if (loginBusy() || state.removing) return
+      state.confirmRemove = ''
+      state.loginNotice = ''
+      const request = { type: 'login.start', site: account?.site || state.loginSite, requestId: ++state.draftSequence }
+      if (account) request.accountId = account.id
+      state.startingLogin = request
+      post(request)
+      render()
+      document.documentElement.scrollTop = 0
+    } },
+  }, icon('login', 14), el('span', { text: label }))
+}
+
 function renderLoginCard(login) {
-  const status = state.polling.get(login.id) || 'waiting'
-  const card = el(
-    'div',
-    { class: 'card login-card' },
-    el(
-      'div',
-      { class: 'login-head' },
-      el('span', { class: 'badge accent', text: login.siteName }),
-      el('span', { text: t('pendingSection') }),
-    ),
-    el('div', { class: 'login-url', text: login.url || '' }),
-    el(
-      'div',
-      { class: 'login-status' },
-      el('span', { class: 'pulse', 'aria-hidden': 'true' }),
-      el('span', { text: t('loginWaiting') }),
-    ),
-    el(
-      'div',
-      { class: 'account-actions' },
-      el('button', {
-        class: 'btn small',
-        type: 'button',
-        on: {
-          click: () => {
-            post({ type: 'login.open', id: login.id })
-          },
-        },
-      }, icon('login', 14), el('span', { text: t('openBrowser') })),
-      el('button', {
-        class: 'btn small ghost',
-        type: 'button',
-        on: {
-          click: () => {
-            post({ type: 'login.cancel', id: login.id })
-          },
-        },
-      }, el('span', { text: t('cancel') })),
-    ),
-  )
-  return card
+  const active = login || state.startingLogin
+  const target = active && state.snap.accounts.find(a => a.id === active.accountId)
+  const title = active ? t(login ? 'pendingSection' : 'loginStarting') : t(state.snap.accounts.length ? 'addAccount' : 'noAccountsTitle')
+  const hint = active ? (target ? t('pendingAccount', { name: target.name }) : t('pendingHint'))
+    : t(state.snap.accounts.length ? 'addAccountHint' : 'loginIntro')
+  const actions = el('div', { class: 'login-actions' })
+  if (login) {
+    actions.append(
+      el('button', { class: 'btn', type: 'button', text: t('openBrowser'), disabled: !!(login.open || login.cancel),
+        on: { click: () => sendLoginRequest(login, 'open') } }),
+      el('button', { class: 'btn ghost login-cancel', type: 'button', text: t(login.cancel ? 'loginCancelling' : 'loginCancel'),
+        disabled: !!login.cancel, on: { click: () => sendLoginRequest(login, 'cancel') } }),
+    )
+  } else if (!active) {
+    const site = el('select', { class: 'input login-site', 'aria-label': t('loginSite') })
+    for (const id of ['workbuddy', 'workbuddy-ai']) {
+      site.append(el('option', { value: id, selected: id === state.loginSite, text: t(id === 'workbuddy' ? 'liveChina' : 'liveIntl') }))
+    }
+    site.addEventListener('change', () => { state.loginSite = site.value })
+    actions.append(site, loginButton())
+  }
+  const notice = login?.error || (!active && state.loginNotice)
+  return el('section', { class: 'card login-card' },
+    el('div', { class: 'login-head', role: 'status' },
+      el('h2', { class: 'section-title' }, active && el('span', { class: 'pulse', 'aria-hidden': 'true' }), title,
+        active && el('span', { class: 'badge accent', text: t(active.site === 'workbuddy-ai' ? 'liveIntl' : 'liveChina') })),
+      el('p', { class: 'hint login-status', text: hint })),
+    actions,
+    notice && el('div', { class: notice === 'loginEnded' ? 'hint' : 'account-error', role: 'alert', text: t(notice) }))
 }
 
 function accountRoutingEnabled(a) {
@@ -1144,135 +1119,101 @@ function renderModelLimits(a) {
 
 /** True when a usable (not expired, not API-key) account's known balance is under the 20-credit reserve. */
 function accountBalanceReserved(a) {
-  if (!a || a.expired || a.isKey) return false
+  if (!a || needsLogin(a) || a.isKey) return false
   const total = a.credits && typeof a.credits.total === 'number' && Number.isFinite(a.credits.total) ? a.credits.total : null
   return total !== null && total < 20
 }
 
-function renderAccountCard(a) {
-  const now = state.snap && typeof state.snap.now === 'number' ? state.snap.now : Date.now()
-  const expired = !!a.expired
-  const routingOn = accountRoutingEnabled(a)
-  const toggling = state.togglingRouting.has(a.id)
-  const identityGroup = el('div', { class: 'identity-pills', role: 'group', 'aria-label': t('identityLabel') + ' · ' + a.name })
-  let switchingIdentity = false
-  for (const [value, key] of [['desktop', 'identityDesktop'], ['vscode', 'identityVscode'], ['cli', 'identityCli']]) {
-    identityGroup.append(el('button', {
-      class: 'identity-pill', type: 'button',
-      text: t(key), 'aria-pressed': String(value === (a.identity || 'desktop')),
-      title: t(key),
-      on: { click: () => {
-        if (switchingIdentity || value === (a.identity || 'desktop')) return
-        switchingIdentity = true
-        for (const button of identityGroup.children) button.disabled = true
-        post({ type: 'account.identity', id: a.id, identity: value })
-      } },
-    }))
-  }
-  const badges = [
-    el('span', { class: 'badge ' + (a.intl ? 'info' : 'accent'), text: a.siteShort }),
-  ]
-  if (expired) badges.push(el('span', { class: 'badge danger', text: t('expired') }))
-  else if (!routingOn) badges.push(el('span', { class: 'badge warning', text: t('routingOffBadge') }))
-  if (a.routingAutoDisabled) badges.push(el('span', { class: 'badge danger', text: t('sessionRevokedBadge'), title: t('sessionRevokedHint') }))
-  // Balance reserve (0.4.26): an available account under 20 credits is shown as paused for routing.
-  if (accountBalanceReserved(a)) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
-  if (a.enterprise) badges.push(el('span', { class: 'badge warning', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
-  if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') + (a.keyTail ? ' …' + a.keyTail : '') }))
+function routingToggle(a) {
+  if (needsLogin(a)) return null
+  const enabled = accountRoutingEnabled(a)
+  const busy = state.togglingRouting.has(a.id)
+  return el('button', {
+    class: 'routing-toggle ' + (enabled ? 'is-on' : 'is-off'), type: 'button',
+    disabled: busy || state.removing === a.id,
+    'aria-pressed': String(enabled), 'aria-label': t('routingToggleAria', { name: a.name }),
+    title: t(enabled ? 'routingOnTitle' : 'routingOffTitle'),
+    on: { click: () => {
+      if (state.togglingRouting.has(a.id) || state.removing === a.id) return
+      const requestId = ++state.draftSequence
+      state.togglingRouting.set(a.id, requestId)
+      post({ type: 'account.toggle', id: a.id, enabled: !enabled, requestId })
+      render()
+    } },
+  }, el('span', { class: 'routing-toggle-dot', 'aria-hidden': 'true' }),
+  el('span', { text: busy ? '…' : t(enabled ? 'routingOnBtn' : 'routingOffBtn') }))
+}
 
-  const routingToggle = el('button', {
-    class: 'routing-toggle ' + (routingOn ? 'is-on' : 'is-off'),
-    type: 'button',
-    disabled: toggling,
-    'aria-pressed': String(routingOn),
-    'aria-label': t('routingToggleAria', { name: a.name }),
-    title: routingOn ? t('routingOnTitle') : a.routingAutoDisabled ? t('sessionRevokedHint') : t('routingOffTitle'),
-    on: {
-      click: () => {
-        if (state.togglingRouting.has(a.id)) return
-        state.togglingRouting.add(a.id)
-        post({ type: 'account.toggle', id: a.id, enabled: !routingOn })
+function accountActions(a) {
+  const row = el('div', { class: 'account-actions' })
+  if (state.confirmRemove === a.id) {
+    row.append(
+      el('p', { class: 'remove-warning', role: 'alert', text: t('removeWarning', { name: a.name }) }),
+      el('button', { class: 'btn small', type: 'button', text: t('cancel'), on: { click: () => { state.confirmRemove = ''; render() } } }),
+      el('button', { class: 'btn small danger', type: 'button', text: t('confirmRemove'), on: { click: () => {
+        if (state.confirmRemove !== a.id || loginBusy() || state.removing) return
+        state.confirmRemove = ''
+        state.removing = a.id
+        post({ type: 'account.remove', id: a.id })
         render()
-      },
-    },
-  }, el('span', { class: 'routing-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: toggling ? '…' : t(routingOn ? 'routingOnBtn' : 'routingOffBtn') }))
+      } } }))
+    return row
+  }
+  const refreshing = state.refreshing.has(a.id)
+  if (canRefresh(a)) row.append(el('button', {
+    class: 'btn small', type: 'button', disabled: refreshing || state.snap.busy || state.removing === a.id,
+    on: { click: () => {
+      state.refreshing.add(a.id)
+      post({ type: 'account.refresh', id: a.id })
+      render()
+    } },
+  }, icon('refresh', 14), el('span', { text: refreshing ? '…' : t('refreshAccount') })))
+  if (!a.isKey && needsLogin(a) && !loginBusy()) row.append(loginButton(a))
+  row.append(el('button', {
+    class: 'btn small ghost account-remove', type: 'button', disabled: loginBusy() || !!state.removing,
+    text: t(state.removing === a.id ? 'removing' : 'remove'),
+    on: { click: () => {
+      if (loginBusy() || state.removing) return
+      state.confirmRemove = a.id
+      render()
+    } },
+  }))
+  return row
+}
+
+function renderAccountCard(a) {
+  const intl = a.intl || a.site === 'workbuddy-ai'
+  const pending = state.startingLogin?.accountId === a.id || [...state.logins.values()].some(l => l.accountId === a.id)
+  const badges = [el('span', { class: 'badge ' + (intl ? 'info' : 'accent'), text: t(intl ? 'liveIntl' : 'liveChina') })]
+  if (pending) badges.push(el('span', { class: 'badge info', text: t('pendingSection') }))
+  else if (needsLogin(a)) badges.push(el('span', { class: 'badge danger', text: t(a.isKey ? 'expired' : 'loginRequired') }))
+  else if (a.authPaused) badges.push(el('span', { class: 'badge warning', text: t('authPaused') }))
+  else if (!a.isKey) badges.push(el('span', { class: 'badge success', text: t('signedIn') }))
+  if (needsLogin(a) && manuallyDisabled(a)) badges.push(el('span', { class: 'badge warning', text: t('routingOffBtn') }))
+  const reserved = accountBalanceReserved(a)
+  if (reserved) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
+  if (a.enterprise) badges.push(el('span', { class: 'badge info', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
+  if (a.isKey) badges.push(el('span', { class: 'badge info', text: t('keyBadge') }))
 
   const meta = []
-  if (a.credits) {
-    const updated = a.credits.at ? t('creditsUpdated', { time: fmtTime(a.credits.at) }) : undefined
-    meta.push(el('span', updated ? { title: updated } : null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
+  if (Number.isFinite(a.credits?.total)) {
+    meta.push(el('span', null, el('b', { text: String(a.credits.total) }), ' ' + t('credits')))
+    if (a.credits.at) meta.push(el('span', { text: t('creditsUpdated', { time: fmtTime(a.credits.at) }) }))
   } else if (a.isKey) meta.push(el('span', { text: t('keyNoCredits') }))
-  const streakInCheckin = !a.isKey && accountCheckedToday(a) && a.checkin.outcome === 'claimed' && a.checkin.streak
-  if (a.streak && !streakInCheckin) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
-  if (!a.isKey) meta.push(el('span', { class: accountCheckedToday(a) ? 'ok' : '', text: checkinText(a) }))
-  if (a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
-  else if (a.isKey && a.keyTail) meta.push(el('span', { text: t('keyTail', { tail: a.keyTail }) }))
-
-  const actions = []
-  const busy = state.refreshing.has(a.id)
-  actions.push(
-    el('button', {
-      class: 'btn small',
-      type: 'button',
-      disabled: busy || (state.snap && state.snap.busy),
-      on: {
-        click: () => {
-          state.refreshing.add(a.id)
-          post({ type: 'account.refresh', id: a.id })
-          render()
-        },
-      },
-    }, icon('refresh', 14), el('span', { text: busy ? '…' : t('refreshAccount') })),
-  )
-  if (!a.isKey) {
-    actions.push(
-      el('button', {
-        class: 'btn small',
-        type: 'button',
-        disabled: state.startingLogin || (state.snap && state.snap.busy),
-        on: {
-          click: () => {
-            state.startingLogin = true
-            post({ type: 'login.start', site: a.site })
-            render()
-          },
-        },
-      }, icon('login', 14), el('span', { text: t('relogin') })),
-    )
+  if (personalAccount(a)) {
+    const checked = accountCheckedToday(a)
+    if (a.streak && !(checked && a.checkin.outcome === 'claimed' && a.checkin.streak)) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
+    meta.push(el('span', { class: checked ? 'ok' : '', text: checkinText(a) }))
   }
-  const confirming = state.confirmRemove === a.id
-  actions.push(
-    el('button', {
-      class: 'btn small' + (confirming ? ' danger' : ''),
-      type: 'button',
-      on: {
-        click: () => {
-          // Two-step removal: a page cannot use confirm(), so the button asks once more inline.
-          if (state.confirmRemove === a.id) {
-            state.confirmRemove = ''
-            post({ type: 'account.remove', id: a.id })
-          } else {
-            state.confirmRemove = a.id
-            render()
-          }
-        },
-      },
-    }, el('span', { text: confirming ? t('confirmRemove', { name: a.name }) : t('remove') })),
-  )
+  if (!needsLogin(a) && a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
 
-  return el(
-    'article',
-    { class: 'card account-card' + (!expired && !routingOn ? ' routing-disabled' : '') },
-    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), routingToggle,
+  return el('article', { class: 'card account-card' + (manuallyDisabled(a) ? ' routing-disabled' : '') },
+    el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), routingToggle(a),
       el('div', { class: 'account-badges' }, badges)),
-    el('div', { class: 'account-meta' }, meta),
-    el('div', { class: 'account-identity' }, el('span', { text: t('identityLabel') }), identityGroup),
-    a.isKey ? null : el('p', { class: 'identity-hint', text: t('identityHint') }),
-    a.lastError ? el('div', { class: 'account-error', text: a.lastError }) : null,
-    accountBalanceReserved(a) ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
-    renderModelLimits(a),
-    el('div', { class: 'account-actions' }, actions),
-  )
+    meta.length ? el('div', { class: 'account-meta' }, meta) : null,
+    a.lastError && !needsLogin(a) && !a.authPaused ? el('div', { class: 'account-error', text: a.lastError }) : null,
+    reserved ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
+    renderModelLimits(a), accountActions(a))
 }
 
 // Today's live rows in Beijing hours, used by the "credits used today" KPI sparkline.
@@ -1351,13 +1292,15 @@ function toggleStatusbarPin() {
 
 function renderAccounts(panel) {
   const snap = state.snap
-  const kids = []
+  const kids = state.logins.size ? Array.from(state.logins.values(), renderLoginCard) : [renderLoginCard()]
   const accounts = snap.accounts
-  const alive = accounts.filter((a) => !a.expired).length
-  const routingActive = accounts.filter((a) => !a.expired && accountRoutingEnabled(a)).length
-  const checked = accounts.filter(accountCheckedToday).length
-  const credited = accounts.filter((a) => a.credits)
-  const total = credited.reduce((sum, a) => sum + (Number(a.credits.total) || 0), 0)
+  const signedIn = accounts.filter(a => !needsLogin(a))
+  const routingActive = signedIn.filter(participatesInRouting).length
+  const disabled = signedIn.filter(manuallyDisabled).length
+  const personal = accounts.filter(personalAccount)
+  const checked = personal.filter(accountCheckedToday).length
+  const credited = signedIn.filter(a => Number.isFinite(a.credits?.total))
+  const total = credited.reduce((sum, a) => sum + a.credits.total, 0)
   const used = snap.creditUsage
   const usedTotal = used && typeof used.total === 'number' && Number.isFinite(used.total) ? used.total : null
   const usedEst = used && typeof used.estimated === 'number' && Number.isFinite(used.estimated) ? used.estimated : 0
@@ -1367,21 +1310,21 @@ function renderAccounts(panel) {
   if (usedCount > 0) usedSub.push(t('statUsedTodayCount', { n: usedCount }))
   if (usedEst > 0) usedSub.push(t('statUsedTodayEst', { n: round2(usedEst) }))
   const n = accounts.length
-  const aliveShare = n > 0 ? alive / n : 0
-  const checkedShare = n > 0 ? checked / n : 0
-  const routeShare = alive > 0 ? routingActive / alive : 0
+  const aliveShare = n ? signedIn.length / n : 0
+  const checkedShare = personal.length ? checked / personal.length : 0
+  const routeShare = signedIn.length ? routingActive / signedIn.length : 0
   const hourly = panelHourly(snap.live || [], snap.now || Date.now())
 
-  kids.push(
+  if (n) kids.push(
     el(
       'div',
       { class: 'stats stats-5' },
       statCard(t('statAccounts'), String(n), [statBar([['accent', aliveShare], ['bad', 1 - aliveShare]])]),
-      statCard(t('statAlive'), String(alive), [
+      statCard(t('statAlive'), String(routingActive), [
         statBar([['ok', routeShare], ['idle', 1 - routeShare]]),
-        alive > 0 ? el('div', { class: 'stat-sub', text: t('statRoutingSub', { n: routingActive }) }) : null,
+        disabled ? el('div', { class: 'stat-sub', text: t('statRoutingSub', { n: disabled }) }) : null,
       ]),
-      statCard(t('statChecked'), checked + '/' + n, [statBar([['accent', checkedShare]])]),
+      statCard(t('statChecked'), personal.length ? checked + '/' + personal.length : '—', [statBar([['accent', checkedShare]])]),
       statCard(t('statCredits'), credited.length ? String(Math.round(total * 100) / 100) : '—', []),
       el('div', { class: 'stat stat-used', title: t('statUsedToday') },
         el('div', { class: 'stat-label', text: t('statUsedToday') }),
@@ -1392,233 +1335,17 @@ function renderAccounts(panel) {
     ),
   )
 
-  const busy = !!snap.busy
-  const pinned = !(snap.settings && snap.settings.statusbarPin === false)
-  const importing = state.importBusy || state.autoImportBusy
-  kids.push(
-    el(
-      'div',
-      { class: 'btn-row' },
-      el('button', {
-        class: 'btn primary',
-        type: 'button',
-        disabled: busy || state.startingLogin,
-        on: {
-          click: () => {
-            state.startingLogin = true
-            post({ type: 'login.start', site: 'workbuddy' })
-            render()
-          },
-        },
-      }, icon('login', 14), el('span', { text: t('addCn') })),
-      el('button', {
-        class: 'btn',
-        type: 'button',
-        disabled: busy || state.startingLogin,
-        on: {
-          click: () => {
-            state.startingLogin = true
-            post({ type: 'login.start', site: 'workbuddy-ai' })
-            render()
-          },
-        },
-      }, icon('login', 14), el('span', { text: t('addIntl') })),
-      el('button', {
-        class: 'btn ghost',
-        type: 'button',
-        disabled: busy || !alive,
-        on: {
-          click: () => post({ type: 'refresh.run' }),
-        },
-      }, icon('refresh', 14), el('span', { text: t('refreshAll') })),
-      el('button', {
-        class: 'btn',
-        type: 'button',
-        title: t('importAutoHint'),
-        disabled: importing || state.exportBusy,
-        on: {
-          click: () => {
-            if (state.autoImportBusy || state.importBusy || state.exportBusy) return
-            state.autoImportBusy = true
-            state.importFallbackNote = ''
-            postDraft({ type: 'account.importAuto' })
-            render()
-          },
-        },
-      }, icon('upload', 14), el('span', { text: state.autoImportBusy ? t('importAutoBusy') : t('importAuto') })),
-      el('button', {
-        class: 'btn ghost',
-        type: 'button',
-        title: t('exportHint'),
-        disabled: !accounts.length || state.exportBusy || importing,
-        on: {
-          click: () => {
-            if (state.exportBusy || importing || !accounts.length) return
-            state.exportBusy = true
-            postDraft({ type: 'account.export' })
-            render()
-          },
-        },
-      }, icon('download', 14), el('span', { text: state.exportBusy ? t('exportBusy') : t('exportAll') })),
-      el('button', {
-        class: 'btn ghost',
-        type: 'button',
-        disabled: importing,
-        on: {
-          click: () => {
-            state.showImportForm = !state.showImportForm
-            if (!state.showImportForm) { state.importText = ''; state.importName = ''; state.importFallbackNote = '' }
-            render()
-          },
-        },
-      }, icon('upload', 14), el('span', { text: t('importAccount') })),
-      el('button', {
-        class: 'btn ghost',
-        type: 'button',
-        disabled: busy || state.startingLogin,
-        on: {
-          click: () => {
-            state.showKeyForm = !state.showKeyForm
-            render()
-          },
-        },
-      }, icon('key', 14), el('span', { text: t('keyAdd') })),
+  if (n) {
+    const pinned = snap.settings?.statusbarPin !== false
+    kids.push(el('div', { class: 'section-head' },
+      el('h2', { class: 'section-title', text: t('accountSection') }),
       el('button', {
         class: 'btn ghost pin-toggle ' + (pinned ? 'is-on' : 'is-off'),
-        type: 'button',
-        role: 'switch',
-        'aria-checked': String(pinned),
-        'aria-label': t('pinComposer'),
-        title: t('pinComposerHint'),
-        on: { click: () => toggleStatusbarPin() },
+        type: 'button', role: 'switch', 'aria-checked': String(pinned),
+        'aria-label': t('pinComposer'), title: t('pinComposerHint'),
+        on: { click: toggleStatusbarPin },
       }, el('span', { class: 'pin-toggle-dot', 'aria-hidden': 'true' }), el('span', { text: t('pinComposer') })),
-    ),
-  )
-
-  if (state.showImportForm) {
-    // Import accounts: a local file is read in the page (FileReader) or credentials are pasted;
-    // only the text goes to the script for parsing. Tokens never appear in logs or messages.
-    const textArea = el('textarea', { class: 'input import-text', rows: '5', placeholder: t('importPlaceholder'), 'aria-label': t('importPaste'), spellcheck: 'false', autocomplete: 'off' })
-    textArea.value = state.importText || ''
-    const submitBtn = el('button', { class: 'btn primary', type: 'button', disabled: state.importBusy || state.autoImportBusy || !String(state.importText || '').trim(), on: { click: () => submitImport() } }, icon('check', 14), el('span', { text: state.importBusy ? t('importBusy') : t('importSubmit') }))
-    textArea.addEventListener('input', () => {
-      state.importText = textArea.value
-      submitBtn.disabled = state.importBusy || state.autoImportBusy || !String(state.importText || '').trim()
-    })
-    const fileInput = el('input', { class: 'import-file', type: 'file', accept: '.json,.txt,application/json,text/plain', 'aria-label': t('importPick'), hidden: true })
-    fileInput.addEventListener('change', () => {
-      const file = fileInput.files && fileInput.files[0]
-      if (!file) return
-      if (typeof FileReader === 'undefined') { showToast(t('importFail'), 'error'); return }
-      const reader = new FileReader()
-      reader.onload = () => {
-        state.importText = String(reader.result || '')
-        state.importName = String(file.name || '')
-        state.importFallbackNote = ''
-        if (!state.importText.trim()) showToast(t('importNoFile'), 'error')
-        render()
-      }
-      reader.onerror = () => showToast(t('importFail'), 'error')
-      reader.readAsText(file)
-    })
-    const submitImport = () => {
-      const text = String(state.importText || '').trim()
-      if (!text) { showToast(t('importEmpty'), 'error'); return }
-      if (state.importBusy || state.autoImportBusy) return
-      state.importBusy = true
-      state.importFallbackNote = ''
-      postDraft({ type: 'account.import', text: text, kind: 'file', name: state.importName || '' }, state.importText)
-      render()
-    }
-    // Tier 3 (0.5.0): when the Kettu window allows the host file dialog, pick a path and let
-    // the native companion read the file directly (bounded, read-only); the page's FileReader
-    // stays as the fallback.
-    const pickNativePath = () => {
-      try {
-        const req = typeof require === 'function' ? require : (typeof window !== 'undefined' && window.require ? window.require : null)
-        const dialog = req && typeof req === 'function' ? req('electron').remote.dialog : null
-        if (!dialog || typeof dialog.showOpenDialog !== 'function') return false
-        dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'JSON / text', extensions: ['json', 'txt'] }] }).then((res) => {
-          const path = res && !res.canceled && res.filePaths && res.filePaths[0] ? String(res.filePaths[0]) : ''
-          if (!path) return
-          state.importBusy = true
-          state.importFallbackNote = ''
-          postDraft({ type: 'account.importPath', path: path }, state.importText)
-          render()
-        }).catch(() => { state.importBusy = false; showToast(t('importFail'), 'error') })
-        return true
-      } catch (e) {
-        return false
-      }
-    }
-    kids.push(el('div', { class: 'card import-card' },
-      el('h2', { class: 'section-title', text: t('importTitle') }),
-      el('p', { class: 'hint', text: t('importHint') }),
-      state.importFallbackNote ? el('p', { class: 'hint import-fallback-note', text: state.importFallbackNote }) : null,
-      el('div', { class: 'import-actions' },
-        el('button', { class: 'btn', type: 'button', disabled: state.importBusy || state.autoImportBusy, on: { click: () => { if (!pickNativePath()) fileInput.click() } } }, icon('upload', 14), el('span', { text: state.importName ? state.importName : t('importPick') })),
-        fileInput,
-      ),
-      textArea,
-      el('div', { class: 'btn-row' },
-        submitBtn,
-        el('button', { class: 'btn ghost', type: 'button', disabled: state.importBusy, on: { click: () => { state.showImportForm = false; state.importText = ''; state.importName = ''; state.importFallbackNote = ''; render() } } }, el('span', { text: t('importCancel') })),
-      ),
     ))
-  }
-
-  if (state.showKeyForm) {
-    const keySiteSel = el('select', { class: 'input', 'aria-label': t('keySiteLabel') })
-    keySiteSel.append(el('option', { value: 'workbuddy', text: t('liveChina'), selected: state.keySite === 'workbuddy' }))
-    keySiteSel.append(el('option', { value: 'workbuddy-ai', text: t('liveIntl'), selected: state.keySite === 'workbuddy-ai' }))
-    keySiteSel.addEventListener('change', () => { state.keySite = keySiteSel.value })
-    const keyInput = el('input', {
-      class: 'input', type: 'password', placeholder: t('keyPlaceholder'), 'aria-label': t('keyPlaceholder'),
-      autocomplete: 'off', spellcheck: 'false', maxlength: '512', value: state.keyDraft,
-    })
-    keyInput.addEventListener('input', () => { state.keyDraft = keyInput.value })
-    kids.push(el('div', { class: 'card key-card' },
-      el('h2', { class: 'section-title', text: t('keyAddTitle') }),
-      el('p', { class: 'hint', text: t('keyAddHint') }),
-      el('div', { class: 'key-form' }, el('span', { class: 'key-label', text: t('keySiteLabel') }), keySiteSel, keyInput),
-      el('div', { class: 'btn-row' },
-        el('button', {
-          class: 'btn primary', type: 'button', disabled: state.keySaving || !String(state.keyDraft || '').trim(),
-          on: {
-            click: () => {
-              const key = String(state.keyDraft || '').trim()
-              if (!key) return
-              state.keySaving = true
-              post({ type: 'key.add', site: state.keySite, key: key })
-              state.keyDraft = ''
-              state.showKeyForm = false
-              state.keySaving = false
-              render()
-            },
-          },
-        }, icon('key', 14), el('span', { text: t('keySave') })),
-        el('button', { class: 'btn ghost', type: 'button', on: { click: () => { state.showKeyForm = false; state.keyDraft = ''; render() } } }, el('span', { text: t('keyCancel') })),
-      ),
-    ))
-  }
-
-  if (snap.logins && snap.logins.length) {
-    kids.push(el('h2', { class: 'section-title', text: t('pendingSection') }))
-    for (const login of snap.logins) kids.push(renderLoginCard(login))
-  }
-
-  kids.push(el('h2', { class: 'section-title', text: t('accountSection') + ' · ' + accounts.length }))
-  if (!accounts.length) {
-    kids.push(
-      el(
-        'div',
-        { class: 'empty' },
-        el('span', { class: 'empty-icon' }, icon('user', 20)),
-        el('div', { class: 'empty-title', text: t('noAccountsTitle') }),
-        el('div', { class: 'empty-desc', text: t('noAccountsDesc') }),
-      ),
-    )
-  } else {
     const cards = el('div', { class: 'cards' })
     for (const a of accounts) cards.append(renderAccountCard(a))
     kids.push(cards)
@@ -1660,6 +1387,7 @@ function renderJobCard(job) {
   return card
 }
 
+// The task center reads status. Check-ins and reward actions are scheduled by the host.
 function taskLabel(zh, en) { return lang() === 'en' ? en : zh }
 
 function taskButton(text, click, disabled, primary) {
@@ -1707,18 +1435,18 @@ function taskQueue(accounts) {
   let count = 0
   for (const a of accounts) {
     const result = results.get(a.id)
-    const status = a.authPaused ? taskLabel('鉴权暂停', 'Auth paused') : checkinText(a)
-    progress.append(el('div', { class: 'tc-slot' }, el('strong', { text: a.name }), taskHint(a.siteShort || a.siteName), taskHint(status)))
+    const status = a.authPaused ? t('authPaused') : checkinText(a)
+    progress.append(el('div', { class: 'tc-slot' }, el('strong', { text: a.name }), taskHint(editionName(a)), taskHint(status)))
     if (result ? !result.ok : a.checkin?.day === bjToday() && ['failed', 'blocked'].includes(a.checkin.outcome)) {
       count++
-      failures.append(el('div', { class: 'tc-row' }, el('strong', { text: a.name }), taskHint(result?.text || status)))
+      failures.append(el('div', { class: 'tc-row' }, el('strong', { text: a.name }), taskHint(result?.text || a.checkin?.message || status)))
     }
   }
   if (!accounts.length) progress.append(taskHint(taskLabel('没有匹配的个人账号', 'No matching personal accounts')))
   const settings = el('div', { class: 'tc-settings' })
   renderSettings(settings, 'checkin')
   return el('div', { class: 'tc-grid tc-queue' }, el('div', { class: 'tc-stack' },
-    taskPanel(taskLabel('账号进度', 'Account progress'), taskHint(taskLabel('今日已签 ', 'Checked in today ') + accounts.filter(accountCheckedToday).length + '/' + accounts.length), progress),
+    taskPanel(taskLabel('账号进度', 'Account progress'), accounts.length ? taskHint(taskLabel('今日已签 ', 'Checked in today ') + accounts.filter(accountCheckedToday).length + '/' + accounts.length) : null, progress),
     taskPanel(taskLabel('失败列表', 'Failures'), taskHint(job ? fmtTime(job.startedAt) : bjToday()), count ? failures : taskHint(taskLabel('暂无失败记录', 'No recorded failures')))),
   taskPanel(taskLabel('任务设置', 'Task settings'), null, settings))
 }
@@ -1734,13 +1462,14 @@ function taskHistory(view) {
 }
 
 function renderTaskCenter(panel) {
-  const eligible = state.snap.accounts.filter(a => !a.isKey && !a.enterprise && !a.expired)
-  const search = el('input', { class: 'input task-search', type: 'search', placeholder: taskLabel('查找账号', 'Find account'), value: state.taskQuery || '' })
+  const eligible = state.snap.accounts.filter(personalAccount)
+  const searchLabel = taskLabel('查找账号', 'Find account')
+  const search = el('input', { class: 'input task-search', type: 'search', placeholder: searchLabel, 'aria-label': searchLabel, value: state.taskQuery })
   const nav = el('div', { class: 'tc-tabs' })
   const content = el('div'), categories = el('div', { class: 'tc-grid' })
   function update() {
     const q = (state.taskQuery || '').trim().toLowerCase()
-    const accounts = eligible.filter(a => (a.name + ' ' + a.siteName).toLowerCase().includes(q))
+    const accounts = eligible.filter(a => [a.name, a.siteName, editionName(a)].join(' ').toLowerCase().includes(q))
     content.replaceChildren(state.taskView === 'queue' ? taskQueue(accounts) : taskHistory(state.taskView))
     renderTasks(categories, accounts)
   }
@@ -1751,7 +1480,12 @@ function renderTaskCenter(panel) {
   }
   search.addEventListener('input', () => { state.taskQuery = search.value; update() })
   update()
-  panel.replaceChildren(el('div', { class: 'tc-stack' }, taskSchedule(eligible), el('div', { class: 'tc-tools' }, nav, search), content, categories))
+  const empty = !eligible.length && el('div', { class: 'card section-head' },
+    taskHint(taskLabel('个人账号支持每日签到。企业账号和密钥账号不参与个人任务。',
+      'Daily check-in is available to personal accounts. Enterprise and key accounts are ineligible.')),
+    taskButton(taskLabel('前往账号页', 'Go to accounts'), () => switchTab('accounts')))
+  panel.replaceChildren(el('div', { class: 'tc-stack' }, empty, taskSchedule(eligible),
+    el('div', { class: 'tc-tools' }, nav, eligible.length ? search : null), content, categories))
 }
 
 function renderCheckin(accounts) {
@@ -1761,25 +1495,32 @@ function renderCheckin(accounts) {
     const checked = accountCheckedToday(a)
     const at = checked && Number(a.checkin.at)
     const time = at && Number.isFinite(at) && Math.abs(at) < 8e15 ? new Date(at + 8 * 3600000).toISOString().slice(11, 16) : ''
-    const status = checked ? taskLabel('已签到', 'Checked in') + (a.checkin.outcome === 'done' ? taskLabel(' · 确认于 ', ' · confirmed at ') : ' ') + time : taskLabel('今天未签到', 'Not checked in today')
+    const suffix = !time ? '' : (a.checkin.outcome === 'done' ? taskLabel(' · 确认于 ', ' · confirmed at ') : ' ') + time
+    const status = checked ? taskLabel('已签到', 'Checked in') + suffix : checkinText(a)
     rows.append(el('div', { class: 'tc-row' }, el('div', {}, el('strong', { text: a.name }),
-      taskHint([a.siteShort, status, a.authPaused && taskLabel('鉴权暂停', 'Auth paused')].filter(Boolean).join(' · ')))))
+      taskHint([editionName(a), status, a.authPaused && t('authPaused')].filter(Boolean).join(' · ')))))
   }
   return taskPanel(taskLabel('签到', 'Check-in'), null, rows, 'tc-checkin')
 }
 // ---- render: provider ------------------------------------------------------
 
-function providerStatus(p) {
-  if (!p.enabled) return { text: t('providerOff'), cls: '' }
-  if (!p.registered) {
-    if (p.relayConflict) return { text: t('providerPortBusy'), cls: 'warning' }
-    return { text: t('providerFailed'), cls: 'danger' }
-  }
-  if (p.placeholder === 'login') return { text: t('providerPlaceholderLogin'), cls: 'info' }
-  if (p.placeholder === 'error') return { text: t('providerPlaceholderError'), cls: 'danger' }
-  if (p.placeholder === 'no-model') return { text: t('providerPlaceholderNone'), cls: 'warning' }
-  if (p.catalogStale) return { text: t('providerCatalogStale'), cls: 'warning' }
-  return { text: t('providerRegistered'), cls: 'success' }
+// Provider registration, installation and saved catalogue data do not establish
+// a browser session. Only a current account in this edition can do that.
+function providerStatus(site, p) {
+  const signedIn = state.snap.accounts.some(a => a.site === site && !a.isKey && !needsLogin(a))
+  const linked = signedIn && p.hasAccounts === true && p.placeholder !== 'login'
+  const failed = p.catalogStale || p.catalogError || p.placeholder === 'error'
+  const cached = !!(p.available?.length || p.media?.length) && (!linked || !!failed)
+  const status = (key, cls, count = 0) => ({ text: t(key), cls, signedIn, linked, cached, count })
+  if (!p.enabled) return status('providerOff', '')
+  if (!signedIn) return status('providerPlaceholderLogin', 'info')
+  if (!p.registered) return p.relayConflict ? status('providerPortBusy', 'warning') : status('providerFailed', 'danger')
+  if (cached) return status('providerCatalogStale', 'warning')
+  if (!linked) return status('providerWaiting', 'info')
+  if (failed) return status('providerPlaceholderError', 'danger')
+  if (!p.available?.length) return status('providerWaiting', 'info')
+  if (p.placeholder || !(p.models > 0)) return status('providerPlaceholderNone', 'warning')
+  return status('providerRegistered', 'success', Number(p.models))
 }
 
 function needsRelayConfirm(snap) {
@@ -1875,7 +1616,9 @@ function modelPill(siteId, p, m, sel) {
   else if (typeof m.rate === 'number') kids.push(el('span', { class: 'mp-rate', text: fmtRate(m.rate) }))
   if (tags.indexOf('promo') >= 0) kids.push(el('span', { class: 'mp-tag promo', text: t('modelTagPromo') }))
   if (m.contextWindow > 0) kids.push(el('span', { class: 'mp-ctx', text: fmtCtx(m.contextWindow) }))
-  if (m.images) kids.push(el('span', { class: 'mp-tag', text: t('modelTakesImages') }))
+  if (m.supportsToolCall === true) kids.push(el('span', { class: 'mp-tag', text: t('modelTools') }))
+  if (m.supportsReasoning === true) kids.push(el('span', { class: 'mp-tag', text: t('modelReasoning') }))
+  if (m.images === true || m.supportsImages === true) kids.push(el('span', { class: 'mp-tag', text: t('modelTakesImages') }))
   if (Array.isArray(m.efforts) && m.efforts.length) kids.push(el('span', { class: 'mp-tag', text: t('modelEfforts', { n: m.efforts.length }) }))
   if (m.custom) kids.push(el('span', { class: 'mp-tag', text: t('modelCustom') }))
   const btn = el(
@@ -2077,7 +1820,7 @@ function repaintPicker(siteId) {
 }
 
 const ROUTE_LABELS = {
-  smart: ['智能', 'Smart', '有余量账号中，积分最早到期优先', 'Available credit expiring soonest first'],
+  smart: ['智能', 'Smart', '新对话优先分给空闲账号，续轮优先沿用原账号', 'Prefer less busy accounts for new chats and keep follow-ups on the same account'],
   order: ['顺序', 'Order', '按顺序依次使用，不可用换下一个', 'Try accounts in order, skip unavailable ones'],
   drain: ['用完再换', 'Drain', '持续使用当前账号，恢复的前者不抢回', 'Stay until unavailable; no switch back on recovery'],
   'pace-drain': ['均衡用完', 'Pace drain', '按余额/距到期小时选中后持续使用', 'Select by credit per remaining hour, then stay'],
@@ -2094,68 +1837,88 @@ const ROUTE_LABELS = {
   manual: ['手动', 'Manual', '只使用该版本手动指定账号', 'Only use the selected account for each build'],
 }
 
-// Account routing: official catalogue data only (no user-supplied price / capacity / free facts).
-// Rows are compact; order and weight are saved with the draft but only shown in manual mode
-// (order decides the manual order; weight is kept at its default outside manual mode).
+// The on/off switches save independently. Only merge edited fields into the
+// latest settings, including when a sign-in has cleared an automatic block.
 function renderRouting() {
   const zh = lang() === 'zh', snap = state.snap
-  if (!state.routingDraft) state.routingDraft = JSON.parse(JSON.stringify((snap.settings || {}).routing || { mode: 'smart', accounts: {}, manual: {} }))
+  const current = snap.settings?.routing || {}
+  if (!state.routingDraft) state.routingDraft = { mode: current.mode || 'smart', accounts: {}, manual: {} }
   const draft = state.routingDraft
-  draft.accounts = draft.accounts || {}; draft.manual = draft.manual || {}
   const change = () => { state.routingDirty = true }
   const manual = draft.mode === 'manual'
   const card = el('section', { class: 'card routing-card' }, el('h2', { class: 'section-title', text: zh ? '多账号路由策略' : 'Account routing' }))
   const modes = el('div', { class: 'route-modes', role: 'group', 'aria-label': zh ? '路由模式' : 'Routing mode' })
-  for (const [id, labels] of Object.entries(ROUTE_LABELS)) modes.append(el('button', { class: 'btn small ' + (draft.mode === id ? 'primary' : 'ghost'), type: 'button', 'aria-pressed': String(draft.mode === id), title: labels[zh ? 2 : 3], text: labels[zh ? 0 : 1], on: { click: () => { draft.mode = id; change(); render() } } }))
-  card.append(modes, el('p', { class: 'hint', text: (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
-  card.append(el('p', { class: 'hint', text: t('routeModelNote') }))
+  for (const [id, labels] of Object.entries(ROUTE_LABELS)) modes.append(el('button', {
+    class: 'btn small ' + (draft.mode === id ? 'primary' : 'ghost'), type: 'button',
+    'aria-pressed': String(draft.mode === id), title: labels[zh ? 2 : 3], text: labels[zh ? 0 : 1],
+    on: { click: () => { draft.mode = id; change(); render() } },
+  }))
+  card.append(modes, el('p', { class: 'hint', text: manual ? t('routeManualNote') : (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
   const sites = el('div', { class: 'route-groups' })
-  card.append(sites)
+  const selected = site => draft.manual[site] ?? current.manual?.[site] ?? ''
+  const selectable = a => !needsLogin(a) && accountRoutingEnabled(a)
   for (const site of ['workbuddy', 'workbuddy-ai']) {
-    const accounts = snap.accounts.filter((a) => a.site === site)
+    const accounts = snap.accounts.filter(a => a.site === site)
+    if (!accounts.length) continue
+    const edition = t(site === 'workbuddy' ? 'liveChina' : 'liveIntl')
     const group = el('section', { class: 'route-group' },
-      el('h3', { class: 'route-site', text: (site === 'workbuddy' ? (zh ? '国内版' : 'China') : (zh ? '国际版' : 'International')) + ' · ' + accounts.length }))
+      el('h3', { class: 'route-site', text: edition + ' · ' + accounts.length }))
     sites.append(group)
     if (manual) {
-      const select = el('select', { class: 'input route-manual-select', 'aria-label': (zh ? '手动账号 ' : 'Manual account ') + site })
+      const select = el('select', { class: 'input route-manual-select', 'aria-label': t('routeManualTitle') + ' · ' + edition })
       select.append(el('option', { value: '', text: t('routeManualPick') }))
-      for (const a of accounts) select.append(el('option', { value: a.id, text: a.name, selected: draft.manual[site] === a.id }))
-      select.addEventListener('change', () => { draft.manual[site] = select.value; change() })
+      for (const a of accounts) select.append(el('option', {
+        value: a.id, text: a.name, selected: selected(site) === a.id, disabled: !selectable(a),
+      }))
+      select.addEventListener('change', () => { draft.manual[site] = select.value; change(); render() })
       group.append(el('label', { class: 'route-manual' }, el('span', { text: t('routeManualTitle') }), select))
     }
     for (const [index, a] of accounts.entries()) {
-      if (!draft.accounts[a.id]) draft.accounts[a.id] = { enabled: true, order: index, weight: 1 }
-      const opt = draft.accounts[a.id]
-      delete opt.models
-      const row = el('div', { class: 'route-account' })
-      const enabled = el('input', { type: 'checkbox', checked: opt.enabled !== false, 'aria-label': (zh ? '启用 ' : 'Enable ') + a.name })
-      enabled.addEventListener('change', () => { opt.enabled = enabled.checked; change() })
-      const ua = a.userAgent || ''
-      const uaText = ua ? (ua.length > 44 ? ua.slice(0, 43) + '…' : ua) : ''
-      row.append(
+      const status = needsLogin(a) ? t(a.isKey ? 'expired' : 'loginRequired') : a.authPaused ? t('authPaused')
+        : Number.isFinite(a.credits?.total) ? (zh ? '余额 ' : 'Credits ') + a.credits.total : ''
+      const row = el('div', { class: 'route-account' },
         el('div', { class: 'route-account-main' },
-          el('label', { class: 'route-account-title' }, enabled, el('strong', { text: a.name })),
-          el('span', { class: 'hint route-account-bal', text: a.expired ? (zh ? '登录过期' : 'Expired') : a.credits && Number.isFinite(a.credits.total) ? (zh ? '余额 ' : 'Credit ') + a.credits.total : (zh ? '余额未知' : 'Credit unknown') }),
-          accountBalanceReserved(a) ? el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }) : null,
-          ua ? el('span', { class: 'route-account-ua', title: ua }, el('span', { class: 'route-account-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'route-account-ua-val', text: uaText })) : null,
-        ),
-      )
-      if (manual) {
-        const number = (label, key, source, min, max) => {
-          const input = el('input', { class: 'input', type: 'number', min: String(min), max: String(max), step: '1', value: source[key] === undefined ? String(min) : String(source[key]), 'aria-label': label + ' ' + a.name })
-          input.addEventListener('input', () => { if (input.value !== '' && Number.isFinite(Number(input.value))) { source[key] = Number(input.value); change() } })
-          return el('label', { class: 'route-field' }, el('span', { text: label }), input)
-        }
-        row.append(el('div', { class: 'route-account-fields' }, number(t('routeOrder'), 'order', opt, 0, 10000), number(t('routeWeight'), 'weight', opt, 1, 1000)))
+          el('strong', { class: 'route-account-title', text: a.name }),
+          status && el('span', { class: 'hint route-account-bal', text: status }),
+          accountBalanceReserved(a) ? el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }) : null))
+      if (draft.mode === 'order' || draft.mode === 'weight') {
+        const weighted = draft.mode === 'weight'
+        const key = draft.mode, label = t(weighted ? 'routeWeight' : 'routeOrder')
+        const input = el('input', { class: 'input', type: 'number', min: weighted ? '1' : '0', max: weighted ? '1000' : '10000',
+          step: '1', value: draft.accounts[a.id]?.[key] ?? current.accounts?.[a.id]?.[key] ?? (weighted ? 1 : index), 'aria-label': label + ' ' + a.name })
+        input.addEventListener('input', () => {
+          if (!input.value || !Number.isFinite(Number(input.value))) return
+          draft.accounts[a.id] = { ...draft.accounts[a.id], [key]: Number(input.value) }
+          change()
+        })
+        row.append(el('label', { class: 'route-field' }, el('span', { text: label }), input))
       }
+      if (!needsLogin(a)) row.append(routingToggle(a))
       group.append(row)
     }
   }
-  card.append(el('p', { class: 'hint', text: manual ? t('routeManualNote') : t('routeNonManualNote') }))
+  if (sites.childElementCount) card.append(sites)
+  const valid = !state.togglingRouting.size && (!manual || snap.accounts.some(a => a.id === selected(a.site) && selectable(a)))
+  const save = () => {
+    if (!valid || state.togglingRouting.size) return
+    const latest = state.snap.settings?.routing || {}
+    const routing = { ...latest, mode: draft.mode, accounts: { ...latest.accounts }, manual: { ...latest.manual, ...draft.manual } }
+    for (const a of state.snap.accounts) {
+      const edits = draft.accounts[a.id]
+      if (!edits && !routing.accounts[a.id] && accountRoutingEnabled(a)) continue
+      routing.accounts[a.id] = { ...routing.accounts[a.id], ...edits, enabled: accountRoutingEnabled(a) }
+    }
+    postDraft({ type: 'routing.save', routing }, JSON.stringify(draft))
+  }
   card.append(el('p', { class: 'hint', text: t('routingHint') }))
   card.append(el('div', { class: 'btn-row' },
-    el('button', { class: 'btn primary', type: 'button', text: zh ? '保存路由策略' : 'Save routing', on: { click: () => { postDraft({ type: 'routing.save', routing: draft }, JSON.stringify(draft)) } } }),
-    el('button', { class: 'btn ghost', type: 'button', text: t('resetDefaults'), on: { click: () => { state.routingDraft = { mode: 'smart', accounts: {}, manual: {} }; change(); render() } } })))
+    el('button', { class: 'btn primary', type: 'button', disabled: !valid, text: zh ? '保存路由策略' : 'Save routing', on: { click: save } }),
+    el('button', { class: 'btn ghost', type: 'button', text: t('resetDefaults'), on: { click: () => {
+      state.routingDraft = { mode: 'smart', accounts: {}, manual: {} }
+      for (const a of snap.accounts) state.routingDraft.accounts[a.id] = { order: 0, weight: 1 }
+      change()
+      render()
+    } } })))
   return card
 }
 
@@ -2207,71 +1970,107 @@ function taskCard(task, done) {
     task.rewardEnergy != null ? taskLabel('能量 ', 'Energy ') + task.rewardEnergy : '', task.rewardBuddy ? 'Buddy' : ''].filter(Boolean).join(' · ')
   kids.push(el('div', { class: 'task-card-head' },
     el('span', { class: 'task-name', text: task.name }),
-    done ? taskHint(taskLabel('已完成', 'Completed')) : null,
+    done ? taskHint(t('tasksDone')) : null,
     reward ? el('span', { class: 'task-reward', text: reward }) : null,
   ))
   if (!done && task.action === 'accept' && /chat|对话/i.test(task.code + task.name)) kids.push(el('span', { class: 'hint', text: taskLabel('接取后需本人对话', 'Requires a real conversation after acceptance') }))
   if (!done && Number(task.target) > 0) kids.push(el('div', { class: 'task-progress', text: t('tasksProgress', { current: String(task.current ?? '—'), target: String(task.target) }) }))
   if (task.endsAt) kids.push(el('span', { class: 'hint', text: taskLabel('截至 ', 'Until ') + fmtTime(task.endsAt) }))
-  if (!done && task.action === 'progress') kids.push(el('span', { class: 'hint', text: task.pending ? taskLabel('结果待确认', 'Pending confirmation') : task.locked ? taskLabel('未解锁或已过期', 'Locked or expired') : taskLabel('需真人操作 · 在官方客户端完成后刷新', 'Complete in the official client, then refresh') }))
-  if (!done && (task.action === 'accept' || task.action === 'claim')) {
-    kids.push(taskHint(task.pending ? taskLabel('结果待核对', 'Pending verification') : task.action === 'claim' ? taskLabel('待领取', 'Ready to claim') : taskLabel('待接取', 'Available')))
+  if (!done) {
+    let status = taskLabel('进行中', 'In progress')
+    if (task.pending) status = taskLabel('结果待核对', 'Pending verification')
+    else if (task.locked) status = taskLabel('未解锁或已过期', 'Locked or expired')
+    else if (task.action === 'claim') status = taskLabel('待领取', 'Ready to claim')
+    else if (task.action === 'accept') status = taskLabel('待接取', 'Available')
+    else if (task.manual) status = taskLabel('请在官方应用中完成', 'Complete in the official app')
+    kids.push(taskHint(status))
   }
   return el('div', { class: 'task-card' + (done ? ' is-done' : '') }, ...kids)
 }
 
 const TASK_SECTIONS = {
   travel: ['猫猫旅行', 'Buddy travel'], box: ['Buddy 盲盒 · 开盒额度', 'Buddy boxes · quota'],
-  streak: ['能量 · 抽奖 · 连登', 'Energy · lottery · streak'], benefits: ['日常福利', 'Benefits'],
+  streak: ['能量 · 抽奖 · 连签兑换', 'Energy · lottery · streak rewards'], benefits: ['日常福利', 'Benefits'],
   compensation: ['官方补偿', 'Official compensation'], campaign: ['运营活动', 'Campaigns'],
 }
 
-function rewardCard(item) {
-  const labels = {
-    gift: '新手礼包', cost: '单次能量', travel: '旅程', buddy: '当前 Buddy', destination: '目的地', quota: '开盒额度', energy: '能量', streak: '连登', tier: '兑换档位', heat: '活跃', lottery: '抽奖', compensation: '补偿', campaign: '活动任务', voucher: '券',
-    campaign_starbucks_2026: '星巴克协作', campaign_reporter_2026: '记者节',
-    credit: '积分', days: '天数', month: '本月天数', next: '下档', remaining: '剩余', cards: '补签卡', chances: '机会', affordable: '可开', limit: '单次上限', score: '活跃值', unused: '未使用',
-    idle: '空闲', traveling: '旅行中', arrived: '到站待领', closed: '未开放', active: '进行中', claimable: '可领取', manual: '需真人操作', claimed: '已领取', locked: '未解锁', available: '可兑换', redeemed: '已兑换',
-  }
-  const label = key => taskLabel(labels[key] || key, key.replace(/_/g, ' '))
+const REWARD_LABELS = {
+  gift: ['新手礼包', 'Starter gift'], travel: ['旅程', 'Trip'], buddy: ['当前 Buddy', 'Buddy'],
+  quota: ['开盒额度', 'Box quota'], energy: ['能量', 'Energy'], streak: ['连签', 'Streak'],
+  tier: ['兑换档位', 'Streak tier'], heat: ['活跃', 'Activity'], lottery: ['抽奖', 'Lottery'],
+  compensation: ['补偿', 'Compensation'], campaign: ['活动任务', 'Campaign task'], voucher: ['券', 'Voucher'],
+  campaign_starbucks_2026: ['星巴克协作', 'Starbucks'], campaign_reporter_2026: ['记者节', 'Journalists’ Day'],
+  credit: ['积分', 'Credits'], days: ['天数', 'Days'], month: ['本月天数', 'Days this month'], next: ['下档', 'Next tier'],
+  remaining: ['剩余', 'Remaining'], cards: ['补签卡', 'Make-up cards'], chances: ['机会', 'Chances'],
+  affordable: ['额度', 'Allowance'], limit: ['单次上限', 'Per opening'], cost: ['单次能量', 'Energy per box'],
+  score: ['活跃值', 'Score'], unused: ['未使用', 'Unused'], idle: ['空闲', 'Idle'], traveling: ['旅行中', 'Travelling'],
+  arrived: ['到站待领', 'Arrived, reward pending'], closed: ['未开放', 'Closed'], active: ['进行中', 'Active'],
+  claimable: ['可领取', 'Ready to claim'], manual: ['需本人完成', 'Personal action needed'], claimed: ['已领取', 'Claimed'],
+  locked: ['未解锁', 'Locked'], available: ['可兑换', 'Redeemable'], redeemed: ['已兑换', 'Redeemed'],
+}
+
+function rewardCard(item, blocked) {
+  const label = key => Object.hasOwn(REWARD_LABELS, key) ? taskLabel(...REWARD_LABELS[key]) : ''
   const facts = []
-  if (item.done) facts.push(t('tasksDone', { n: '' }))
-  else if (item.type === 'voucher') facts.push(taskLabel('活动券仅查询', 'Campaign voucher · read only'))
+  if (item.type === 'voucher') facts.push(taskLabel('活动券仅查询', 'Campaign voucher · read only'))
   else if (item.pending) facts.push(taskLabel('待核对', 'Pending verification'))
+  else if (blocked) facts.push(taskLabel('待刷新', 'Refresh required'))
+  else if (item.done) facts.push(t('tasksDone'))
   else if (item.disabled) facts.push(taskLabel('暂不可执行', 'Currently unavailable'))
-  else if (item.state) facts.push(label(item.state))
-  if (item.type === 'lottery') facts.push(label(item.enabled ? 'active' : 'closed'))
+  else if (item.type === 'lottery' && typeof item.enabled === 'boolean') facts.push(label(item.enabled ? 'active' : 'closed'))
+  else if (item.action === 'redeem') facts.push(label('available'))
+  else if (item.action === 'gift') facts.push(label('claimable'))
+  else if (item.state && label(item.state)) facts.push(label(item.state))
   if (item.limited) facts.push(taskLabel('已达今日上限', 'Daily limit reached'))
   if (item.target > 0) facts.push((item.progress ?? '—') + '/' + item.target)
   for (const key of ['days', 'month', 'next', 'remaining', 'credit', 'energy', 'cards', 'chances', 'affordable', 'limit', 'cost', 'score', 'unused']) {
-    if (item[key] != null) facts.push(label(key) + ' ' + item[key])
+    if (Number.isFinite(item[key])) facts.push((key === item.type ? '' : label(key) + ' ') + item[key])
   }
   if (item.start || item.end) facts.push(fmtTime(item.start) + ' → ' + fmtTime(item.end))
   return el('div', { class: 'task-card' }, el('strong', { text: [label(item.type), item.name].filter(Boolean).join(' · ') }),
-    el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : taskLabel('状态未知', 'Unknown')) }))
+    el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : taskLabel('状态待确认', 'Awaiting status')) }))
+}
+
+function domesticPersonal(a) {
+  return personalAccount(a) && a.site === 'workbuddy' && !a.intl && !a.authPaused
+}
+
+function requestTasks(accounts, section = '', force = false) {
+  const accountIds = accounts.filter(domesticPersonal).map(a => a.id)
+  if (panelGate.isHidden() || state.taskRequest || state.snap.busy || !accountIds.length) return
+  const requestId = ++state.draftSequence
+  state.taskRequest = { requestId, section }
+  post({ type: 'tasks.refresh', accountIds, force, requestId, ...(section ? { section } : !force ? { includeTravel: true } : {}) })
 }
 
 function renderTasks(panel, accounts) {
-  const rows = (state.snap.tasks?.accounts || []).filter(r => accounts.some(a => a.id === r.id && !a.authPaused))
-  const ids = rows.map(r => r.id)
-  const send = msg => {
-    if (state.tasksBusy || state.snap.busy || !ids.length) return
-    state.tasksBusy = true
-    post({ accountIds: ids, ...msg })
-    render()
+  const byId = new Map((state.snap.tasks?.accounts || []).map(row => [row.id, row]))
+  const rows = accounts.filter(domesticPersonal).map(a => byId.get(a.id) || { id: a.id, name: a.name, stale: true })
+  if (!rows.length) {
+    panel.replaceChildren(renderCheckin(accounts))
+    return
   }
-  const disabled = state.tasksBusy || state.snap.busy || !ids.length
-  const head = (a, at) => el('div', { class: 'tc-row' }, el('strong', { text: a.name }),
-    taskHint([a.siteName, at && fmtTime(at)].filter(Boolean).join(' · ')))
-  const list = () => el('div', { class: 'tc-list' }, !ids.length && taskHint(taskLabel('没有匹配的国内个人账号', 'No matching personal China accounts')))
+  const refreshButton = (section, title, caption) => {
+    const busy = state.taskRequest?.section === section
+    const button = taskButton(busy ? t('tasksBusy') : caption, () => {
+      requestTasks(accounts, section, true)
+      render()
+    }, !!state.taskRequest || state.snap.busy)
+    button.setAttribute('aria-label', caption + ' · ' + title)
+    return button
+  }
+  const head = (a, at) => el('div', { class: 'tc-row' }, el('strong', { text: a.name }), at ? taskHint(t('tasksUpdated', { time: fmtTime(at) })) : null)
+  const list = () => el('div', { class: 'tc-list' })
   const growth = list()
-  const actions = taskButton(state.tasksBusy ? t('tasksBusy') + (state.taskProgress || '') : t('tasksRefresh'), () => send({ type: 'tasks.refresh', force: true }), disabled)
+  const growthTitle = taskLabel('成长任务', 'Growth tasks') + ' (' + rows.length + ')'
+  const actions = refreshButton('', growthTitle, t('tasksRefresh'))
   for (const a of rows) {
     const card = el('div', { class: 'tc-account' }, head(a, a.at))
-    if (a.error || a.stale) card.append(el('span', { class: 'account-error', text: a.error || taskLabel('请刷新任务', 'Refresh tasks') }))
-    else if (!a.open.length && !a.done.length) card.append(taskHint(t('tasksEmpty')))
-    for (const task of a.open) card.append(taskCard(task, false))
-    for (const task of a.done) card.append(taskCard(task, true))
+    if (a.error) card.append(el('span', { class: 'account-error', text: a.error }))
+    else if (a.stale) card.append(taskHint(state.taskRequest ? t('tasksBusy') : taskLabel('请刷新任务以确认最新进度', 'Refresh to confirm current progress')))
+    else if (!a.open?.length && !a.done?.length) card.append(taskHint(t('tasksEmpty')))
+    for (const task of a.open || []) card.append(taskCard(task, false))
+    for (const task of a.done || []) card.append(taskCard(task, true))
     growth.append(card)
   }
   const panels = [renderCheckin(accounts)]
@@ -2279,8 +2078,7 @@ function renderTasks(panel, accounts) {
     const section = ['compensation', 'campaign'].includes(key) ? 'benefits' : key
     const isTravel = section === 'travel'
     const body = list()
-    const refresh = taskButton(isTravel ? taskLabel('刷新旅行', 'Refresh travel') : taskLabel('刷新', 'Refresh'),
-      () => send({ type: 'tasks.refresh', section, force: true }), disabled)
+    const refresh = refreshButton(section, taskLabel(...names), isTravel ? taskLabel('刷新旅行', 'Refresh travel') : t('refresh'))
     if (section === 'benefits') refresh.title = taskLabel('同步刷新福利、补偿和活动', 'Refresh benefits, compensation and campaigns together')
     for (const a of rows) {
       const s = a.sections?.[section] || {}, items = s.items || []
@@ -2300,29 +2098,32 @@ function renderTasks(panel, accounts) {
           const group = item.type === 'compensation' ? 'compensation' : (item.type === 'voucher' || item.type.startsWith('campaign')) ? 'campaign' : 'benefits'
           if (group !== key) return
         }
-        if (['collection', 'buddy', 'destination'].includes(item.type) || (item.type === 'travel' && !isTravel)) return
-        card.append(rewardCard(item))
+        if (!Object.hasOwn(REWARD_LABELS, item.type) || (item.type === 'buddy' && (!isTravel || !item.name)) || (item.type === 'travel' && !isTravel)) return
+        card.append(rewardCard(item, s.blocked || s.stopped))
         shown++
       })
-      if (isTravel && items.some(i => i.type === 'destination' && i.action === 'depart')) {
+      if (isTravel && !s.blocked && !s.stopped && items.some(i => i.type === 'destination' && i.action === 'depart' && !i.disabled && !i.pending)) {
         card.append(taskHint(taskLabel('空闲时随机派出', 'Random destination when idle')))
         shown++
       }
-      if (!shown && !s.error) card.append(taskHint(state.tasksBusy ? t('tasksBusy') : key === 'benefits' && s.at
+      if (!shown && !s.error) card.append(taskHint(state.taskRequest?.section === section ? t('tasksBusy') : key === 'benefits' && s.at
         ? taskLabel('未确认新手礼包资格，请在官方客户端查看', 'Check starter gift eligibility in the official client.') : taskLabel('暂无数据', 'No data')))
       body.append(card)
     }
     panels.push(taskPanel(taskLabel(...names), refresh, body, isTravel ? 'travel-section' : ''))
-    if (isTravel) panels.push(taskPanel(taskLabel('成长任务', 'Growth tasks') + ' (' + ids.length + ')', actions, el('div', {}, taskHint(t('tasksHideNote')), growth)))
+    if (isTravel) panels.push(taskPanel(growthTitle, actions, el('div', {}, taskHint(t('tasksHideNote')), growth)))
   }
   panel.replaceChildren(...panels)
 }
+
 function renderProvider(panel) {
   const snap = state.snap
   const kids = []
   const fwd = snap.forward || {}
-  const stats = fwd.stats || {}
   const origin = (snap.relay && (snap.relay.preferredOrigin || snap.relay.origin)) || fwd.address || ''
+  const sites = ['workbuddy', 'workbuddy-ai'].filter(id => snap.providers?.[id])
+  const statuses = Object.fromEntries(sites.map(id => [id, providerStatus(id, snap.providers[id])]))
+  const canSync = sites.some(id => statuses[id].signedIn && snap.providers[id].enabled)
 
   if (needsRelayConfirm(snap)) {
     kids.push(
@@ -2343,7 +2144,7 @@ function renderProvider(panel) {
       el('button', {
         class: 'btn small',
         type: 'button',
-        disabled: !!snap.busy,
+        disabled: !!snap.busy || !canSync,
         on: {
           click: () => post({ type: 'provider.sync' }),
         },
@@ -2355,12 +2156,10 @@ function renderProvider(panel) {
   renderSettings(settings, 'models')
   const catalogs = el('div', { class: 'catalogs' })
   const media = el('div', { class: 'catalogs' })
-  kids.push(settings, renderRouting())
-  const sites = ['workbuddy', 'workbuddy-ai'].filter((id) => snap.providers[id])
   if (sites.length > 1) {
     const picker = el('div', { class: 'catalog-switch', role: 'group', 'aria-label': t('providerTitle') })
-    const select = (id) => {
-      state.catalogSite = id
+    const select = (id, remember = true) => {
+      if (remember) state.catalogSite = id
       catalogs.setAttribute('data-selected', id)
       media.setAttribute('data-selected', id)
       for (const button of picker.children) button.setAttribute('aria-pressed', String(button.getAttribute('data-site') === id))
@@ -2369,25 +2168,24 @@ function renderProvider(panel) {
       type: 'button', class: 'btn small', 'data-site': id, text: t(id === 'workbuddy' ? 'liveChina' : 'liveIntl'),
       on: { click: () => select(id) },
     }))
-    select(state.catalogSite || sites[0])
+    select(state.catalogSite || sites.find(id => statuses[id].signedIn) || sites[0], false)
     kids.push(picker)
   }
   kids.push(catalogs)
   for (const siteId of sites) {
     const p = snap.providers[siteId]
-    const status = providerStatus(p)
+    const status = statuses[siteId]
     const card = el('article', { class: 'card provider-card', 'data-site': siteId })
     const spinning = state.refreshingSite === siteId
-    // Manual catalogue refresh button right beside the injected status label.
     const refreshProvider = el('button', {
       class: 'btn small ghost provider-refresh' + (spinning ? ' spinning' : ''),
       type: 'button',
-      disabled: spinning,
-      'aria-label': t('refreshSite') + ' · ' + p.name,
+      disabled: !!state.refreshingSite || !status.signedIn || !p.enabled,
+      'aria-label': t('refreshSite') + ' · ' + editionName(p),
       title: t('refreshSite'),
       on: {
         click: () => {
-          if (state.refreshingSite) return
+          if (state.refreshingSite || !status.signedIn || !p.enabled) return
           state.refreshingSite = siteId
           post({ type: 'provider.refresh', site: siteId })
           render()
@@ -2398,7 +2196,7 @@ function renderProvider(panel) {
       el(
         'div',
         { class: 'provider-head' },
-        el('span', { class: 'provider-name', text: p.name }),
+        el('span', { class: 'provider-name', text: t(siteId === 'workbuddy' ? 'nonChatChina' : 'nonChatIntl') }),
         el('span', { class: 'provider-status' },
           el('span', { class: 'badge ' + status.cls, text: status.text }),
           refreshProvider,
@@ -2406,79 +2204,40 @@ function renderProvider(panel) {
       ),
     )
     const dl = el('dl', { class: 'kv' })
-    dl.append(el('dt', { text: t('endpoint') }), el('dd', { class: 'mono', text: p.baseUrl }))
-    if (p.registered && !p.placeholder) {
-      dl.append(el('dt', { text: t('models') }), el('dd', { text: String(p.models) }))
+    if (status.count) dl.append(el('dt', { text: t('models') }), el('dd', { text: String(status.count) }))
+    if (p.availableAt && (status.linked || status.cached)) {
+      dl.append(el('dt', { text: t('catalogAt') }), el('dd', { text: fmtTime(p.availableAt) }))
     }
-    if (p.enabled && p.registered && p.hasAccounts) {
-      if (p.availableAt) dl.append(el('dt', { text: t('catalogAt') }), el('dd', { text: fmtTime(p.availableAt) + ' · ' + t('catalogTtlNote') }))
-      if (p.catalogAttemptAt && p.catalogTtlMinutes) dl.append(el('dt', { text: t('catalogNext') }), el('dd', { text: fmtTime(p.catalogAttemptAt + p.catalogTtlMinutes * 60000) }))
+    const next = p.catalogAttemptAt + p.catalogTtlMinutes * 60000
+    if (p.enabled && status.signedIn && p.catalogAttemptAt && next > snap.now) {
+      dl.append(el('dt', { text: t('catalogNext') }), el('dd', { text: fmtTime(next) }))
     }
-    card.append(dl)
-    if (p.lastError && !p.needsRelayOrigin && !p.relayConflict && (p.placeholder === 'error' || p.catalogStale)) {
-      card.append(
-        el(
-          'div',
-          { class: 'account-error provider-error' },
-          el('span', { text: t('failReason', { reason: p.lastError }) }),
-          el('button', {
-            class: 'btn small',
-            type: 'button',
-            disabled: !!snap.busy,
-            on: {
-              click: () => post({ type: 'provider.sync' }),
-            },
-          }, icon('refresh', 13), el('span', { text: t('retryCatalog') })),
-        ),
-      )
-    } else if (p.lastError) card.append(el('div', { class: 'account-error', text: t('failReason', { reason: p.lastError }) }))
-    if (p.needsRelayOrigin) card.append(el('div', { class: 'account-error provider-error' }, el('span', { text: t('relayOriginNeeded') })))
-
-    if (p.available && p.available.length) card.append(el('p', { class: 'hint provider-fetch hint', text: t('providerFetchModelsHint') }))
-    if (!p.enabled) {
-      // Nothing to pick while provider injection is off.
-    } else if (!p.hasAccounts) {
-      card.append(el('p', { class: 'hint', text: t('modelLoginFirst') }))
-    } else if (p.available && p.available.length) {
-      if (p.catalogStale) card.append(el('p', { class: 'hint provider-stale-hint', text: t('modelCatalogStaleHint', { reason: p.catalogError || p.lastError }) }))
+    if (dl.childElementCount) card.append(dl)
+    if (p.needsRelayOrigin) card.append(el('div', { class: 'account-error provider-error', text: t('relayOriginNeeded') }))
+    else if (p.lastError && status.signedIn && !p.relayConflict) {
+      card.append(el('div', { class: 'account-error provider-error', text: t('failReason', { reason: p.lastError }) }))
+    }
+    if (status.cached) card.append(el('p', { class: 'hint provider-stale-hint', text: t('modelCatalogStaleHint') }))
+    if (p.enabled && status.linked && p.available?.length) {
       card.append(el('div', { class: 'mp-slot', 'data-site': siteId }, renderModelPicker(siteId, p)))
-    } else {
-      card.append(
-        el(
-          'div',
-          { class: 'provider-empty' },
-          el('p', { class: 'hint', text: p.keyOnly ? t('providerKeyOnly') : p.placeholder === 'error' ? t('modelCatalogErrorHint') : t('modelCatalogEmpty') }),
-          el('button', {
-            class: 'btn small',
-            type: 'button',
-            disabled: !!snap.busy,
-            on: {
-              click: () => post({ type: 'provider.sync' }),
-            },
-          }, icon('refresh', 13), el('span', { text: t('syncCatalog') })),
-        ),
-      )
+      card.append(el('p', { class: 'hint provider-fetch', text: t('providerFetchModelsHint') }))
+    } else if (p.enabled && !status.cached && (status.signedIn || p.keyOnly)) {
+      const reason = p.keyOnly ? 'providerKeyOnly' : p.placeholder === 'error' ? 'modelCatalogErrorHint' : 'modelCatalogEmpty'
+      card.append(el('p', { class: 'hint', text: t(reason) }))
     }
     catalogs.append(card)
-    if (p.media || p.services) {
+    if (status.linked && (p.media?.length || p.services?.length)) {
       const nonChat = renderNonChatModels(p)
       nonChat.setAttribute('data-site', siteId)
+      if (status.cached) nonChat.append(el('p', { class: 'hint provider-stale-hint', text: t('modelCatalogStaleHint') }))
       media.append(nonChat)
     }
   }
   if (media.childElementCount) kids.push(media)
-  kids.unshift(
-    el(
-      'div',
-      { class: 'note' },
-      el('p', {
-        text: fwd.running
-          ? t('relayRunning', { origin: origin }) + ' · ' + stats.started + (stats.lastModel ? ' · ' + stats.lastModel : '')
-          : t('relayStopped'),
-      }),
-    ),
-  )
-  kids.push(el('div', { class: 'note' }, el('p', { text: t('providerModelsNote') }), el('p', { text: t('providerLimit') })))
+  if (snap.accounts.length) kids.push(renderRouting())
+  kids.push(settings)
+  if (fwd.running === false) kids.unshift(el('div', { class: 'note warn-note', text: t('relayStopped') }))
+  kids.push(el('p', { class: 'hint', text: t('providerModelsNote') }))
   panel.replaceChildren.apply(panel, kids)
 }
 
@@ -2489,7 +2248,6 @@ const PREF_DEFAULTS = {
   notify: true,
   registerProviders: true,
   mediaCatalog: true,
-  loginWarmupMinutes: 0,
 }
 
 function prefsFromSnapshot(snap) {
@@ -2499,7 +2257,6 @@ function prefsFromSnapshot(snap) {
     notify: s.notify !== false,
     registerProviders: s.registerProviders !== false,
     mediaCatalog: s.mediaCatalog !== false,
-    loginWarmupMinutes: Number(s.loginWarmupMinutes) > 0 ? Number(s.loginWarmupMinutes) : 0,
   }
 }
 
@@ -2520,7 +2277,6 @@ function renderSettings(panel, section = 'general') {
         click: () => {
           draft[key] = !draft[key]
           state.prefsDirtyKeys.add(key)
-          state.prefsDirty = true
           render()
         },
       },
@@ -2545,7 +2301,6 @@ function renderSettings(panel, section = 'general') {
       input.addEventListener('input', () => {
         draft[key] = input.value
         state.prefsDirtyKeys.add(key)
-        state.prefsDirty = true
       })
       return input
     }
@@ -2569,25 +2324,15 @@ function renderSettings(panel, section = 'general') {
   }
   // Notifications and models
   const genCard = el('div', { class: 'card pref-card' })
-  if (section !== 'checkin') genCard.append(el('h2', { class: 'section-title', text: section === 'models' ? t('providerTitle') : t('settingsTitle') }))
+  if (section !== 'checkin') genCard.append(el('h2', { class: 'section-title', text: section === 'models' ? t('modelSettings') : t('settingsTitle') }))
   if (section === 'general') genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
   if (section === 'models') {
     genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
     genCard.append(switchRow('mediaCatalog', 'providerMediaToggle', 'providerMediaToggleDesc'))
-    const warmInput = el('input', { class: 'input', type: 'number', min: '0', max: '10080', step: '1', value: String(Number(draft.loginWarmupMinutes) || 0), 'aria-label': t('setLoginWarmup') })
-    warmInput.addEventListener('input', () => {
-      draft.loginWarmupMinutes = warmInput.value
-      state.prefsDirtyKeys.add('loginWarmupMinutes')
-      state.prefsDirty = true
-    })
-    genCard.append(el('div', { class: 'pref-row' },
-      el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: t('setLoginWarmup') }), el('div', { class: 'pref-desc', text: t('setLoginWarmupDesc') })),
-      warmInput))
-    kids.push(renderDeviceTokenCard(snap))
+    kids.push(genCard)
   }
-  if (section === 'models') kids.push(genCard)
 
-  const fields = section === 'checkin' ? ['checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog', 'loginWarmupMinutes'] : ['notify']
+  const fields = section === 'checkin' ? ['checkinTime'] : section === 'models' ? ['registerProviders', 'mediaCatalog'] : ['notify']
   const save = () => {
     const res1 = /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[,，]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?$/.test(String(draft.checkinTime || '').trim())
     if (section === 'checkin' && !res1) {
@@ -2601,7 +2346,6 @@ function renderSettings(panel, section = 'general') {
   }
   const reset = () => {
     for (const key of fields) { draft[key] = PREF_DEFAULTS[key]; state.prefsDirtyKeys.add(key) }
-    state.prefsDirty = true
     render()
   }
   const actions = el(
@@ -2613,6 +2357,14 @@ function renderSettings(panel, section = 'general') {
   if (section === 'checkin') kids.push(actions)
   else genCard.append(actions)
   if (section === 'general') {
+    if (state.accessShowKey && snap.access && !panelGate.isHidden()) {
+      const { keyTail, lanIp, port, enabled, reverse } = snap.access
+      const stamp = JSON.stringify([keyTail, lanIp, port, enabled, reverse?.active])
+      if (state.accessRequested !== stamp) {
+        state.accessRequested = stamp
+        post({ type: 'access.get' })
+      }
+    }
     const [access, keyCard, ...connection] = renderAccessSection(snap)
     kids.push(el('div', { class: 'settings-stack' }, genCard, keyCard), access, ...connection)
   }
@@ -2623,7 +2375,7 @@ function renderSettings(panel, section = 'general') {
 
 function renderAccessSection(snap) {
   const summary = (snap && snap.access) || {}
-  const info = state.access
+  const info = state.accessShowKey ? state.access : null
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
   const lanIp = String((info && info.lanIp) || summary.lanIp || '')
   const hasLan = !!(info && info.lanIp && info.base && info.base.lan)
@@ -2660,20 +2412,20 @@ function renderAccessSection(snap) {
     ))
   }
   // Editable access key: the key is shown here in the Settings page only.
-  const shownKey = state.accessKeyDirty ? state.accessKeyDraft : (info && info.key ? info.key : '')
+  const shownKey = state.accessKeyDirty ? state.accessKeyDraft : (info?.key || '')
   const keyInput = el('input', {
     class: 'input access-key-input',
     type: state.accessShowKey ? 'text' : 'password',
     value: shownKey,
-    placeholder: t('accessKeyPh'),
+    placeholder: summary.hasKey ? '••••••••' : t('accessKeyPh'),
     'aria-label': t('accessKeyLabel'),
     autocomplete: 'off',
     spellcheck: 'false',
   })
   keyInput.addEventListener('input', () => { state.accessKeyDraft = keyInput.value; state.accessKeyDirty = true })
   const saveKey = () => {
-    if (state.accessBusy) return
-    const value = String(state.accessKeyDirty ? state.accessKeyDraft : (info && info.key) || '').trim()
+    if (state.accessBusy || !state.accessKeyDirty) return
+    const value = state.accessKeyDraft.trim()
     if (!/^[A-Za-z0-9._-]{8,64}$/.test(value)) { showToast(t('accessKeyInvalid'), 'error'); return }
     state.accessBusy = true
     postDraft({ type: 'access.save', key: value }, { field: 'key', value: state.accessKeyDraft })
@@ -2683,7 +2435,14 @@ function renderAccessSection(snap) {
     el('div', { class: 'pref-desc', text: t('accessKeyDesc') }),
     el('div', { class: 'access-key-row' },
       keyInput,
-      el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessKeyDirty) state.accessKeyDraft = keyInput.value; state.accessShowKey = !state.accessShowKey; render() } } }, el('span', { text: state.accessShowKey ? t('accessKeyHide') : t('accessKeyShow') })),
+      el('button', { class: 'btn small ghost access-show', type: 'button', 'aria-expanded': String(state.accessShowKey), on: { click: () => {
+        state.accessShowKey = !state.accessShowKey
+        state.accessRequested = ''
+        state.access = null
+        render()
+      } } }, el('span', { text: t(state.accessShowKey ? 'accessKeyHide' : 'accessKeyShow') })),
+      el('button', { class: 'btn small ghost', type: 'button', disabled: !summary.hasKey, text: t('accessKeyCopy'),
+        on: { click: () => post({ type: 'access.copy', kind: 'key' }) } }),
       el('button', { class: 'btn small primary', type: 'button', on: { click: saveKey } }, el('span', { text: t('accessKeySave') })),
       el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
     ))
@@ -2710,7 +2469,6 @@ function renderAccessSection(snap) {
     }
     state.accessBusy = true
     postDraft({ type: 'access.save', lanIp: value }, { field: 'ip', value: state.accessLanIpDraft })
-    if (value) showToast(t('accessHostSaved'), 'ok')
   }
   const lanList = (info && Array.isArray(info.lanIps) && info.lanIps.length ? info.lanIps : (summary && Array.isArray(summary.lanIps) ? summary.lanIps : []))
   const sourceText = info && info.lanIpSource === 'native' ? t('accessDetected') : info && info.lanIpSource === 'manual' ? t('accessManual') : ''
@@ -2736,7 +2494,7 @@ function renderAccessSection(snap) {
     ),
   )
   if (!info) {
-    card.append(el('p', { class: 'hint access-hint', text: summary.running === false ? t('accessNotRunning') : t('bootLoading') }))
+    if (state.accessShowKey) card.append(el('p', { class: 'hint access-hint', text: summary.running === false ? t('accessNotRunning') : t('bootLoading') }))
     return kids
   }
   if (!info.running) card.append(el('p', { class: 'hint access-hint', text: t('accessNotRunning') }))
@@ -2759,7 +2517,7 @@ function renderAccessSection(snap) {
     hasLan
       ? el('span', { class: 'mono access-url', text: fixedOn && fixed && fixed.lan ? fixed.lan : info.base.lan })
       : el('span', { class: 'access-row-note access-lan-missing', text: t('accessHostNoLan') }),
-    copyBtn('base', 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
+    copyBtn('base', fixedOn && fixed.lan ? 'fixed' : 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
   const addresses = el('section', { class: 'card pref-card access-addresses' },
@@ -2808,28 +2566,6 @@ function renderAccessSection(snap) {
   }
   kids.push(addresses, el('section', { class: 'card pref-card endpoint-card' }, hostRow, table, el('p', { class: 'hint access-hint', text: t('accessMcpNote') })))
   return kids
-}
-
-function renderDeviceTokenCard(snap) {
-  const dt = (snap && snap.deviceToken) || {}
-  const ready = dt.ready === true
-  const clients = Array.isArray(dt.detected) ? dt.detected.map((d) => d.client || '').filter(Boolean) : []
-  const card = el('div', { class: 'card pref-card device-token-card' })
-  card.append(el('div', { class: 'pref-row' },
-    el('div', { class: 'pref-text' },
-      el('div', { class: 'pref-title', text: t('deviceTokenTitle') }),
-      el('div', { class: 'pref-desc', text: ready ? t('deviceTokenSource', { source: dt.source || '—' }) + (dt.expiresAt ? ' · ' + t('deviceTokenExpires', { time: fmtTime(dt.expiresAt) }) : '') : t('deviceTokenNoClient') })),
-    el('span', { class: 'badge ' + (ready ? 'success' : 'warning'), text: ready ? t('deviceTokenReady') : t('deviceTokenNotReady') })))
-  if (clients.length) card.append(el('p', { class: 'hint', text: t('deviceTokenDetected', { clients: clients.join(' / ') }) }))
-  if (!ready) card.append(el('p', { class: 'hint', text: clients.includes('workbuddy') ? t('deviceTokenGuideClient') : t('deviceTokenGuideInstall') }))
-  if (dt.lastError) card.append(el('p', { class: 'hint device-token-error', text: t('deviceTokenGuideError', { reason: dt.lastError }) }))
-  card.append(el('button', {
-    class: 'btn small' + (ready ? ' ghost' : ' primary'),
-    type: 'button',
-    disabled: !!state.deviceTokenBusy,
-    on: { click: () => { state.deviceTokenBusy = true; post({ type: 'deviceToken.refresh' }); render() } },
-  }, el('span', { text: state.deviceTokenBusy ? t('deviceTokenWorking') : t('deviceTokenRefresh') })))
-  return card
 }
 
 // ---- render: log -----------------------------------------------------------
@@ -2991,11 +2727,6 @@ function liveRouteSection(row) {
   const resultValue = row.state === 'running' ? t('liveRunning') : row.state === 'done' ? t('liveDone') + ' · ' + status : t(statusKey) + (row.status ? ' · ' + status : '')
   const resultSub = liveStageLabel(row) + (row.error ? ' · ' + row.error : '')
   const accountNode = node('account', t('liveRouteAccount'), row.accountName || '—', accountSub)
-  // User-Agent actually sent for this account: the built-in chat profile plus the selected
-  // identity's relay UA from the live account list (full value in the tooltip).
-  const liveAccounts = state.snap && Array.isArray(state.snap.accounts) ? state.snap.accounts : []
-  const liveAccount = liveAccounts.find((a) => (a.id && row.accountId && a.id === row.accountId) || (a.name && a.name === row.accountName))
-  if (liveAccount && liveAccount.userAgent) accountNode.append(el('div', { class: 'live-flow-ua', title: liveAccount.userAgent }, el('span', { class: 'live-flow-ua-tag', text: t('liveRouteUa') }), el('span', { class: 'live-flow-ua-val', text: liveAccount.userAgent })))
   const steps = [
     node('client', t('liveRouteClient'), 'KETTU', row.path || ''),
     node('model', t('liveRouteModel'), requested, resolvedSub),
@@ -3417,6 +3148,20 @@ function usageBarList(rows, opts) {
   return list
 }
 
+function usageHistory(u) {
+  const hist = Array.isArray(u?.history) ? u.history : []
+  if (!hist.length || (hist.length === 1 && hist[0].day === u.day)) return null
+  const max = hist.reduce((m, d) => Math.max(m, Number(d.total) || 0), 0)
+  const strip = el('div', { class: 'usage-history', role: 'img', 'aria-label': t('usageHistoryTitle', { n: hist.length }) })
+  for (const d of hist) {
+    const v = Number(d.total) || 0
+    const bar = el('span', { class: 'usage-history-bar' + (d.day === u.day ? ' now' : '') })
+    bar.style.height = v > 0 && max > 0 ? Math.max(8, Math.round((v / max) * 100)) + '%' : '2px'
+    strip.append(el('span', { class: 'usage-history-col', title: d.day + ' · ' + usageCreditsText(v) + ' · ' + t('usageCallsUnit', { n: Number(d.count) || 0 }) }, bar))
+  }
+  return el('section', { class: 'card usage-card' }, el('h3', { class: 'section-title', text: t('usageHistoryTitle', { n: hist.length }) }), strip)
+}
+
 function renderUsage(panel) {
   if (!panel) return
   const snap = state.snap
@@ -3432,12 +3177,18 @@ function renderUsage(panel) {
   const models = (u && Array.isArray(u.models) ? u.models : []).slice()
   const kinds = (u && Array.isArray(u.kinds) ? u.kinds : []).slice()
   const callsTotal = u ? Number(u.callsTotal) || 0 : 0
-  if (!u || (!callsTotal && !(Number(u.total) > 0) && !accounts.length && !models.length)) {
+  const history = usageHistory(u)
+  const sources = u?.sources || {}
+  const httpSrc = sources.http || {}, mcpSrc = sources.mcp || {}
+  const srcTotal = (Number(httpSrc.calls) || 0) + (Number(mcpSrc.calls) || 0)
+  const srcCredits = (Number(httpSrc.credits) || 0) + (Number(mcpSrc.credits) || 0)
+  if (!u || (!callsTotal && !(Number(u.total) > 0) && !accounts.length && !models.length && !kinds.length && !srcTotal && !srcCredits)) {
     kids.push(el('div', { class: 'card usage-empty' },
       el('span', { class: 'empty-icon' }, icon('chart', 20)),
       el('div', { class: 'empty-title', text: t('usageNoData') }),
       el('div', { class: 'empty-desc', text: t('usageNoDataDesc') }),
     ))
+    if (history) kids.push(history)
     panel.replaceChildren.apply(panel, kids)
     return
   }
@@ -3450,14 +3201,9 @@ function renderUsage(panel) {
     statCard(t('usageTotalTokens'), String(Number(u.tokensTotal) || 0), []),
   ))
   // Sources: HTTP vs MCP (credits + calls).
-  const sources = u.sources && typeof u.sources === 'object' ? u.sources : {}
-  const httpSrc = sources.http || { credits: 0, calls: 0 }
-  const mcpSrc = sources.mcp || { credits: 0, calls: 0 }
-  const srcTotal = (Number(httpSrc.calls) || 0) + (Number(mcpSrc.calls) || 0)
-  if (srcTotal > 0) {
-    const bar = el('span', { class: 'stat-bar', 'aria-hidden': 'true' })
-    if (Number(httpSrc.calls) > 0) { const seg = el('span', { class: 'stat-bar-seg accent' }); seg.style.width = Math.round((Number(httpSrc.calls) / srcTotal) * 100) + '%'; bar.append(seg) }
-    if (Number(mcpSrc.calls) > 0) { const seg = el('span', { class: 'stat-bar-seg ok' }); seg.style.width = Math.round((Number(mcpSrc.calls) / srcTotal) * 100) + '%'; bar.append(seg) }
+  if (srcTotal || srcCredits) {
+    const bar = srcTotal ? statBar([['accent', httpSrc.calls / srcTotal], ['ok', mcpSrc.calls / srcTotal]])
+      : statBar([['accent', httpSrc.credits / srcCredits], ['ok', mcpSrc.credits / srcCredits]])
     kids.push(el('div', { class: 'card usage-source' },
       el('div', { class: 'usage-source-head', text: t('usageSourceTitle') }),
       bar,
@@ -3495,19 +3241,7 @@ function renderUsage(panel) {
     )
     grid.append(el('section', { class: 'card usage-card' }, table))
   }
-  // 14-day history strip.
-  const hist = Array.isArray(u.history) ? u.history : []
-  if (hist.length > 1) {
-    const max = hist.reduce((m, d) => Math.max(m, Number(d.total) || 0), 0)
-    const strip = el('div', { class: 'usage-history', role: 'img', 'aria-label': t('usageHistoryTitle', { n: hist.length }) })
-    for (const d of hist) {
-      const v = Number(d.total) || 0
-      const bar = el('span', { class: 'usage-history-bar' + (d.day === u.day ? ' now' : '') })
-      bar.style.height = v > 0 && max > 0 ? Math.max(8, Math.round((v / max) * 100)) + '%' : '2px'
-      strip.append(el('span', { class: 'usage-history-col', title: d.day + ' · ' + usageCreditsText(v) + ' · ' + t('usageCallsUnit', { n: Number(d.count) || 0 }) }, bar))
-    }
-    grid.append(el('section', { class: 'card usage-card' }, el('h3', { class: 'section-title', text: t('usageHistoryTitle', { n: hist.length }) }), strip))
-  }
+  if (history) grid.append(history)
   panel.replaceChildren.apply(panel, kids)
 }
 
@@ -3590,29 +3324,28 @@ function renderBoot() {
   renderHeader()
   renderTabs()
   if (state.tab === 'live') panelGate.requestLivePoll()
-  const main = document.getElementById('main')
-  if (main && main.querySelector('.boot-skeleton')) {
-    const target = document.getElementById('panel-' + state.tab)
-    if (target) {
-      target.replaceChildren(el('div', { class: 'boot-skeleton', role: 'status', 'aria-live': 'polite' },
-        el('span', { class: 'boot-skeleton-bar' }), el('span', { class: 'boot-skeleton-bar short' }),
-        el('span', { class: 'boot-skeleton-text', text: t('bootLoading') })))
-    }
-  }
+  const target = document.getElementById('panel-' + state.tab)
+  target.replaceChildren(el('div', { class: 'boot-skeleton', role: 'status', 'aria-live': 'polite' },
+    el('span', { class: 'boot-skeleton-bar' }), el('span', { class: 'boot-skeleton-bar short' }),
+    el('span', { class: 'boot-skeleton-text', text: t('bootLoading') })))
 }
 
 function render() {
-  if (!state.snap) return
+  if (!state.snap || panelGate.isHidden()) return
   renderHeader()
   renderTabs()
   renderJobBanner()
-  renderAccounts(document.getElementById('panel-accounts'))
-  renderUsage(document.getElementById('panel-usage'))
-  renderTaskCenter(document.getElementById('panel-tasks'))
-  renderProvider(document.getElementById('panel-provider'))
-  renderSettings(document.getElementById('panel-settings'))
-  renderLog(document.getElementById('panel-log'))
-  renderLive(document.getElementById('panel-live'))
+  // An authorization may finish while Tasks is already open. Refresh once for
+  // the new set of accounts, without replaying the read on every snapshot.
+  if (state.tab === 'tasks' && !state.taskRequest && !state.snap.busy) {
+    const members = state.snap.accounts.filter(domesticPersonal).map(a => a.id).sort().join(',')
+    if (members !== state.taskMembers) {
+      state.taskMembers = members
+      requestTasks(state.snap.accounts)
+    }
+  }
+  const panels = { accounts: renderAccounts, usage: renderUsage, tasks: renderTaskCenter, provider: renderProvider, settings: renderSettings, log: renderLog, live: renderLive }
+  panels[state.tab](document.getElementById('panel-' + state.tab))
 }
 
 function updateLiveDurations() {
@@ -3638,42 +3371,119 @@ function applyPanelDirty() {
     render()
     return
   }
-  if (dirty.durations) updateLiveDurations()
+  if (dirty.durations && state.tab === 'live') updateLiveDurations()
   if (dirty.accounts && state.tab === 'accounts') renderAccounts(document.getElementById('panel-accounts'))
   if (dirty.usage && state.tab === 'usage') renderUsage(document.getElementById('panel-usage'))
-  if (dirty.live) renderLive(document.getElementById('panel-live'))
+  if (dirty.live && state.tab === 'live') renderLive(document.getElementById('panel-live'))
 }
 
 // ---- login polling ---------------------------------------------------------
 
+let pollTimer = null
 function syncPolling() {
-  const logins = (state.snap && state.snap.logins) || []
-  const ids = new Set(logins.map((l) => l.id))
-  for (const id of [...state.polling.keys()]) if (!ids.has(id)) state.polling.delete(id)
-  for (const id of ids) if (!state.polling.has(id)) state.polling.set(id, 'waiting')
-  if ((!logins.length || panelGate.isHidden()) && pollTimer) {
-    clearInterval(pollTimer)
+  if (!state.logins.size || panelGate.isHidden()) {
+    if (pollTimer !== null) clearInterval(pollTimer)
     pollTimer = null
-  } else if (logins.length && !pollTimer) {
-    pollTimer = setInterval(pollOnce, 1500)
+  } else if (pollTimer === null) {
+    pollTimer = setInterval(() => {
+      if (panelGate.isHidden()) return
+      for (const login of state.logins.values()) sendLoginRequest(login, 'poll')
+    }, 1500)
   }
 }
 
-let pollTimer = null
-function pollOnce() {
-  if (panelGate.isHidden()) return
-  const logins = (state.snap && state.snap.logins) || []
-  for (const login of logins) {
-    if (state.polling.get(login.id) === 'inflight') continue
-    state.polling.set(login.id, 'inflight')
-    post({ type: 'login.poll', id: login.id })
+// Keep the browser address in the host. Only the login id is needed to reopen it.
+function rememberLogin({ id, site, accountId, createdAt }) {
+  const login = state.logins.get(id) || { id, site, createdAt, accountId }
+  state.logins.set(id, login)
+  return login
+}
+
+function syncLogins(logins, now) {
+  const ids = new Set(logins.map(l => rememberLogin(l).id))
+  for (const [id, login] of state.logins) {
+    if (!ids.has(id) && !(now < login.createdAt)) state.logins.delete(id)
   }
+  if (ids.size) state.confirmRemove = ''
+  syncPolling()
+}
+
+function sendLoginRequest(login, action) {
+  if (state.logins.get(login.id) !== login || login.cancel || login[action]) return
+  login[action] = ++state.draftSequence
+  post({ type: 'login.' + action, id: login.id, requestId: login[action] })
+  if (action !== 'poll') render()
+}
+
+function finishLogin(login, msg) {
+  state.logins.delete(login.id)
+  syncPolling()
+  if (msg.type === 'login.expired') state.loginNotice = 'loginExpired'
+  else if (msg.type === 'login.gone') state.loginNotice = 'loginEnded'
+  else if (msg.type !== 'login.done' || !msg.account?.id) state.loginNotice = 'loginFailed'
+  else if ((login.accountId && msg.account.id !== login.accountId) || msg.account.site !== login.site) {
+    state.loginNotice = 'loginMismatch'
+  } else if (needsLogin(msg.account)) {
+    state.loginNotice = 'loginFailed'
+  } else if (!panelGate.isHidden()) {
+    showToast(t('loginDone', { name: msg.account.name || 'WorkBuddy' }), 'ok')
+  }
+}
+
+function loginReply(msg) {
+  const request = msg.requestId
+  const start = state.startingLogin
+  if (start && (request === undefined || request === start.requestId) && ['login.started', 'error'].includes(msg.type)) {
+    state.startingLogin = null
+    if (!msg.login?.id) state.loginNotice = 'loginFailed'
+    else {
+      const login = rememberLogin(msg.login)
+      login.accountId = start.accountId || login.accountId
+      login.error = msg.opened === false ? 'pendingHintClosed' : ''
+      syncPolling()
+    }
+    markPanelDirty(['accounts'])
+    return true
+  }
+
+  // Gone and expired replies omit the login id. Match the poll request so a
+  // timeout never stops a second pending authorization.
+  const login = msg.id ? state.logins.get(msg.id) : [...state.logins.values()].find(l =>
+    request && [l.poll, l.open, l.cancel].includes(request))
+  if (!login) return false
+  if (request && request === login.cancel) {
+    // Success is acknowledged by a snapshot without this login.
+    login.cancel = null
+    login.error = 'loginCancelFailed'
+  } else if (request && request === login.open) {
+    login.open = null
+    login.error = msg.type === 'error' ? 'pendingHintClosed' : ''
+  } else {
+    if (request && request !== login.poll) return false
+    login.poll = null
+    if (login.cancel) return true
+    if (msg.type === 'login.pending') {
+      if (login.error !== 'loginRetrying') return true
+      login.error = ''
+    } else if (msg.type === 'error' || (msg.type === 'login.error' && msg.retryable)) {
+      login.error = 'loginRetrying'
+    } else finishLogin(login, msg)
+  }
+  markPanelDirty(['accounts'])
+  return true
 }
 
 // ---- messages from the script ---------------------------------------------
 
 kettu.onMessage((msg) => {
-  if (!msg || typeof msg !== 'object') return
+  if (typeof msg?.type !== 'string') return
+  if (msg.type.startsWith('login.')) { loginReply(msg); return }
+  if ((msg.type === 'error' || msg.type === 'toast') && msg.requestId && loginReply(msg)) return
+  if (msg.type === 'snapshot' || msg.type === 'error') {
+    for (const [id, request] of state.togglingRouting) {
+      if (request === msg.requestId) state.togglingRouting.delete(id)
+    }
+  }
   const hidden = panelGate.isHidden()
   switch (msg.type) {
     case 'live': {
@@ -3695,36 +3505,27 @@ kettu.onMessage((msg) => {
         if (!sameRows) state.snap.live = liveRows
         // A live push (broadcast or poll reply) settles any in-flight live poll without locking it.
         panelGate.liveReceived()
-        if (hidden) {
-          panelGate.markRefresh()
-          markPanelDirty([sameRows ? (creditsChanged && state.tab === 'accounts' ? 'accounts' : 'durations') : (state.tab === 'accounts' && creditsChanged ? 'full' : 'live')])
-          break
-        }
-        if (usageChanged && state.tab === 'usage') markPanelDirty(['usage'])
-        if (sameRows) {
-          if (creditsChanged && state.tab === 'accounts') markPanelDirty(['accounts'])
-          else markPanelDirty(['durations'])
-        } else if (state.tab === 'accounts' && creditsChanged) markPanelDirty(['full'])
-        else markPanelDirty(['live'])
+        if (state.tab === 'live') {
+          if (hidden) panelGate.markRefresh()
+          markPanelDirty([sameRows ? 'durations' : 'live'])
+        } else if (state.tab === 'accounts' && creditsChanged) markPanelDirty(['accounts'])
+        else if (state.tab === 'usage' && usageChanged) markPanelDirty(['usage'])
       }
       break
     }
-    case 'tasks.progress':
-      state.taskProgress = msg.index + '/' + msg.total
-      markPanelDirty(['full'])
-      break
     case 'snapshot': {
-      if (String(msg.saved || '').startsWith('tasks.')) { state.tasksBusy = false; state.taskProgress = '' }
-      state.snap = msg.data
-      state.deviceTokenBusy = false
+      if (msg.saved === 'tasks.refresh' && state.taskRequest?.requestId === msg.requestId) state.taskRequest = null
+      const { logins = [], ...data } = msg.data
+      state.snap = data
+      syncLogins(logins, data.now)
+      if (!data.accounts.some(a => a.id === state.removing)) state.removing = ''
+      if (!data.accounts.some(a => a.id === state.confirmRemove)) state.confirmRemove = ''
       state.liveRevision = null
       finishDraft(msg)
       state.refreshingSite = ''
       const lim = msg.data && msg.data.settings ? msg.data.settings.liveLimit : undefined
       if (!state.liveLimitDirty && lim !== undefined) state.liveLimitDraft = String(lim)
-      state.startingLogin = false
       state.refreshing.clear()
-      state.togglingRouting.clear()
       state.clearingLog = false
       if (!state.draftRequests['prefs.save']) state.savingPrefs = false
       state.savingModels = false
@@ -3733,29 +3534,11 @@ kettu.onMessage((msg) => {
       if (!state.prefsDraft) state.prefsDraft = fresh
       else for (const key of Object.keys(fresh)) if (!state.prefsDirtyKeys.has(key)) state.prefsDraft[key] = fresh[key]
       if (!state.routingDirty) state.routingDraft = null
-      syncPolling()
-      // The snapshot only carries the secret-free LAN summary; fetch the full key + addresses
-      // for the Settings page when the key tail changed (or on first open).
-      const acc = msg.data && msg.data.access
-      if (acc) {
-        const tail = String(acc.keyTail || '')
-        const mismatch = !state.access || !state.access.key || (!!tail && !String(state.access.key).endsWith(tail))
-        // 0.5.0: also re-read the full access view when the fixed-address proxy state or the
-        // detected LAN IP changed (e.g. the companion restarted or the proxy started/stopped).
-        const fixedChanged = !!(state.access && acc.reverse && (!!acc.reverse.active !== !!(state.access.fixed && state.access.fixed.active)))
-        const ipChanged = !!(state.access && acc.lanIp && state.access.lanIp && acc.lanIp !== state.access.lanIp)
-        if (mismatch || state.accessKeyTail !== tail || fixedChanged || ipChanged) {
-          state.accessKeyTail = tail
-          state.accessRequested = true
-          post({ type: 'access.get' })
-        }
-      }
       markPanelDirty(['full'])
       break
     }
     case 'access': {
-      state.access = msg.data
-      state.accessKeyTail = String((msg.data && msg.data.keyTail) || '')
+      state.access = state.tab === 'settings' && state.accessShowKey ? msg.data : null
       finishDraft(msg)
       if (!state.draftRequests['access.save']) state.accessBusy = false
       markPanelDirty(['full'])
@@ -3769,49 +3552,20 @@ kettu.onMessage((msg) => {
       }
       break
     }
-    case 'login.started': {
-      state.startingLogin = false
-      if (!hidden) showToast(t('openedLogin'), 'ok')
-      markPanelDirty(['full'])
-      break
-    }
-    case 'login.pending': {
-      if (msg.id) state.polling.set(msg.id, 'waiting')
-      break
-    }
-    case 'login.done': {
-      if (msg.id) state.polling.delete(msg.id)
-      break
-    }
-    case 'login.error': {
-      if (msg.id) state.polling.delete(msg.id)
-      if (!hidden) showToast(msg.message || t('requestFailed'), 'error')
-      break
-    }
-    case 'login.gone':
-    case 'login.expired': {
-      state.polling.clear()
-      break
-    }
     case 'toast': {
       if (!state.draftRequests['access.save']) state.accessBusy = false
       if (!hidden) showToast(msg.message, msg.tone === 'ok' ? 'ok' : msg.tone === 'error' ? 'error' : '')
       break
     }
     case 'error': {
-      state.tasksBusy = false
-      state.taskProgress = ''
+      if (state.taskRequest?.requestId === msg.requestId) state.taskRequest = null
       for (const [type, req] of Object.entries(state.draftRequests)) {
         if (req.id !== msg.requestId) continue
         delete state.draftRequests[type]
-        if (type === 'account.import' || type === 'account.importPath') state.importBusy = false
-        if (type === 'account.importAuto') state.autoImportBusy = false
-        if (type === 'account.export') state.exportBusy = false
       }
       state.refreshingSite = ''
-      state.startingLogin = false
+      state.removing = ''
       state.refreshing.clear()
-      state.togglingRouting.clear()
       state.clearingLog = false
       if (!state.draftRequests['prefs.save']) state.savingPrefs = false
       state.savingModels = false
@@ -3846,11 +3600,22 @@ if (typeof kettu.onTheme === 'function') {
 
 function switchTab(tab) {
   if (tab === 'checkin') tab = 'tasks'
+  if (!PANEL_TABS.includes(tab)) return
+  state.confirmRemove = ''
+  if (state.tab === 'settings' && tab !== 'settings') {
+    document.getElementById('panel-settings').replaceChildren()
+    state.access = null
+    state.accessRequested = ''
+    state.accessShowKey = false
+  }
+  if (tab !== state.tab) {
+    document.documentElement.scrollTop = 0
+    state.taskMembers = ''
+  }
   state.tab = tab
   if (!state.snap) { renderBoot(); return }
   if (tab === 'live') panelGate.requestLivePoll()
   if (tab === 'accounts') requestAccountsAutoRefresh()
-  if (tab === 'tasks' && !state.tasksBusy) post({ type: 'tasks.refresh', force: false, includeTravel: true })
   render()
   const nav = document.getElementById('tabs'), button = document.getElementById('tab-' + tab)
   if (button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = button.offsetLeft + button.offsetWidth - nav.clientWidth + 12
@@ -3863,17 +3628,20 @@ for (const name of PANEL_TABS) {
 
 document.getElementById('refresh-btn').addEventListener('click', () => {
   if (!state.snap) { post({ type: 'hello' }); return }
-  if (state.snap.accounts.some((a) => !a.expired)) post({ type: 'refresh.run' })
+  if (state.snap.accounts.some(canRefresh)) post({ type: 'refresh.run' })
   else post({ type: 'snapshot' })
 })
 
 // The script does not know that a page opened, so the page speaks first.
 // Paint the chrome and a loading placeholder immediately, before the snapshot arrives.
 if (typeof location !== 'undefined' && /[?&]tab=checkin(?:&|$)/.test(location.search)) state.tab = 'tasks'
-applyPanelTheme()
-renderBoot()
-post({ type: 'hello' })
-requestAccountsAutoRefresh()
+function openPanel() {
+  applyPanelTheme()
+  state.themeDirty = false
+  renderBoot()
+  post({ type: 'hello' })
+  requestAccountsAutoRefresh()
+}
 
 // A page may miss broadcasts while closed; live polling only runs while visible.
 let livePollTimer = null
@@ -3892,17 +3660,23 @@ function onPanelVisibilityChange() {
   if (panelGate.isHidden()) {
     panelGate.onHidden()
     stopLivePollTimer()
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+    syncPolling()
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null }
     return
   }
   // Apply the latest hidden update once, then at most one refresh (live tab / missed pushes).
+  startLivePollTimer()
+  if (!state.snap) { openPanel(); return }
+  document.getElementById('toast').hidden = true
   if (state.themeDirty) { state.themeDirty = false; applyPanelTheme() }
   panelGate.onVisible()
   syncPolling()
-  startLivePollTimer()
   if (state.tab === 'accounts') requestAccountsAutoRefresh()
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', onPanelVisibilityChange)
 }
-if (!panelGate.isHidden()) startLivePollTimer()
+if (!panelGate.isHidden()) {
+  openPanel()
+  startLivePollTimer()
+}
