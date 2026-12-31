@@ -14,10 +14,10 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   // The full panel is the left sidebar page; the session side pane is its own dedicated view.
   const panel = ext.views.find((v) => v.id === 'panel')
   assert.equal(panel.kind, 'custom')
-  assert.equal(panel.pane, undefined, 'panel stays the sidebar.page view, not a pane')
+  assert.equal(panel.pane, true, 'open action can target the sidebar panel')
   assert.equal(panel.page, undefined)
   assert.ok(existsSync(new URL('../' + panel.entry.replace('./', ''), import.meta.url)))
-  const pane = ext.views.find((v) => v.pane === true)
+  const pane = ext.views.find((v) => v.id === 'live-usage' && v.pane === true)
   assert.ok(pane, 'a pane view exists for the session side panel')
   assert.equal(pane.id, 'live-usage')
   assert.equal(pane.kind, 'custom')
@@ -36,7 +36,7 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   assert.ok(ext.views.some((v) => v.id === 'live-usage-overview' && v.kind === 'list'))
   assert.equal(sidebar.id, 'workbuddy')
   assert.deepEqual(ext.tools.map((t) => t.name).sort(), ['accounts', 'checkin', 'status'])
-  for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.workbuddy.cn', 'www.codebuddy.cn']) {
+  for (const host of ['copilot.tencent.com', 'www.workbuddy.ai', 'www.codebuddy.cn']) {
     assert.ok(ext.permissions.includes('network:' + host), 'missing network permission for ' + host)
   }
   assert.ok(ext.permissions.includes('providers.register'))
@@ -44,7 +44,7 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
   assert.ok(ext.permissions.includes('tools'))
   assert.ok(ext.permissions.includes('network.listen'))
   assert.ok(ext.permissions.includes('network.custom'))
-  assert.ok(ext.permissions.includes('network:*'), 'network:* allows official underscore monitor headers')
+  assert.ok(!ext.permissions.includes('network:*') && !ext.permissions.includes('network:www.workbuddy.cn'))
   assert.equal(ext.background.start, true)
   // The relay origin stays a visible url setting: Kettu allows the loopback provider only
   // after the user saves it once, and a visible pre-filled field makes that a single click.

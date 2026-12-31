@@ -40,7 +40,7 @@ function assertSlotShape(item, lang) {
 }
 
 test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds system.clipboard for LAN access copies', () => {
-  assert.equal(manifest.version, '0.5.15')
+  assert.equal(manifest.version, '0.5.21')
   const slots = ext.slots || []
   const item = slots.find((s) => s.slot === 'statusbar.item')
   assert.ok(item, 'statusbar.item slot declared')
@@ -57,13 +57,11 @@ test('0.4.25 manifest declares the statusbar.item credits slot; 0.4.25 adds syst
   assert.equal(new Set(ids).size, ids.length)
   const sidebar = slots.find((s) => s.slot === 'sidebar.page')
   assert.ok(sidebar && sidebar.id === 'workbuddy' && sidebar.view === 'panel')
-  // slot.item needs no permission: the permission list is exactly what 0.4.15 shipped.
+  // slot.item needs no permission: keep only the exact service hosts and capabilities in use.
   assert.deepEqual(ext.permissions, [
     'network:copilot.tencent.com',
     'network:www.workbuddy.ai',
-    'network:www.workbuddy.cn',
     'network:www.codebuddy.cn',
-    'network:*',
     'network.listen',
     'network.custom',
     'background',

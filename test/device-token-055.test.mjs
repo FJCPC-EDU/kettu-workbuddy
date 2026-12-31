@@ -137,3 +137,17 @@ test('a WorkBuddy browser proof stays with its issuing login and expires without
   for (const r of p.requests.slice(before)) assert.equal(r.init.headers['X-Device-Token'], undefined)
   assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.notifications, p.nativeSent]), /fixture-private-proof|old-\w+-proof/)
 })
+
+for (const status of [401, 429]) test('device checks stop a turn without a refresh or alternate account on HTTP ' + status, async () => {
+  const accounts = [1, 2].map(i => makeAccount({ id: 'a' + i, uid: 'uid' + i, expires: now + 3600000 }))
+  const p = await boot(metadata, { storage: storageWithAccounts(accounts), prefs: { registerProviders: false },
+    open: async () => ({ status, handle: 'check', headers: { 'www-authenticate': 'Bearer error="invalid_token"' } }),
+    read: async () => ({ data: JSON.stringify({ error: { code: 'device_verification_required', message: 'fixture-private-refusal' } }), done: true }) })
+  const [answer] = await p.emit('network.request', chat)
+  assert.equal(answer.status, status)
+  assert.match(answer.body, /设备验证/)
+  assert.doesNotMatch(answer.body, /fixture-private-/)
+  assert.equal(p.requests.filter(r => r.open).length, 1)
+  assert.equal(p.requests.some(r => r.url.includes('/token/refresh')), false)
+  assertNoPrivateAccess(p)
+})

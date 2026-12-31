@@ -69,7 +69,7 @@ async function wbSidebarUsage() {
   const accountPromise = wbListAccounts()
   const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
   const prefs = wbNormalizePrefs(storedPrefs)
-  const accounts = rawAccounts.map((a) => ({ id: a.id, name: wbDisplayName(a), site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !wbAccessValid(a), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const accounts = rawAccounts.map((a) => ({ id: a.id, name: wbDisplayName(a, rawAccounts), needsLogin: !wbCanAuthorize(a), site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !wbAccessValid(a), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
   const credit = wbCreditCurrent()
   const stats = credit.metrics
   const active = rows.filter((r) => r.state === 'running' && !wbLiveDiagnostic(r) && wbDay(r.startedAt) === day)
@@ -104,7 +104,7 @@ async function wbSidebarUsage() {
     version: WB_VERSION,
     now: Date.now(),
     day: day,
-    forward: wbForwardPublic(),
+    forward: wbForwardPublic(rawAccounts),
     accounts: accounts,
     creditUsage: { total: credit.total, estimated: credit.estimated, count: credit.count },
     live: live,
@@ -152,7 +152,7 @@ async function wbBuildSnapshot() {
   }
   const accounts = rawAccounts.map((a) => {
     const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
-    return Object.assign(wbPublicAccount(a), {
+    return Object.assign(wbPublicAccount(a, rawAccounts), {
       routingEnabled: wbRouteAccountEnabled(settings.routing, a.id),
       routingBlocks: blocksByAccount[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
@@ -163,7 +163,7 @@ async function wbBuildSnapshot() {
   const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
-  const job = wbJob ? wbPublicJob(wbJob) : savedJob || null
+  const job = wbPublicJob(wbJob || savedJob)
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
@@ -172,7 +172,7 @@ async function wbBuildSnapshot() {
     version: WB_VERSION,
     now: now,
     busy: !!(wbJob && wbJob.state === 'running'),
-    forward: wbForwardPublic(),
+    forward: wbForwardPublic(rawAccounts),
     live: wbLivePageRows(live, WB_LIVE_SNAPSHOT_MAX_BYTES),
     liveLimit: wbLiveLimit(),
     creditUsage: creditUsage,
@@ -181,7 +181,9 @@ async function wbBuildSnapshot() {
     accounts: accounts,
     logins: logins,
     job: job,
-    log: log,
+    log: log.map(row => ({ at: Number(row.at) || 0, level: ['warn', 'error', 'ok'].includes(row.level) ? row.level : 'info',
+      text: wbScrubText(wbAccessScrub(wbLiveRedact(row.text, rawAccounts))),
+      accountName: wbScrubText(wbLiveRedact(row.accountName, rawAccounts)), accountId: row.accountId })),
     providers: providers,
     tasks: wbTasksPublic(tasksState, rawAccounts),
     workbuddyStatus,
@@ -481,7 +483,7 @@ async function wbHandleUiMessage(message, frame) {
     const net = await wbNativeRefreshNet(true)
     const data = await wbBuildSnapshot()
     const detected = !!net.primary
-    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({ type: 'access', data: wbAccessSummary(await wbReadSettings()) })
     await reply({
       type: 'toast',
       tone: detected ? 'ok' : 'error',
@@ -525,11 +527,10 @@ async function wbHandleUiMessage(message, frame) {
     if (patch.key !== undefined && patch.key !== prev.access.key) await wbLog('已更新局域网访问密钥', 'info')
     if (patch.lanIp !== undefined && patch.lanIp !== prev.access.lanIp) await wbLog(patch.lanIp ? '已更新本机局域网 IP：' + patch.lanIp : '已清除本机局域网 IP', 'info')
     if (patch.lan !== undefined && patch.lan !== prev.access.lan && patch.key === undefined) await wbLog('局域网访问偏好已' + (patch.lan ? '开启' : '关闭') + '（还需在插件页打开 Allow from your local network）', 'info')
-    await reply({ type: 'access', saved: 'access.save', data: wbAccessInfo(await wbReadSettings()) })
     // Re-plan the fixed-address proxy: binding only the LAN interface while LAN access is on,
     // stopping it and returning to 127.0.0.1 only when LAN access is off.
     await wbReverseSync(await wbReadSettings())
-    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({ type: 'access', saved: 'access.save', data: wbAccessSummary(await wbReadSettings()) })
     const data = await wbBuildSnapshot()
     await reply({ type: 'snapshot', data: data })
     await wbUpdateStatus(data)
@@ -539,7 +540,7 @@ async function wbHandleUiMessage(message, frame) {
     const key = await wbAccessKeyGenerate()
     await wbSaveAccess({ key: key })
     await wbLog('已重新生成局域网访问密钥（旧密钥立即失效）', 'info')
-    await reply({ type: 'access', data: wbAccessInfo(await wbReadSettings()) })
+    await reply({ type: 'access', data: wbAccessSummary(await wbReadSettings()) })
     await reply({ type: 'toast', tone: 'ok', message: '已重新生成密钥，旧密钥已失效' })
     const data = await wbBuildSnapshot()
     await reply({ type: 'snapshot', data: data })

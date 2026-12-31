@@ -15,7 +15,7 @@ const privateText = /(?:[a-z]:[/\\]+users[/\\]+|\/(?:users|home)\/[^\s/]+\/|\b[A
 const removed = /(?:\/(?:v\d+\/report|v2\/as\/conversations|billing\/ide\/trial)(?=[\s/?'"`])|growthEvent|\b(?:wbBuildEvents?|wbChannel|wbCampaignRun|wbPerformAction|wbSendReports|wbActivateIntlTrial|agent_task_completed|chat_request_send|run_tasks|task_list)\b|['"]tasks\.(?:run|poll|list)['"])/
 const signatures = ['4d5a', '7f454c46', 'feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe']
 const binary = /^(.+\/)?(?:[^/]*\.(?:exe|dll|so|dylib|o|obj|a|pdb|zip|log|prof|test|wasm)|(?:tmp|node_modules|bin|\.cache)\/.*)$/i
-const approvedImage = /^(?:assets\/icon\.png|\.kettu\/screenshots\/(?:accounts|usage|dark|live|live-mobile|models|mobile|settings)\.png)$/
+const approvedImage = /^(?:assets\/icon\.png|\.kettu\/screenshots\/(?:accounts|checkin|usage|dark|live|live-mobile|models|mobile|settings)\.png)$/
 const approvedText = /^(?:\.(?:gitattributes|gitignore)|\.kettu\/listing\.json|(?:AGENTS|CHANGELOG|README|THIRD_PARTY_NOTICES)\.md|LICENSE|(?:plugin|package)\.json|assets\/icon\.svg|native\/(?:[^/]+\/)*[^/]+\.(?:go|mod)|scripts\/[\w.-]+\.(?:mjs|json)|sh\.kettu\/(?:icon\.svg|ui\/[\w.-]+\.(?:js|css|html))|src\/[\w.-]+\.js|test\/[\w.-]+\.mjs)$/
 const auditFile = 'scripts/audit-public.mjs'
 const negativeTests = 'test/public-snapshot.test.mjs'

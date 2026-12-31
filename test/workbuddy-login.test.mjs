@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apiResponse, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { apiResponse, fakeJwt, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const now = Date.parse('2026-12-30T08:00:00+08:00')
 const legacy = { id: 'wb_legacy', site: 'workbuddy', uid: 'uid-legacy', name: 'CodeBuddy · legacy',
@@ -381,4 +381,64 @@ test('panel retains the target after a transient error and confirms the correct 
   assert.deepEqual(snap.data.logins, [])
   assert.deepEqual(p.store.get('account-index'), [legacy.id])
   assert.equal(p.opened.length, 1)
+})
+
+for (const [label, replacement] of [
+  ['different UID', { uid: 'unrelated-principal' }],
+  ['different site', { site: 'workbuddy-ai' }],
+  ['different organization', { enterpriseId: 'another-team' }],
+  ['API key', { accessToken: 'ck_fixture_only' }],
+]) test('renewal rejects a ' + label + ' before any business call', async () => {
+  const a = makeAccount({ uid: 'fixture-person', source: 'workbuddy', expires: now - 1, refreshExpiresAt: now + 60000 })
+  const p = await boot({ accounts: [a], prefs: { registerProviders: false }, answer: path =>
+    path.endsWith('/token/refresh') ? apiResponse({ ...grant, ...replacement }) : null })
+  assert.equal((await chat(p)).status, 502)
+  assert.equal(p.requests.length, 1)
+  assert.ok(p.requests[0].url.endsWith('/token/refresh'))
+  assert.equal(p.store.get('account:' + a.id).access, a.access)
+  assert.equal(p.store.get('account:' + a.id).refresh, a.refresh)
+  assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.store.get('log')]), /fixture-browser-|unrelated-principal|another-team|ck_fixture_only/)
+})
+
+test('renewal uses the earlier access and refresh expiry separately and retires stale proof', async () => {
+  const a = makeAccount({ uid: 'fixture-person', expires: now - 1, refreshExpiresAt: now + 60000,
+    deviceToken: 'legacy-synthetic-proof', deviceTokenExpiresAt: now + 3600000 })
+  const token = { accessToken: fakeJwt({ exp: now / 1000 + 1800 }), expiresIn: 7200,
+    refreshToken: fakeJwt({ exp: now / 1000 + 900 }), refreshExpiresIn: 86400 }
+  const p = await boot({ accounts: [a], prefs: { registerProviders: false }, answer: path =>
+    path.endsWith('/token/refresh') ? apiResponse(token) : null })
+  assert.equal((await chat(p)).status, 200)
+  const fresh = p.store.get('account:' + a.id)
+  assert.equal(fresh.expires, now + 1800000)
+  assert.equal(fresh.refreshExpiresAt, now + 900000)
+  assert.equal(fresh.deviceToken, undefined)
+  assert.ok(p.requests.every(r => r.init.headers['X-Device-Token'] === undefined))
+  assert.equal(p.requests.filter(r => r.url.endsWith('/token/refresh')).length, 1)
+})
+
+test('old identity preferences and device metadata alone cannot sign in or start jobs', async () => {
+  const rows = ['desktop', 'cli'].map((identity, i) => ({ id: 'unverified' + i, uid: 'fixture-' + i, site: 'workbuddy', identity,
+    deviceToken: 'fixture-private-device', deviceTokenExpiresAt: now + 7200000, expires: now + 3600000, expired: false }))
+  const p = await boot({ accounts: rows })
+  p.clock.now += 66 * 60000
+  await p.emit('background.wake')
+  await p.sendFromPanel({ type: 'tasks.sweep', mode: 'acceptAndClaim' })
+  assert.equal((await chat(p)).status, 503)
+  assert.ok((await snapshot(p)).accounts.every(a => a.needsLogin && !a.hasRefresh))
+  assert.deepEqual(p.requests, [])
+  for (const a of rows) assert.deepEqual(p.store.get('account:' + a.id), a)
+})
+
+test('account names, saved logs, relay status and task summaries cannot expose another login', async () => {
+  const first = makeAccount({ id: 'fixture-1', uid: 'fixture-1', access: 'private-foreign-access', deviceToken: 'private-foreign-proof' })
+  const second = makeAccount({ id: 'fixture-2', uid: 'fixture-2', name: first.access + ' ' + first.deviceToken,
+    access: 'another-access', credits: { total: 70, at: now, token: first.access } })
+  const p = await boot({ accounts: [second, first], storage: { log: [{ at: now, level: 'info', text: first.access,
+    accountName: first.deviceToken, raw: 'private-foreign-response' }] } })
+  await chat(p)
+  await p.waitFor(() => p.finishes.length)
+  const s = await snapshot(p)
+  const usage = await p.sendFromPanel({ type: 'usage.poll' }, m => m.type === 'usage')
+  assert.ok(s.log.some(l => l.at === now))
+  assert.doesNotMatch(JSON.stringify([s, usage, await p.exports.accounts(), await p.exports.status(), p.store.get('forward-live')]), /private-foreign-/)
 })

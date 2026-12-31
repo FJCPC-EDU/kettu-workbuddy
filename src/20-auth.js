@@ -164,9 +164,9 @@ function wbCanAuthorize(a) {
   return wbAccessValid(a) || wbRefreshable(a)
 }
 
-function wbDisplayName(a) {
+function wbDisplayName(a, accounts) {
   if (!wbWorkBuddyGrant(a) && a.source && !wbIsKeyAccount(a)) return 'WorkBuddy · ' + wbTail(a.uid || a.id, 6)
-  return wbScrubText(a.name || 'WorkBuddy', a)
+  return wbScrubText(wbLiveRedact(a.name || 'WorkBuddy', accounts || wbLiveAccountsCache || [a]), a)
 }
 
 /** An instant in ms from seconds, milliseconds, numeric text or an ISO date; 0 if unreadable. */
@@ -187,8 +187,10 @@ function wbAuthTime(value) {
 }
 
 async function wbMergeToken(account, got) {
-  if (!wbCredential(got.accessToken) || (got.refreshToken && !wbCredential(got.refreshToken)) ||
-      (got.tokenType && !/^bearer$/i.test(got.tokenType)) || (got.uid && account.uid && String(got.uid) !== account.uid)) {
+  if (!wbCredential(got.accessToken) || /^(ck_|pt_|sk-)/.test(got.accessToken) ||
+      (got.refreshToken && !wbCredential(got.refreshToken)) || (got.tokenType && !/^bearer$/i.test(got.tokenType)) ||
+      (got.site != null && got.site !== account.site) || (got.uid != null && account.uid && String(got.uid) !== account.uid) ||
+      (account.id && got.enterpriseId != null && got.enterpriseId !== (account.enterpriseId || ''))) {
     throw wbErr('WorkBuddy 授权信息不完整或账号不匹配，请重新登录', { status: 502 })
   }
   const next = Object.assign({}, account)
@@ -213,14 +215,10 @@ async function wbMergeToken(account, got) {
   else if (Number(got.expiresIn) > 0) next.expires = now + Number(got.expiresIn) * 1000
   if (refreshExpiresAt) next.refreshExpiresAt = refreshExpiresAt
   else if (Number(got.refreshExpiresIn) > 0) next.refreshExpiresAt = now + Number(got.refreshExpiresIn) * 1000
-  else if (got.refreshToken) {
-    // A new refresh token whose end the answer does not name ends when its own claims say; never keep the old one's end.
-    const claims = await wbJwtClaims(got.refreshToken)
-    const exp = Number(claims && claims.exp)
-    if (exp > 0) next.refreshExpiresAt = exp * 1000
-    else delete next.refreshExpiresAt
-  // A shorter explicit expiry always wins, including a past JWT expiry.
-  if (exp > 0) next.expires = Math.min(next.expires || Infinity, exp * 1000)
+  else if (got.refreshToken) delete next.refreshExpiresAt
+  if (got.refreshToken) {
+    const exp = Number((await wbJwtClaims(got.refreshToken))?.exp)
+    if (exp > 0) next.refreshExpiresAt = Math.min(next.refreshExpiresAt || Infinity, exp * 1000)
   }
   // Remember how long the access token was minted to live, for the ahead-renewal rule (long-lived
   // browser sign-ins: renew with 10 days left, or once a day old; magpie README "Signing in").
@@ -231,6 +229,8 @@ async function wbMergeToken(account, got) {
     if (exp > 0) next.expires = exp * 1000
     else if (next.access !== account.access) delete next.expires
   }
+  // An earlier access-token expiry wins. A refresh token has its own lifetime.
+  if (exp > 0) next.expires = Math.min(next.expires, exp * 1000)
   if (!(next.expires > now) || !Number.isFinite(next.expires)) throw wbErr('WorkBuddy 未返回有效登录期限，请重新登录', { status: 502 })
   if (iat > 0 && exp > iat) next.accessLifeMs = (exp - iat) * 1000
   else if (Number(got.expiresIn) > 0) next.accessLifeMs = Number(got.expiresIn) * 1000
@@ -385,7 +385,17 @@ async function wbEnsureFresh(account, opts) {
       // Merge onto the latest stored copy so fields saved meanwhile (credits, check-in) are kept.
       const next = await wbUpdateAccount(current.id, async (latest) => {
         if (!wbSameCredentials(latest, current) || latest.expired) return false
-        Object.assign(latest, await wbMergeToken(latest, got), { expired: false, lastError: '', updatedAt: Date.now() })
+        const merged = await wbMergeToken(latest, got)
+        // A successful renewal can upgrade an old browser login. Never promote
+        // a previously cached desktop proof along with it.
+        if (latest.source !== 'workbuddy' && got.deviceToken === undefined && got.device_token === undefined) {
+          delete merged.deviceToken
+          delete merged.deviceTokenExpiresAt
+        }
+        for (const key of ['refreshExpiresAt', 'accessLifeMs', 'deviceToken', 'deviceTokenExpiresAt']) {
+          if (!(key in merged)) delete latest[key]
+        }
+        Object.assign(latest, merged, { source: 'workbuddy', expired: false, lastError: '', updatedAt: Date.now() })
         for (const key of ['expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt']) delete latest[key]
       })
       if (!next) throw wbErr('账号已移除或无法保存续期结果', { status: 502, accountWriteFailed: true })
@@ -448,7 +458,8 @@ const wbLoginBusy = new Map()
 const wbLoginStarts = new Map()
 
 function wbVerificationError(env) {
-  const why = String(env.msg || env.message || env.error?.message || env.error?.code || '')
+  const why = [env.msg, env.message, env.error_description, env.error?.message, env.error?.code,
+    typeof env.error === 'string' ? env.error : ''].filter(Boolean).join(' ')
   return /device[ _-]?(token|proof|verification|check)|设备(校验|验证|令牌)/i.test(why)
     ? '需要 WorkBuddy 官方设备验证，插件无法代办，请在官方客户端完成' : ''
 }
@@ -786,10 +797,11 @@ async function wbRequest(account, method, path, options = {}) {
       await wbMarkExpired(a, reason)
       throw wbErr('登录已被撤销，请重新登录', { status: 401, code, signInGone: true })
     }
-    if (status === 401 || code === 12153) {
-      const label = wbVerificationError(env) || (catalog ? '模型目录不可用' : billing ? '余额查询鉴权失败' : checkin ? '签到鉴权失败' : '任务鉴权失败')
+    const verification = wbVerificationError(env)
+    if (status === 401 || code === 12153 || (verification && (status >= 400 || code || env.error))) {
+      const label = verification || (catalog ? '模型目录不可用' : billing ? '余额查询鉴权失败' : checkin ? '签到鉴权失败' : '任务鉴权失败')
       throw wbErr(label + '（HTTP ' + status + (code ? '，code ' + code : '') + '）', {
-        status, code, taskAuthRefusal: !catalog && !billing, billingAuthRefusal: !!billing, catalogAuthRefusal: !!catalog,
+        status, code, verification: !!verification, taskAuthRefusal: !catalog && !billing, billingAuthRefusal: !!billing, catalogAuthRefusal: !!catalog,
       })
     }
     if (status === 429 && method === 'GET' && !options.noRetry && attempt < 2) {

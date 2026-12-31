@@ -3,33 +3,21 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.15"
+const version = "0.5.21"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
 const maxLineBytes = 1024 * 1024
-
-// maxImportBytes bounds an explicitly selected account backup.
-const maxImportBytes = 2 * 1024 * 1024
-
-// maxExportBytes bounds the account JSON accepted by `exportWrite`.
-const maxExportBytes = 512 * 1024
 
 type app struct {
 	mu       sync.Mutex
@@ -126,22 +114,8 @@ func (a *app) handle(req protocol.Request) {
 		a.startReverse(req)
 	case "reversestop":
 		a.stopReverse(req)
-	case "importread":
-		res, err := importRead(req.Path, req.MaxBytes)
-		if err != nil {
-			a.reply(req.ID, false, nil, err.Error())
-			return
-		}
-		a.reply(req.ID, true, res, "")
-	case "exportwrite":
-		res, err := exportWrite(req.Name, req.Data, req.MaxBytes)
-		if err != nil {
-			a.reply(req.ID, false, nil, err.Error())
-			return
-		}
-		a.reply(req.ID, true, res, "")
 	case "workbuddystatus", "devicetokenstatus":
-		if req.Path != "" || req.Name != "" {
+		if req != (protocol.Request{Type: req.Type, ID: req.ID}) {
 			a.reply(req.ID, false, nil, "installation status accepts no path or client override")
 			return
 		}
@@ -330,174 +304,4 @@ func (a *app) stopReverse(req protocol.Request) {
 	if req.ID != "" && protocol.CanonicalType(req.Type) == "reversestop" {
 		a.reply(req.ID, true, map[string]any{"stopped": true}, "")
 	}
-}
-
-// importRead accepts only the plugin's own named JSON backups. Reject unrelated
-// file names before opening anything and never return partial or binary data.
-func importRead(rawPath string, maxBytes int) (protocol.ImportResult, error) {
-	path := filepath.FromSlash(strings.TrimSpace(rawPath))
-	name := filepath.Base(path)
-	if !validExportName(name) || filepath.Clean(path) != path || !plainDirectory(filepath.Dir(path)) {
-		return protocol.ImportResult{}, errors.New("select a local workbuddy-accounts backup")
-	}
-	f, err := openPlainFile(path)
-	if err != nil {
-		return protocol.ImportResult{}, errors.New("cannot open account backup")
-	}
-	defer f.Close()
-	limit := clampInt(maxBytes, 1, maxImportBytes, maxImportBytes)
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil || len(data) > limit {
-		return protocol.ImportResult{}, errors.New("account backup unreadable or too large")
-	}
-	var backup struct {
-		Format   string
-		Version  int
-		Accounts []struct{ Site string }
-	}
-	if !utf8.Valid(data) || json.Unmarshal(data, &backup) != nil || backup.Format != "workbuddy-accounts" ||
-		backup.Version != 1 || backup.Accounts == nil {
-		return protocol.ImportResult{}, errors.New("invalid WorkBuddy plugin backup")
-	}
-	for _, row := range backup.Accounts {
-		if row.Site != "workbuddy" && row.Site != "workbuddy-ai" {
-			return protocol.ImportResult{}, errors.New("unexpected backup account type")
-		}
-	}
-	return protocol.ImportResult{Path: path, Name: name, Size: len(data), Text: string(data)}, nil
-}
-
-// exportWrite writes an account export JSON file under the user's Downloads directory.
-// The data is bounded, must be valid UTF-8 JSON, and is never logged.
-func exportWrite(name, data string, maxBytes int) (protocol.ExportWriteResult, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return protocol.ExportWriteResult{}, errors.New("cannot determine user home directory")
-	}
-	return exportWriteAt(home, name, data, maxBytes)
-}
-
-// exportWriteAt is the testable core of exportWrite for a given home directory.
-func exportWriteAt(home, name, data string, maxBytes int) (protocol.ExportWriteResult, error) {
-	limit := maxExportBytes
-	if maxBytes > 0 && maxBytes < limit {
-		limit = maxBytes
-	}
-	if len(data) == 0 {
-		return protocol.ExportWriteResult{}, errors.New("export data is empty")
-	}
-	if len(data) > limit {
-		return protocol.ExportWriteResult{}, fmt.Errorf("export data is too large (max %d bytes)", limit)
-	}
-	if !utf8.ValidString(data) {
-		return protocol.ExportWriteResult{}, errors.New("export data is not valid UTF-8")
-	}
-	if !json.Valid([]byte(data)) {
-		return protocol.ExportWriteResult{}, errors.New("export data is not valid JSON")
-	}
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return protocol.ExportWriteResult{}, errors.New("home directory is required")
-	}
-	dir, err := filepath.Abs(filepath.Join(home, "Downloads"))
-	if err != nil {
-		return protocol.ExportWriteResult{}, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return protocol.ExportWriteResult{}, fmt.Errorf("cannot create Downloads directory: %w", err)
-	}
-	baseName, err := exportFileName(name)
-	if err != nil {
-		return protocol.ExportWriteResult{}, err
-	}
-	target, err := uniqueExportPath(dir, baseName)
-	if err != nil {
-		return protocol.ExportWriteResult{}, err
-	}
-	if filepath.Clean(filepath.Dir(target)) != filepath.Clean(dir) {
-		return protocol.ExportWriteResult{}, errors.New("invalid export path")
-	}
-	tmp, err := os.CreateTemp(dir, ".workbuddy-accounts-*.tmp")
-	if err != nil {
-		return protocol.ExportWriteResult{}, fmt.Errorf("cannot create export file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
-	if _, err := io.WriteString(tmp, data); err != nil {
-		cleanup()
-		return protocol.ExportWriteResult{}, fmt.Errorf("cannot write export file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return protocol.ExportWriteResult{}, fmt.Errorf("cannot close export file: %w", err)
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
-		return protocol.ExportWriteResult{}, fmt.Errorf("cannot save export file: %w", err)
-	}
-	return protocol.ExportWriteResult{Path: target, Name: filepath.Base(target), Bytes: len(data)}, nil
-}
-
-const exportNamePrefix = "workbuddy-accounts-"
-
-func exportFileName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		stamp := time.Now().In(time.FixedZone("CST", 8*3600)).Format("20060102-150405")
-		name = exportNamePrefix + stamp + ".json"
-	}
-	if !validExportName(name) {
-		return "", errors.New("export name must be workbuddy-accounts-YYYYMMDD-HHmmss.json")
-	}
-	return name, nil
-}
-
-func validExportName(name string) bool {
-	if name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
-		return false
-	}
-	if !strings.HasPrefix(name, exportNamePrefix) || !strings.HasSuffix(name, ".json") {
-		return false
-	}
-	stem := strings.TrimSuffix(strings.TrimPrefix(name, exportNamePrefix), ".json")
-	parts := strings.Split(stem, "-")
-	if len(parts) != 2 && len(parts) != 3 {
-		return false
-	}
-	if len(parts[0]) != 8 || !allDigits(parts[0]) || len(parts[1]) != 6 || !allDigits(parts[1]) {
-		return false
-	}
-	if len(parts) == 3 && (len(parts[2]) < 1 || len(parts[2]) > 2 || !allDigits(parts[2])) {
-		return false
-	}
-	return true
-}
-
-func allDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func uniqueExportPath(dir, baseName string) (string, error) {
-	stem := strings.TrimSuffix(baseName, ".json")
-	for i := 1; i <= 99; i++ {
-		name := baseName
-		if i > 1 {
-			name = fmt.Sprintf("%s-%d.json", stem, i)
-		}
-		target := filepath.Join(dir, name)
-		if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
-			return target, nil
-		} else if err != nil {
-			return "", err
-		}
-	}
-	return "", errors.New("too many exports with the same name; try again in a second")
 }

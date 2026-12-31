@@ -16,6 +16,15 @@ import (
 // dependencies are layout markers, never libraries or programs for us to run.
 type fileVersion [4]uint16
 
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseVersionDir(name string) (fileVersion, bool) {
 	var v fileVersion
 	parts := strings.Split(name, ".")

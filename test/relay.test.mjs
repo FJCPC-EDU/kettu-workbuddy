@@ -120,9 +120,9 @@ test('/v1/images/generations maps OpenAI arguments to the WorkBuddy body and res
   assert.equal(live.credits, 5.71)
 })
 
-for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read']) test(`image URL conversion handles ${outcome} without losing the result`, async () => {
+for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read', 'external origin']) test(`image URL conversion handles ${outcome} without losing the result`, async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGMQXQUAANcAwOtnkRgAAAAASUVORK5CYII=', 'base64')
-  const url = 'https://images.example/fixture.png'
+  const url = outcome === 'external origin' ? 'https://images.example/fixture.png' : 'https://copilot.tencent.com/fixture.png'
   const chunks = outcome === 'over budget' ? [Buffer.alloc(400000), Buffer.alloc(400000)].map((b) => b.toString('base64'))
     : [png.subarray(0, 10).toString('base64'), outcome === 'invalid' ? 'not-base64!' : png.subarray(10).toString('base64')]
   let reads = 0
@@ -141,7 +141,8 @@ for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read']) t
   const [response] = await p.emit('network.request', { id: 'fixture-png', method: 'POST', path: '/v1/images/generations', body: JSON.stringify({ model: 'hunyuan-image-alpha', prompt: 'Fixture PNG', response_format: 'b64_json' }) })
   assert.equal(response.status, 200, response.body)
   const body = JSON.parse(response.body)
-  assert.equal(reads, 2)
+  assert.equal(reads, outcome === 'external origin' ? 0 : 2)
+  if (outcome === 'external origin') assert.ok(!p.requests.some(r => r.url === url))
   if (outcome === 'padded PNG') {
     assert.deepEqual(Buffer.from(body.data[0].b64_json, 'base64'), png)
     assert.equal(body.data[0].url, undefined)
@@ -531,11 +532,18 @@ test('/v1/messages forwards the body as-is to /v1/messages for China Claude mode
   assert.equal(writeText(p), native)
 })
 
-test('/v1/messages refuses non-Claude models and the international build with a chat hint', async () => {
-  const p = await boot({ accounts: [makeAccount({ site: 'workbuddy' })], prefs: { registerProviders: false } })
+test('/v1/messages translates domestic Chat models and refuses the unsupported international build', async () => {
+  let url
+  const p = await boot({ accounts: [makeAccount()], prefs: { registerProviders: false },
+    open: async target => { url = target; return { status: 200, handle: 'message' } },
+    read: async () => ({ data: 'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', done: true }) })
   const [glm] = await p.emit('network.request', { id: 'm1', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'glm-5.3', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) })
-  assert.equal(glm.status, 400)
-  assert.ok(JSON.parse(glm.body).error.message.includes('/v1/chat/completions'))
+  assert.equal(glm.status, 200)
+  assert.equal(url, 'https://copilot.tencent.com/v2/chat/completions')
+  await p.waitFor(() => p.finishes.some(f => f.handle === 'm1'))
+  const message = JSON.parse(p.writes.filter(w => w.handle === 'm1').map(w => w.data).join(''))
+  assert.deepEqual(message.content, [{ type: 'text', text: 'hi' }])
+  assert.equal(message.stop_reason, 'end_turn')
   const q = await boot({ accounts: [makeAccount({ site: 'workbuddy-ai', id: 'wb_ai' })], prefs: { registerProviders: false } })
   const [intl] = await q.emit('network.request', { id: 'm2', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'workbuddy-ai:claude-opus-5.5', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) })
   assert.equal(intl.status, 400)

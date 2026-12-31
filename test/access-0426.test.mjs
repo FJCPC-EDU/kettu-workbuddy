@@ -181,8 +181,10 @@ test('fixed /workbuddy path never leaks the listener secret or user key into log
   assert.ok(!rest.includes(key))
   const logs = JSON.stringify(p.store.get('log') || [])
   assert.ok(!logs.includes('secret-relay-token'))
-  // A LAN copy uses the real IP and the fixed path.
+  // A LAN IP must not yield a remote model URL. Local keyed URLs remain available.
   const before = p.clipboard.length
-  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, (m) => m.type === 'toast')
-  assert.equal(p.clipboard[before], 'http://192.168.77.9:53111/secret-relay-token/workbuddy/v1')
+  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, m => m.type === 'error')
+  assert.equal(p.clipboard.length, before)
+  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'loopback' }, m => m.type === 'toast')
+  assert.equal(p.clipboard[before], 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1')
 })

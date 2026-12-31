@@ -172,7 +172,7 @@ test('when the pinned port frees later, the listener moves back and providers re
   assert.equal(snap.data.providers.workbuddy.relayConflict, false)
 })
 
-test('later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
+test('first bind and later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
   let requested = 0
   const plugin = loadPlugin({
     settings: { relay_origin: 'http://127.0.0.1:65502/' },
@@ -182,7 +182,7 @@ test('later checks honor the effective relay_origin setting (trailing slash or a
     },
   })
   await plugin.waitFor(() => plugin.providers.has('cn'))
-  assert.equal(requested, 57675, 'the first bind uses the default origin')
+  assert.equal(requested, 65502, 'the first bind keeps the saved origin')
   await plugin.emit('background.wake', { name: 'default' })
   assert.equal(requested, 65502)
   assert.equal(plugin.providers.get('cn').baseUrl, 'http://127.0.0.1:65502/secret-relay-token/v1/cn')

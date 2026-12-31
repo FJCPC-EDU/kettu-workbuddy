@@ -55,7 +55,8 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.15',
+  version: '0.5.21',
+  workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
   liveLimit: 200,
@@ -104,7 +105,7 @@ const snapshot = {
       id: 'wb_demo3', site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false,
       routingEnabled: false, routingAutoDisabled: true,
       name: '旧账号', uidTail: '998877', enterprise: false, enterpriseName: '',
-      expired: true, expiredReason: '登录已过期', expiresAt: now - 2 * 86400000, hasRefresh: true,
+      expired: true, needsLogin: true, expiredReason: '需要登录 WorkBuddy', expiresAt: now - 2 * 86400000, hasRefresh: false,
       credits: null, checkin: null, streak: null, lastError: '', lastErrorAt: 0,
     },
     {
@@ -183,6 +184,7 @@ function installPreview(snapshot, themes) {
   document.addEventListener('DOMContentLoaded', () => document.querySelector('.brand-sub')?.append(' · ' + preview))
   const loginResult = params.get('fail') === '1' ? 'error' : params.get('login')
   let sequence = 0
+  if (params.get('renewing') === '1') Object.assign(snapshot.accounts[2], { needsLogin: false, hasRefresh: true, routingAutoDisabled: false, expiredReason: '等待 WorkBuddy 续期' })
   const catalogues = structuredClone(snapshot.providers)
   const demoKey = 'preview-only-demo'
   if (params.get('empty') === '1') {
@@ -411,7 +413,7 @@ function installPreview(snapshot, themes) {
           if (!original) snapshot.accounts.push(account)
           const opt = snapshot.settings.routing.accounts[account.id]
           if (opt?.autoDisabled) { opt.enabled = true; delete opt.autoDisabled }
-          Object.assign(account, { expired: false, expiredReason: '', lastError: '', routingAutoDisabled: false,
+          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false,
             routingEnabled: opt?.enabled !== false, expiresAt: Date.now() + 86400000 * 20 })
           updateAccounts()
           emit({ type: 'login.done', id, account, refresh: '' })
@@ -422,6 +424,9 @@ function installPreview(snapshot, themes) {
           if ((!id || id === account.id) && !account.expired && account.credits) account.credits.at = Date.now()
         }
         snap()
+      } else if (type === 'workbuddyStatus.refresh') {
+        snapshot.workbuddyStatus.checkedAt = Date.now()
+        snap(type)
       } else if (['access.get', 'access.save', 'access.regenerate', 'access.detect'].includes(type)) {
         if (type === 'access.save' && typeof message.lan === 'boolean') snapshot.access.enabled = message.lan
         if (type === 'access.save' && typeof message.lanIp === 'string') {
@@ -431,7 +436,6 @@ function installPreview(snapshot, themes) {
         const key = demoKey
         const root = 'http://127.0.0.1:57675/demo-not-a-secret';
         const lanIp = snapshot.access.lanIp || '';
-        const lanRoot = lanIp ? 'http://' + lanIp + ':57675/demo-not-a-secret' : '';
         const eps = (r) => [
           { id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: r ? r + '/workbuddy/v1/chat/completions' : '', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
           { id: 'models', method: 'GET', path: '/workbuddy/v1/models', url: r ? r + '/workbuddy/v1/models' : '', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
@@ -448,9 +452,11 @@ function installPreview(snapshot, themes) {
           { id: 'media', method: 'GET', path: '/workbuddy/v1/media/models', url: r ? r + '/workbuddy/v1/media/models' : '', zh: '媒体模型列表', en: 'Media model list' },
           { id: 'mcp', method: 'POST', path: '/workbuddy/mcp', url: r ? r + '/workbuddy/mcp' : '', zh: 'MCP 端点（给智能体用，非 OpenAI 协议）', en: 'MCP endpoint (for agents; not OpenAI protocol)' },
         ];
-        emit({ type: 'access', saved: type, data: { ...snapshot.access, key,
-          base: { loopback: root + '/workbuddy/v1', lan: lanRoot ? lanRoot + '/workbuddy/v1' : '' },
-          authHeader: 'Authorization: Bearer ' + key, endpoints: { loopback: eps(root), lan: eps(lanRoot) } } })
+        const active = snapshot.access.enabled && !!lanIp
+        const fixed = { active, port: 57675, lan: active ? 'http://' + lanIp + ':57675/health' : '' }
+        emit({ type: 'access', saved: type, data: type === 'access.get' ? { ...snapshot.access, key, fixed,
+          base: { loopback: root + '/workbuddy/v1', lan: '' },
+          authHeader: 'Authorization: Bearer ' + key, endpoints: { loopback: eps(root), lan: [] } } : snapshot.access })
         if (type !== 'access.get') snap()
       } else if (message.type === 'access.copy') {
         emit({ type: 'toast', message: en ? 'Preview only. Clipboard unchanged.' : '仅供预览，未写入剪贴板。' })

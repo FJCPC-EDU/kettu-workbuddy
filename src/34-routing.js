@@ -283,6 +283,7 @@ function wbRouteRefusal(status, headers, text) {
   const reset = wbRoutePickReset(parsed.ok ? parsed.value : null, now) || wbRouteResetFromText(text || '', now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
   if (status >= 400 && wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
+  if (status >= 400 && wbVerificationError(env)) return { reason: 'verification', scope: 'request', safe: false }
   if (status === 401) {
     if (retry && until > now) return { reason: 'rate-limit', until, scope: 'model', safe: false }
     if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
@@ -1016,7 +1017,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       else if (capacity && capacity < needed) reason = 'context-too-small'
       else if (p.mode === 'manual' && a.id !== p.manual[site]) reason = 'manual-other'
       if (reason) {
-        skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
+        skips.push({ account: wbDisplayName(a, all), reason, until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
         continue
       }

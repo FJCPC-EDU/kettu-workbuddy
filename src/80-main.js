@@ -10,7 +10,7 @@ function wbOverviewData(snap) {
   for (const a of snap.accounts) {
     const routingOn = a.routingEnabled !== false
     const badges = [
-      { text: a.expired ? '已过期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
+      { text: a.expired ? a.needsLogin ? '待登录' : '等待续期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
       { text: a.siteShort, tone: 'info' },
     ]
     if (a.routingAutoDisabled) badges.push({ text: '会话已吊销', tone: 'danger' })
@@ -303,7 +303,7 @@ async function wbSidebarUsageFallback() {
       id: 'acc:' + a.id,
       title: a.name,
       subtitle: a.siteShort + (a.routingEnabled ? '' : ' · 未启用路由'),
-      badges: [{ text: a.expired ? '已过期' : '可用', tone: a.expired ? 'danger' : 'success' }],
+      badges: [{ text: a.expired ? a.needsLogin ? '待登录' : '等待续期' : '可用', tone: a.expired ? 'danger' : 'success' }],
     })
   }
   for (const r of data.rows.slice(0, 20)) {
@@ -402,7 +402,7 @@ exports.accounts = async () => {
   const blockMap = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const accounts = rawAccounts.map((a) => {
     const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
-    return Object.assign(wbPublicAccount(a), {
+    return Object.assign(wbPublicAccount(a, rawAccounts), {
       routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id),
       routingBlocks: blockMap[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
@@ -433,10 +433,10 @@ exports.checkin = async (args) => {
         const rec = await wbCheckin(fresh)
         // Refresh the balance, streak and check-in card right away, persisted with the account.
         await wbRefreshAfterAction(fresh)
-        lines.push('- ' + (account.name || account.id) + '：' + wbCheckinLabel(rec))
+        lines.push('- ' + wbDisplayName(account, accounts) + '：' + wbCheckinLabel(rec))
       } catch (e) {
         await wbNoteAccountError(account, e)
-        lines.push('- ' + (account.name || account.id) + '：签到失败：' + wbScrubText(e.said || e.message, account))
+        lines.push('- ' + wbDisplayName(account, accounts) + '：签到失败：' + wbScrubText(e.said || e.message, account))
       }
       if (i < usable.length - 1) await wbWaitAccountGap('checkin')
     }
@@ -478,15 +478,15 @@ exports.status = async () => {
   }
   if (snap.forward && snap.forward.running) lines.push('本机转发监听中（' + snap.forward.address + '），已累计转发 ' + snap.forward.stats.started + ' 次')
   if (snap.access && snap.access.enabled && snap.access.lanIp) {
-    const fixed = snap.access.reverse && snap.access.reverse.active ? '；固定地址 http://' + snap.access.lanIp + ':' + (snap.access.reverse.port || snap.access.port) + '/workbuddy/v1/...' : ''
-    lines.push('局域网访问开启：本机局域网 IP ' + snap.access.lanIp + (snap.access.lanIpSource === 'native' ? '（自动读取）' : '（手动填写）') + '，需在插件页打开 Allow from your local network' + fixed)
+    const fixed = snap.access.reverse && snap.access.reverse.active ? '；固定地址 http://' + snap.access.lanIp + ':' + (snap.access.reverse.port || snap.access.port) + '/health' : ''
+    lines.push('局域网访问开启：本机局域网 IP ' + snap.access.lanIp + (snap.access.lanIpSource === 'native' ? '（自动读取）' : '（手动填写）') + '，仅提供健康检查' + fixed)
   }
   return lines.join('\n')
 }
 
 // ---- boot --------------------------------------------------------------------
 
-wbStoreSet('boot-version', WB_VERSION).catch(() => {})
+wbListenerKey().then(() => wbStoreSet('boot-version', WB_VERSION)).catch(() => console.error('listener settings unavailable'))
 wbBootJobPending = wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message))).finally(() => { wbBootJobPending = null })
 wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
 // Browser authorization and the loopback listener work independently of the

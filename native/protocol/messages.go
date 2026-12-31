@@ -11,18 +11,14 @@ import (
 //   info       {id}                         host + OS + LAN IPv4 list
 //   probe      {id, host, port, timeoutMs}  loopback relay port check (optional)
 //   reverse    {id, listen, upstream, token}  start a local reverse proxy:
-//                                            listens on `listen` (127.0.0.1:port or 0.0.0.0:port),
+//                                            listens on `listen` (127.0.0.1:port or a private IPv4:port),
 //                                            forwards every request to `upstream` (the Kettu
 //                                            listener origin + secret path), adding the
 //                                            secret `X-WB-Relay-Secret: <token>` header and
 //                                            the original client address in X-Forwarded-For.
 //   reverseStop {id}
-//   importRead {id, path, maxBytes}         read an explicitly selected plugin backup
-//                                            (bounded UTF-8 JSON)
 //   workbuddyStatus {id}                    read-only WorkBuddy installation metadata
 //                                            (deviceTokenStatus is a legacy alias)
-//   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
-//                                            user's Downloads directory (bounded, UTF-8)
 //   ping       {id}
 //   shutdown   {}
 //
@@ -98,21 +94,6 @@ type ReverseResult struct {
 	Port   int    `json:"port"`
 }
 
-// ImportResult is the result of an `importRead` request.
-type ImportResult struct {
-	Path string `json:"path"`
-	Name string `json:"name"`
-	Size int    `json:"size"`
-	Text string `json:"text,omitempty"`
-}
-
-// ExportWriteResult is the result of an `exportWrite` request.
-type ExportWriteResult struct {
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	Bytes int    `json:"bytes"`
-}
-
 // WorkBuddyInstall contains only display metadata. No local paths leave the detector.
 type WorkBuddyInstall struct {
 	Client  string `json:"client"`
@@ -147,7 +128,7 @@ func ParseRequest(line []byte) (Request, bool) {
 }
 
 // CanonicalType lowercases a request type for case-insensitive dispatch, keeping
-// compound names (reverseStop, importRead) intact.
+// compound names (reverseStop, workbuddyStatus) intact.
 func CanonicalType(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 
 // EncodeLine marshals a value as a single JSON line (no embedded newlines).

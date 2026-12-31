@@ -55,7 +55,6 @@ function accessInfo(key, extra) {
   const k = key || 'wk-0123456789abcdef0123456789abcdef'
   const root = 'http://127.0.0.1:57675/secret-relay-token'
   const lanIp = (extra && extra.lanIp) || ''
-  const lanRoot = lanIp ? 'http://' + lanIp + ':57675/secret-relay-token' : ''
   const ep = (id, method, path, url, zh, en) => ({ id, method, path, path: '/workbuddy' + path, url, zh, en })
   const rows = (rootUrl) => [
     ep('chat', 'POST', '/v1/chat/completions', rootUrl ? rootUrl + '/workbuddy/v1/chat/completions' : '', '聊天（OpenAI 兼容）', 'Chat (OpenAI compatible)'),
@@ -77,9 +76,9 @@ function accessInfo(key, extra) {
     loopbackOrigin: 'http://127.0.0.1:57675',
     lanIp: lanIp,
     lanOrigin: lanIp ? 'http://' + lanIp + ':57675' : '',
-    base: { loopback: root + '/workbuddy/v1', lan: lanRoot ? lanRoot + '/workbuddy/v1' : '' },
+    base: { loopback: root + '/workbuddy/v1', lan: '' },
     authHeader: 'Authorization: Bearer ' + k,
-    endpoints: { loopback: rows(root), lan: rows(lanRoot) },
+    endpoints: { loopback: rows(root), lan: [] },
     keyPath: '/u/' + k + '/v1',
     prefix: '/workbuddy',
   }, extra || {})
@@ -126,14 +125,12 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   clock.advance(80)
   const settings = doc.getElementById('panel-settings')
   const text = domTextOf(settings)
-  for (const piece of ['局域网访问', '允许局域网设备访问', 'Allow from your local network', '访问密钥', 'Authorization: Bearer', 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', '/workbuddy/v1/images/generations', '/workbuddy/v1/videos', '/workbuddy/v1/audio/speech', '/workbuddy/v1/embeddings', '/workbuddy/mcp', '57675', '本机局域网 IP', '保存 IP']) {
+  for (const piece of ['局域网访问', '允许局域网设备检查运行状态', '/health', '访问密钥', 'Authorization: Bearer', 'http://127.0.0.1:57675/secret-relay-token/workbuddy/v1', '/workbuddy/v1/images/generations', '/workbuddy/v1/videos', '/workbuddy/v1/audio/speech', '/workbuddy/v1/embeddings', '/workbuddy/mcp', '57675', '本机局域网 IP', '保存 IP']) {
     assert.ok(text.includes(piece), 'settings shows ' + piece + ': ' + text.slice(0, 260))
   }
-  // No placeholder anywhere before a LAN IP is entered; the LAN tab waits for a real IP.
-  assert.ok(!text.includes('<LAN-IP>'), 'no <LAN-IP> placeholder in the block')
-  const lanTab = buttonWith(settings, '局域网 IP')
-  assert.ok(lanTab && lanTab.disabled, 'LAN host tab is disabled until a real LAN IP is saved')
-  // Enter the real LAN IP: addresses and table show it (no placeholder).
+  assert.ok(!text.includes('<LAN-IP>'), 'no placeholder in the block')
+  assert.equal(buttonWith(settings, '局域网 IP'), undefined, 'only local model addresses are offered')
+  // Entering an adapter address must not create a remote model endpoint.
   const ipInput = settings.querySelector('.access-lanip-input')
   assert.ok(ipInput, 'LAN IP input rendered')
   ipInput.value = '192.168.50.8'
@@ -144,10 +141,9 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   host.emit({ type: 'access', saved: 'access.save', requestId: 1, data: accessInfo('wk-0123456789abcdef0123456789abcdef', { lanIp: '192.168.50.8' }) })
   clock.advance(80)
   const withIp = domTextOf(doc.getElementById('panel-settings'))
-  assert.ok(withIp.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1'), 'LAN base URL shows the real IP')
-  assert.ok(!withIp.includes('<LAN-IP>'), 'still no placeholder after saving the IP')
-  const lanEnabled = buttonWith(doc.getElementById('panel-settings'), '局域网 IP 192.168.50.8')
-  assert.ok(lanEnabled && !lanEnabled.disabled)
+  assert.ok(!withIp.includes('http://192.168.50.8:57675'), 'no remote model URLs')
+  assert.ok(!withIp.includes('<LAN-IP>'))
+  assert.equal(doc.querySelector('.access-lanip-input').value, '192.168.50.8')
   // Invalid IPs are refused locally (toast, nothing sent).
   host.clearPosted()
   const badIp = doc.getElementById('panel-settings').querySelector('.access-lanip-input')
@@ -177,7 +173,7 @@ test('0.4.26 access settings block: i18n copy in both languages, fixed /workbudd
   assert.ok(!snapOnly.includes('secret-relay-token'))
 })
 
-test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, host switch and copy send the right messages', () => {
+test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, local addresses and copy send the right messages', () => {
   const { doc, clock, host } = bootPanel()
   host.emit(snapshot())
   clock.advance(80)
@@ -227,22 +223,19 @@ test('0.4.25 access settings: toggle, save key, regenerate, invalid key guard, h
   const authCopy = copies.find((b) => b.getAttribute('data-copy') === 'auth:loopback')
   authCopy.click()
   assert.deepEqual(host.requests('access.copy'), [{ type: 'access.copy', kind: 'auth', host: 'loopback', id: '' }])
-  // With a real LAN IP saved: switch to the LAN host and endpoint URLs show the real IP.
+  // Saving a LAN IP keeps endpoint copies on loopback.
   host.clearPosted()
   host.emit({ type: 'access', data: accessInfo('new-key-12345678', { lanIp: '192.168.50.8' }) })
   clock.advance(80)
-  buttonWith(doc.getElementById('panel-settings'), '局域网 IP 192.168.50.8').click()
-  const lanText = domTextOf(doc.getElementById('panel-settings'))
-  assert.ok(lanText.includes('http://192.168.50.8:57675/secret-relay-token/workbuddy/v1/images/generations'), lanText.slice(0, 300))
-  assert.ok(!lanText.includes('<LAN-IP>'), 'LAN view has no placeholder')
-  const lanCopy = byClass(doc.getElementById('panel-settings'), 'access-copy').find((b) => (b.getAttribute('data-copy') || '').endsWith(':lan') && (b.getAttribute('data-copy') || '').startsWith('endpoint:'))
-  assert.ok(lanCopy, 'endpoint copy buttons carry the LAN host')
-  lanCopy.click()
-  assert.deepEqual(host.requests('access.copy'), [{ type: 'access.copy', kind: 'endpoint', host: 'lan', id: lanCopy.getAttribute('data-copy').split(':')[1] }])
+  const local = byClass(doc.getElementById('panel-settings'), 'access-copy').find(b => b.getAttribute('data-copy') === 'endpoint:chat:loopback')
+  assert.ok(local)
+  assert.ok(!domTextOf(doc.getElementById('panel-settings')).includes('http://192.168.50.8:57675'))
+  local.click()
+  assert.deepEqual(host.requests('access.copy'), [{ type: 'access.copy', kind: 'endpoint', host: 'loopback', id: 'chat' }])
   // English locale strings render too.
   host.setLocale('en')
   const en = domTextOf(doc.getElementById('panel-settings'))
-  for (const piece of ['LAN access', 'Access key (editable)', 'Save key', 'Regenerate', 'Loopback OpenAI-compatible base URL', 'LAN OpenAI-compatible base URL']) assert.ok(en.includes(piece), 'en settings shows ' + piece)
+  for (const piece of ['LAN access', 'Access key (editable)', 'Save key', 'Regenerate', 'Loopback OpenAI-compatible base URL', 'health checks']) assert.ok(en.includes(piece), 'en settings shows ' + piece)
 })
 
 test('0.4.25 provider/media: non-chat cards show the /v1/models ids + type tags and the fetch-models hint; media switch state is shown', () => {

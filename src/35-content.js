@@ -40,6 +40,10 @@ function wbFunctionArgs(text) {
 }
 
 function wbChatContent(body, messagesApi) {
+  if (body.messages.length > 4096) wbInvalidContent('Too many messages')
+  if (body.stream != null && typeof body.stream !== 'boolean') wbInvalidContent('stream must be a boolean')
+  if (body.parallel_tool_calls != null && typeof body.parallel_tool_calls !== 'boolean') wbInvalidContent('Invalid parallel_tool_calls')
+  if (body.conversation_id != null && (typeof body.conversation_id !== 'string' || !body.conversation_id.trim())) wbInvalidContent('Invalid conversation_id')
   const declared = new Set(), pending = new Map(), seen = new Set()
   if (body.tools != null && !Array.isArray(body.tools)) wbInvalidContent('tools must be an array')
   for (const tool of body.tools || []) {
@@ -48,6 +52,10 @@ function wbChatContent(body, messagesApi) {
     declared.add(name)
   }
   const choice = body.tool_choice
+  if (messagesApi && choice != null && (!['auto', 'none', 'any', 'tool'].includes(choice.type) ||
+      (choice.type === 'tool' && !declared.has(choice.name)) || (choice.type === 'any' && !declared.size) ||
+      (choice.disable_parallel_tool_use != null && typeof choice.disable_parallel_tool_use !== 'boolean'))) wbInvalidContent('Invalid tool_choice')
+  if (!messagesApi && choice === 'required' && !declared.size) wbInvalidContent('tool_choice requires a function')
   if (!messagesApi && choice != null && !['auto', 'none', 'required'].includes(choice) &&
       (choice.type !== 'function' || !declared.has(choice.function?.name))) wbInvalidContent('Unknown tool_choice')
   function add(id, name) {
@@ -61,16 +69,23 @@ function wbChatContent(body, messagesApi) {
   }
   let images = false
   for (const m of body.messages) {
-    if (!m || typeof m.role !== 'string') wbInvalidContent('Missing message role')
+    const roles = messagesApi ? ['user', 'assistant'] : ['user', 'assistant', 'system', 'developer', 'tool']
+    if (!roles.includes(m?.role)) wbInvalidContent('Invalid message role')
     images = wbCheckImages(m.content, m.role === 'user' || m.role === 'tool') || images
     if (messagesApi) {
+      if (pending.size && m.role !== 'user') wbInvalidContent('Missing tool results')
       for (const p of Array.isArray(m.content) ? m.content : []) {
-        if (p?.type === 'tool_use' && m.role === 'assistant') add(p.id, p.name)
-        if (p?.type === 'tool_result' && m.role === 'user') {
+        if (p?.type === 'tool_use') {
+          if (m.role !== 'assistant' || !wbMessagesObject(p.input)) wbInvalidContent('Invalid tool_use')
+          add(p.id, p.name)
+        }
+        if (p?.type === 'tool_result') {
+          if (m.role !== 'user') wbInvalidContent('Invalid tool_result')
           complete(p.tool_use_id)
           images = wbCheckImages(p.content, true) || images
         }
       }
+      if (m.role === 'user' && pending.size) wbInvalidContent('Missing tool results')
       continue
     }
     if (m.role === 'tool') complete(m.tool_call_id, m.name)
@@ -84,7 +99,7 @@ function wbChatContent(body, messagesApi) {
     }
   }
   if (pending.size) wbInvalidContent('Missing tool results')
-  return { images, tools: !!declared.size && choice !== 'none' }
+  return { images, tools: !!declared.size && (messagesApi ? choice?.type : choice) !== 'none' }
 }
 
 // Reassemble by index and validate before publishing a completed call. Each

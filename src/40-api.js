@@ -95,7 +95,6 @@ async function wbCheckinLocked(account) {
       mk('claimed', {
         credit: Number.isFinite(credit) && credit > 0 ? credit : 0,
         streak: Number.isFinite(streak) && streak > 0 ? streak : 0,
-        message: got && got.message ? wbScrubText(got.message, account) : '',
       }),
     )
     await wbLog('签到成功' + (record.credit ? '，+' + record.credit + ' 积分' : '') + (record.streak ? '，连续 ' + record.streak + ' 天' : ''), 'ok', account)
@@ -612,6 +611,11 @@ function wbProviderModelOf(row) {
   if (row.contextWindow > 0) out.contextWindow = row.contextWindow
   if (row.maxOutputTokens > 0) out.maxOutputTokens = row.maxOutputTokens
   if (row.reasoning) out.reasoning = true
+  // Kettu accepts a display name but has no image or function capability keys.
+  const labels = []
+  if (row.supportsImages) labels.push('图片')
+  if (row.supportsToolCall) labels.push('工具')
+  if (labels.length) out.name += ' · ' + labels.join(' / ')
   return out
 }
 

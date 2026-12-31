@@ -361,7 +361,8 @@ async function wbSyncProviders(opts) {
         lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：' + message : message,
         needsRelayOrigin: originRejected,
         relayConflict: false,
-      })    }
+      })
+    }
   }
   const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
   for (const siteId of WB_SITE_IDS) next[siteId] = { ...result[siteId], scope: wbCatalogScope(accounts, siteId) }

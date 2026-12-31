@@ -30,8 +30,8 @@ func TestParseRequest(t *testing.T) {
 	if !ok || CanonicalType(req.Type) != "reverse" || req.Listen != "127.0.0.1:1" {
 		t.Fatalf("type must be trimmed and dispatched case-insensitively: %+v", req)
 	}
-	req, ok = ParseRequest([]byte(`{"type":"importRead","id":"f"}`))
-	if !ok || req.Type != "importRead" {
+	req, ok = ParseRequest([]byte(`{"type":"workbuddyStatus","id":"f"}`))
+	if !ok || req.Type != "workbuddyStatus" {
 		t.Fatalf("compound type must keep its case: %+v", req)
 	}
 }

@@ -518,7 +518,7 @@ async function wbStartJobLocked(options) {
         }
         job.results.push({
           accountId: account.id,
-          accountName: (fresh || account).name || wbSite(account.site).nameZh,
+          accountName: wbDisplayName(fresh || account, accounts),
           siteShort: wbSite(account.site).short,
           ok: !!result.ok,
           partial: result.partial === true,

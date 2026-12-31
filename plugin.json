@@ -1,7 +1,7 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.20",
-  "description": "在 Windows x64 上通过本机官方 CodeBuddy CLI 2.192.0 登录国内个人账号。已有授权继续使用。新账号只需一次官方授权，无需桌面版。原生伴随程序使用 Tier 3 权限，按账号隔离进程并复核身份，官方 CLI 管理凭据和续期。不同账号可并行，续问沿用原账号，每轮请发送完整历史。\n\n本机回环接口支持 Chat Completions、Messages 和 Responses 的常用格式。按模型权限向官方 CLI 发送文本、内联图片、函数声明和历史工具结果，工具由调用方执行。后台维护本机监听、模型目录与用量账本。局域网访问只支持健康检查。/v1/models 和聊天仅限本机，旧签到、余额查询和媒体服务已停用。首次安装在插件设置保存预填的回环地址，再在 Kettu 中按需启用模型供应商。请保护好地址和访问密钥。",
+  "version": "0.5.21",
+  "description": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。Windows x64 原生伴随程序（Tier 3）只核验桌面安装信息及提供本机网络辅助，不读取应用登录数据，也不能代办设备验证。服务要求重新登录、设备验证或拒绝访问时，请按官方提示操作。\n\n按所选站点将登录与请求发送至 copilot.tencent.com 或 www.workbuddy.ai，国内资源用量通过共享账务服务 www.codebuddy.cn 查询。支持多账号并行、会话归属、内联图片与调用方执行的函数。首次安装需在插件设置保存预填的回环地址，再为智能体启用供应商。\n\n按北京时间签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接受任务、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。媒体 MCP 注册在本机，仅显式请求会提交媒体任务。局域网访问默认关闭，开启后仅支持健康检查。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",
   "homepage": "https://github.com/FJCPC-EDU",
@@ -10,24 +10,26 @@
     "url": "https://github.com/FJCPC-EDU"
   },
   "keywords": [
-    "codebuddy",
+    "workbuddy",
     "provider",
     "multi-account",
+    "checkin",
     "relay",
+    "media",
     "usage",
     "kettu"
   ],
   "category": "integration",
   "locales": {
     "zh-CN": {
-      "title": "CodeBuddy",
-      "description": "本机 CodeBuddy 登录、多账号聊天、图片输入与工具调用",
-      "about": "在 Windows x64 上通过本机官方 CodeBuddy CLI 2.192.0 登录国内个人账号。已有授权继续使用。新账号只需一次官方授权，无需桌面版。原生伴随程序使用 Tier 3 权限，按账号隔离进程并复核身份，官方 CLI 管理凭据和续期。不同账号可并行，续问沿用原账号，每轮请发送完整历史。\n\n本机回环接口支持 Chat Completions、Messages 和 Responses 的常用格式。按模型权限向官方 CLI 发送文本、内联图片、函数声明和历史工具结果，工具由调用方执行。后台维护本机监听、模型目录与用量账本。局域网访问只支持健康检查。/v1/models 和聊天仅限本机，旧签到、余额查询和媒体服务已停用。首次安装在插件设置保存预填的回环地址，再在 Kettu 中按需启用模型供应商。请保护好地址和访问密钥。\n\n本机监听默认地址为 127.0.0.1:57675，保留 /workbuddy 路径。模型页支持搜索、查找。设置 → 状态是 Kettu 原生状态视图。会话侧栏可打开「实时用量」，使用「固定到输入框下方」通过 statusbar.item 查看启用账号与今日消耗。保留 20 积分预留规则和 quota-usage 本地用量账本。"
+      "title": "WorkBuddy",
+      "description": "一次授权使用 WorkBuddy 模型、签到和成长任务",
+      "about": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。Windows x64 原生伴随程序（Tier 3）只核验桌面安装信息及提供本机网络辅助，不读取应用登录数据，也不能代办设备验证。服务要求重新登录、设备验证或拒绝访问时，请按官方提示操作。\n\n按所选站点将登录与请求发送至 copilot.tencent.com 或 www.workbuddy.ai，国内资源用量通过共享账务服务 www.codebuddy.cn 查询。支持多账号并行、会话归属、内联图片与调用方执行的函数。首次安装需在插件设置保存预填的回环地址，再为智能体启用供应商。\n\n按北京时间签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接受任务、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。媒体 MCP 注册在本机，仅显式请求会提交媒体任务。局域网访问默认关闭，开启后仅支持健康检查。\n\n设置 → 状态是 Kettu 原生状态视图。本机默认 127.0.0.1:57675。升级保留原地址、账号、设置与用量。/workbuddy 路径使用可改的访问密钥，/v1/models 列出已授权目录。模型页支持搜索、查找。保留 20 积分预留与 quota-usage 账本。在会话侧栏查看实时用量，选择「固定到输入框下方」即可在 statusbar.item 查看积分。"
     },
     "en": {
-      "title": "CodeBuddy",
-      "description": "Local CodeBuddy chat, multiple accounts, images and tools",
-      "about": "Sign in once with the installed official CodeBuddy CLI 2.192.0 on Windows x64. Personal accounts in China can run in parallel. Existing CLI logins are reused. The Tier 3 native companion isolates each process and verifies the account. The CLI manages credentials and renewal. Send complete history for each follow-up with the same account.\n\nLocal Chat Completions, Messages and Responses requests pass text, inline images, function definitions and past results to the official CLI according to model access. The caller executes functions. Background work maintains the loopback listener, model catalogue and local usage ledgers. LAN access supports health checks only. /v1/models and chat are local only. Legacy check-ins, balance reads and media services are unavailable. Save the pre-filled loopback origin once on first install, then enable the provider for your agent in Kettu. Keep client URLs and access keys private.\n\nThe default listener is 127.0.0.1:57675 and keeps the /workbuddy path. Settings → Status is Kettu's native status view. Open Live Usage in the session side panel. Pin under composer shows enabled accounts and daily usage in the Under composer area via statusbar.item. The 20-credit reserve and quota-usage ledger still apply."
+      "title": "WorkBuddy",
+      "description": "WorkBuddy models, multi-account chat, check-in and rewards",
+      "about": "Sign in once per account on the official WorkBuddy page. Models and tasks use the same renewable grant. The Windows x64 native companion (Tier 3) checks desktop installation metadata and supports local networking. It cannot sign you in, read application logins or complete device checks. Follow WorkBuddy's instructions if verification or a new sign-in is required.\n\nAuthentication and requests go to copilot.tencent.com or www.workbuddy.ai for the selected site. China balance queries use the shared billing service at www.codebuddy.cn. Use multiple accounts in parallel with session affinity, inline images and caller-executed functions. Save the prefilled loopback origin once after the first install and enable the provider for your agent.\n\nCheck-ins use Beijing time. Every 15 minutes the plugin checks eligible personal accounts in China for tasks and rewards. Accepting tasks, collecting rewards, cat trips, boxes, draws and streak redemption depend on server eligibility and may spend energy, chances, makeup cards and streak vouchers. The media MCP server registers locally. Media jobs require an explicit request. LAN access defaults off and supports health checks only.\n\nSettings → Status is Kettu's native status view. The loopback relay defaults to 127.0.0.1:57675. Upgrades keep URLs, accounts, preferences and usage. The /workbuddy path requires an editable access key. /v1/models lists the authorized catalogue. Routing reserves 20 credits and tracks quota windows in quota-usage. Choose Pin under composer in Live Usage for the Under composer credit summary (statusbar.item)."
     }
   },
   "extensions": {
@@ -35,31 +37,40 @@
       "format": 1,
       "kettu": ">=0.1.98",
       "title": {
-        "zh-CN": "CodeBuddy",
-        "en": "CodeBuddy"
+        "en": "WorkBuddy",
+        "zh-CN": "WorkBuddy"
       },
       "description": {
-        "zh": "本机 CodeBuddy 登录、多账号聊天、图片输入与工具调用",
-        "en": "Local CodeBuddy chat, multiple accounts, images and tools"
+        "zh": "一次授权使用 WorkBuddy 模型、签到和成长任务",
+        "zh-CN": "一次授权使用 WorkBuddy 模型、签到和成长任务",
+        "en": "WorkBuddy models, multi-account chat, check-in and rewards"
       },
       "category": "integration",
       "tags": [
-        "codebuddy",
+        "workbuddy",
         "provider",
         "multi-account",
+        "checkin",
         "relay",
+        "media",
         "usage"
       ],
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": [
+        "network:copilot.tencent.com",
+        "network:www.workbuddy.ai",
+        "network:www.codebuddy.cn",
         "network.listen",
         "network.custom",
         "background",
         "providers.register",
+        "system.open",
+        "system.notify",
         "system.clipboard",
         "tools",
-        "native"
+        "native",
+        "extensions.register"
       ],
       "background": {
         "start": true,
@@ -100,12 +111,12 @@
           "id": "panel",
           "kind": "custom",
           "title": {
-            "en": "CodeBuddy",
-            "zh-CN": "CodeBuddy"
+            "en": "WorkBuddy",
+            "zh-CN": "WorkBuddy"
           },
           "description": {
-            "zh-CN": "登录 CodeBuddy，管理本机多账号、模型和用量",
-            "en": "Sign in to CodeBuddy and manage local accounts, models and usage"
+            "en": "Accounts, check-in, usage and the WorkBuddy model provider",
+            "zh-CN": "账号、签到、用量与 WorkBuddy 模型供应商"
           },
           "icon": "sparkles",
           "entry": "./sh.kettu/ui/panel.html",
@@ -116,12 +127,12 @@
           "id": "live-usage",
           "kind": "custom",
           "title": {
-            "en": "CodeBuddy Live Usage",
-            "zh-CN": "CodeBuddy 实时用量"
+            "en": "WorkBuddy Live Usage",
+            "zh-CN": "WorkBuddy 实时用量"
           },
           "description": {
-            "en": "Recent local requests and usage by account and model",
-            "zh-CN": "按账号和模型查看本机调用与用量"
+            "en": "Credits, tokens and recent relays of the WorkBuddy relay at a glance",
+            "zh-CN": "今日积分、Tokens 与最近转发的实时用量"
           },
           "icon": "chart",
           "pane": true,
@@ -133,8 +144,8 @@
           "kind": "detail",
           "page": true,
           "title": {
-            "en": "CodeBuddy Status",
-            "zh-CN": "CodeBuddy 状态"
+            "en": "WorkBuddy Status",
+            "zh-CN": "WorkBuddy 状态"
           },
           "description": {
             "en": "Accounts, loopback relay and injected model providers at a glance",
@@ -146,8 +157,8 @@
           "id": "overview",
           "kind": "list",
           "title": {
-            "en": "CodeBuddy overview",
-            "zh-CN": "CodeBuddy 概览"
+            "en": "WorkBuddy overview",
+            "zh-CN": "WorkBuddy 概览"
           },
           "description": {
             "en": "Native list shown where the plugin's own panel cannot be drawn",
@@ -159,8 +170,8 @@
           "id": "live-usage-overview",
           "kind": "list",
           "title": {
-            "en": "CodeBuddy live usage overview",
-            "zh-CN": "CodeBuddy 实时用量概览"
+            "en": "WorkBuddy live usage overview",
+            "zh-CN": "WorkBuddy 实时用量概览"
           },
           "description": {
             "en": "Native list shown where the live usage page cannot be drawn",
@@ -173,12 +184,12 @@
         {
           "id": "open",
           "title": {
-            "en": "Open CodeBuddy",
-            "zh-CN": "打开 CodeBuddy 面板"
+            "en": "Open WorkBuddy",
+            "zh-CN": "打开 WorkBuddy 面板"
           },
           "description": {
-            "zh-CN": "登录 CodeBuddy，管理本机多账号、模型和用量",
-            "en": "Sign in to CodeBuddy and manage local accounts, models and usage"
+            "en": "Shows WorkBuddy accounts, check-in, usage and the model provider",
+            "zh-CN": "查看 WorkBuddy 账号、签到、用量与模型供应商"
           },
           "icon": "sparkles"
         }
@@ -188,12 +199,12 @@
           "slot": "sidebar.page",
           "id": "workbuddy",
           "title": {
-            "en": "CodeBuddy",
-            "zh-CN": "CodeBuddy"
+            "en": "WorkBuddy",
+            "zh-CN": "WorkBuddy"
           },
           "description": {
-            "zh-CN": "登录 CodeBuddy，管理本机多账号、模型和用量",
-            "en": "Sign in to CodeBuddy and manage local accounts, models and usage"
+            "en": "Accounts, check-in, usage and the WorkBuddy model provider",
+            "zh-CN": "账号、签到、用量与 WorkBuddy 模型供应商"
           },
           "icon": "./sh.kettu/icon.svg",
           "view": "panel"
@@ -202,12 +213,12 @@
           "slot": "statusbar.item",
           "id": "credits-summary",
           "title": {
-            "en": "CodeBuddy usage",
-            "zh": "CodeBuddy 用量"
+            "en": "WorkBuddy credits",
+            "zh": "WorkBuddy 积分"
           },
           "description": {
-            "en": "Enabled sign-ins and credits used today",
-            "zh": "已登录并启用的账号数与今日已用积分"
+            "en": "Total remaining credits and today's used credits from your WorkBuddy accounts",
+            "zh": "WorkBuddy 账号的总剩余积分与今日已用积分"
           },
           "icon": "./sh.kettu/icon.svg"
         }
@@ -215,15 +226,28 @@
       "tools": [
         {
           "name": "accounts",
-          "description": "Show CodeBuddy sign-in and routing status for local accounts without credentials.",
+          "description": "List the WorkBuddy accounts signed in to this plugin with their build (China / WorkBuddy AI), credit balance, today's check-in and login state. Never returns tokens.",
           "inputSchema": {
             "type": "object",
             "properties": {}
           }
         },
         {
+          "name": "checkin",
+          "description": "Run the daily check-in for WorkBuddy accounts: reads checkin-activity-status and calls daily-checkin when today is unchecked. Returns the outcome for each account (claimed, done, inactive, failed).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string",
+                "description": "Only this account id or name; leave empty for every account."
+              }
+            }
+          }
+        },
+        {
           "name": "status",
-          "description": "Show local CodeBuddy CLI availability, relay and provider status, and usage today.",
+          "description": "Show account availability, recent check-in or refresh results, the next scheduled check-in and registered model providers.",
           "inputSchema": {
             "type": "object",
             "properties": {}

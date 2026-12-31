@@ -13,6 +13,27 @@ if (!existsSync(manifestPath)) fail('plugin.json is missing')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const ext = manifest.extensions && manifest.extensions['sh.kettu']
 
+// The dev install, source archive and preview must all describe the same build.
+const read = file => readFileSync(join(root, file), 'utf8')
+const pkg = JSON.parse(read('package.json'))
+const listing = JSON.parse(read('.kettu/listing.json'))
+if (pkg.name !== manifest.name || pkg.version !== manifest.version) fail('package and manifest disagree')
+for (const [file, marker] of [
+  ['src/00-core.js', "const WB_VERSION = '" + manifest.version + "'"],
+  ['native/cmd/kettu-workbuddy/main.go', 'const version = "' + manifest.version + '"'],
+  ['scripts/preview.mjs', "version: '" + manifest.version + "'"],
+  ['README.md', pkg.name + ' ' + manifest.version],
+  ['CHANGELOG.md', '## ' + manifest.version],
+]) if (!read(file).includes(marker)) fail(file + ' does not reference the manifest version')
+for (const tag of ['zh-CN', 'en']) {
+  const local = manifest.locales?.[tag]
+  if (!local || local.title !== listing.locales?.[tag]?.name || local.description !== listing.locales?.[tag]?.description ||
+      local.title !== ext?.title?.[tag] || local.description !== ext?.description?.[tag]) fail('inconsistent listing for ' + tag)
+}
+for (const file of listing.screenshots || []) {
+  if (!/^\.kettu\/screenshots\/[a-z-]+\.png$/.test(file) || !existsSync(join(root, file))) fail('invalid listing screenshot ' + file)
+}
+
 if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(manifest.name || '') || manifest.name.includes('--') || manifest.name.includes('..')) fail('manifest.name is not a valid plugin name')
 if (!/^\d+\.\d+\.\d+$/.test(manifest.version || '')) fail('manifest.version must be semver')
 if (!manifest.description || manifest.description.length > 2000) fail('manifest.description is required and at most 2000 characters')
@@ -29,6 +50,7 @@ if (!ext || ext.format !== 1 || ext.api !== 1) fail('extensions["sh.kettu"] need
 const files = []
 function walk(dir) {
   for (const name of readdirSync(dir)) {
+    if (dir === root && ['.git', 'tmp', 'node_modules'].includes(name)) continue
     const full = join(dir, name)
     const st = statSync(full)
     if (st.isDirectory()) walk(full)
@@ -36,7 +58,7 @@ function walk(dir) {
   }
 }
 walk(root)
-const packageFiles = files.filter((f) => !f.startsWith('node_modules/') && !f.startsWith('.git/') && !f.startsWith('tmp/'))
+const packageFiles = files
 const totalBytes = packageFiles.reduce((sum, f) => sum + statSync(join(root, f)).size, 0)
 if (packageFiles.length > 2000) fail('package holds more than 2000 files')
 if (totalBytes > 50 * 1024 * 1024) fail('package is larger than 50 MB')
@@ -46,6 +68,9 @@ if (!script || !files.includes(script)) fail(`script ${ext.script} is missing`)
 if (existsSync(join(root, script)) && statSync(join(root, script)).size > 8 * 1024 * 1024) fail('script is larger than 8 MB')
 if (existsSync(join(root, script))) {
   const source = readFileSync(join(root, script), 'utf8')
+  if (!source.includes("const WB_VERSION = '" + manifest.version + "'")) fail('built script version mismatch')
+  if (process.platform === 'win32' && ext.native?.programs?.some(p => p.platform === 'win32' && p.path) &&
+      !source.includes('const WB_NATIVE_BUNDLED = true')) fail('build the Windows companion before the script')
   for (const banned of ['require(', 'import ', 'process.env', 'localStorage', 'document.', 'window.']) {
     if (banned === 'document.' || banned === 'window.') continue // these belong to the custom view page, not the script
     if (source.includes(banned)) fail(`script contains sandbox-forbidden text: ${banned}`)
@@ -53,7 +78,9 @@ if (existsSync(join(root, script))) {
 }
 
 const allowedPermissions = new Set([
-  'background', 'providers.register', 'system.clipboard', 'tools', 'network.listen', 'network.custom',
+  'network:copilot.tencent.com', 'network:www.workbuddy.ai', 'network:www.codebuddy.cn',
+  'background', 'providers.register', 'system.open', 'system.notify', 'system.clipboard',
+  'tools', 'network.listen', 'network.custom', 'extensions.register',
   // Tier 3 (0.5.0): the native companion (kettu-workbuddy-win32-x64.exe). High risk; users see Kettu's
   // "brings its own program" notice and an update that changes the program waits for their agreement.
   'native'
@@ -61,6 +88,7 @@ const allowedPermissions = new Set([
 for (const permission of ext.permissions || []) {
   if (!allowedPermissions.has(permission)) fail(`unexpected permission ${permission}`)
 }
+if (new Set(ext.permissions).size !== allowedPermissions.size) fail('missing required permission')
 if (!Array.isArray(ext.permissions) || ext.permissions.length > 64) fail('permissions must be a list of at most 64')
 
 const iconPath = join(root, 'assets', 'icon.png')

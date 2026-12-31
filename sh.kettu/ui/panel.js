@@ -212,8 +212,8 @@ const STR = {
     setNotify: '系统通知',
     setNotifyDesc: '签到、刷新完成或账号授权失效时发送通知。',
     secAccess: '局域网访问',
-    accessEnable: '允许局域网设备访问（偏好开关）',
-    accessEnableDesc: '默认关闭。打开后伴随程序在本机局域网 IPv4 的固定端口上提供无随机段的固定地址（仍需用户密钥），离线时也可用宿主开关控制是否放行局域网：建议同时打开本开关和 Kettu 插件页「它自己能做什么 / What it may do on its own」中的「允许局域网访问 / Allow from your local network」（宿主开关仅控制 Kettu 监听器自身绑定 0.0.0.0，脚本读不到它）。',
+    accessEnable: '允许局域网设备检查运行状态',
+    accessEnableDesc: '默认关闭。开启后仅在所选局域网 IPv4 地址提供 /health。模型、目录和媒体仅限本机。',
     accessKeySavedToast: '已更新局域网访问设置',
     balanceReserveBadge: '预留 20 积分 · 已暂停路由',
     balanceReserveHint: '余额低于 20 积分，后续请求不再路由到这个账号；充值或余额回到 20 以上后自动恢复。',
@@ -223,11 +223,8 @@ const STR = {
     accessHostSave: '保存 IP',
     accessHostInvalid: '本机局域网 IP 需为局域网 IPv4 地址，例如 192.168.1.10、10.0.0.5 或 172.16.0.8（不含端口和路径）',
     accessHostSaved: '已保存本机局域网 IP',
-    accessHostMissing: '还没有读到本机局域网 IP：点「重新探测」让原生伴随程序自动读取，或在下面手动填写（局域网地址与复制内容会直接显示真实 IP）。',
-    accessHostMissingShort: '未检测到局域网 IP',
-    accessHostNoLan: '点「重新探测」自动读取局域网 IP，或在上方手动填写后显示局域网地址与接口',
     accessPathNote: '请妥善保管含随机路径的地址。仅在可信网络内使用局域网访问。',
-    accessAuthNote: '固定地址也需要访问密钥，可使用 Authorization 或 X-API-Key 请求头。',
+    accessAuthNote: '本机 /workbuddy 接口需通过 Authorization 或 X-API-Key 请求头发送访问密钥。',
     accessDetect: '重新探测',
     accessDetected: '自动读取',
     accessManual: '手动覆盖',
@@ -236,14 +233,12 @@ const STR = {
     accessNativeOff: '不可用：沿用旧版方式（可手动填写局域网 IP）',
     accessNativeHost: '主机 {h}',
     accessLanIpsLabel: '本机局域网 IPv4（点击切换）',
-    accessFixedBase: '固定地址（无随机段）',
-    accessFixedLabel: '固定地址',
+    accessFixedBase: '局域网健康检查地址',
     accessFixedOff: '开启局域网访问且伴随程序运行后可用。',
     accessFixedError: '固定地址代理出错：{e}',
-    accessHostFixed: '固定地址',
     accessHostHint: '原生伴随程序会自动读取这台电脑的局域网 IPv4（可点「重新探测」刷新、点上方列表切换网卡）；这里填写会覆盖自动结果（留空 = 恢复自动）。',
     accessKeyLabel: '访问密钥（可修改）',
-    accessKeyDesc: '外部客户端用 Authorization: Bearer <密钥> 调用；密钥保存在本插件设置中，修改或重新生成后旧密钥立即失效（401），地址保持不变。',
+    accessKeyDesc: '本机客户端可用 Authorization: Bearer <密钥>。修改或重新生成后，旧密钥立即失效，地址保持不变。',
     accessKeyPh: '至少 8 位，字母 / 数字 / . _ -',
     accessKeySave: '保存密钥',
     accessKeyRegenerate: '重新生成',
@@ -256,12 +251,9 @@ const STR = {
     accessPortLabel: '端口',
     accessPortDesc: '聊天与图片 / 视频 / 语音 / 嵌入共用同一个本机监听端口，在 Kettu 插件页「接收请求」里能看到同一个地址。',
     accessLoopbackBase: '本机 OpenAI 兼容地址（Base URL）',
-    accessLanBase: '局域网 OpenAI 兼容地址（Base URL）',
     accessAuthHeader: '认证请求头',
     accessCopy: '复制',
     accessCopied: '已复制到剪贴板',
-    accessHostLoopback: '本机 127.0.0.1',
-    accessHostLan: '局域网 IP',
     accessEndpoint: '接口',
     accessEndpointPath: '路径 / 地址',
     accessEndpointMethod: '方法',
@@ -490,8 +482,8 @@ const STR = {
     setNotify: 'System notifications',
     setNotifyDesc: 'Notify when check-in or refresh finishes or authorization expires.',
     secAccess: 'LAN access',
-    accessEnable: 'Allow devices on the local network (preference switch)',
-    accessEnableDesc: 'Off by default. When on, the native companion serves the fixed port on this computer\'s LAN IPv4 without the random segment (the user key is still required). For LAN devices, we also recommend turning on "Allow from your local network" on this plugin\'s page (what Kettu\'s own listener binds; the plugin can neither read nor change that host switch).',
+    accessEnable: 'Allow health checks on the local network',
+    accessEnableDesc: 'Off by default. Enabling this exposes only /health on the selected LAN IPv4 address. Models, catalogues and media stay local.',
     accessKeySavedToast: 'LAN access settings updated',
     balanceReserveBadge: 'Reserved 20 credits · routing paused',
     balanceReserveHint: 'Balance is below 20 credits, so later requests are no longer routed here; it resumes automatically once the balance is 20 or more.',
@@ -505,23 +497,18 @@ const STR = {
     accessNativeOff: 'Unavailable: using the older behaviour (type a LAN IP manually)',
     accessNativeHost: 'Host {h}',
     accessLanIpsLabel: 'This computer\'s LAN IPv4 (click to switch)',
-    accessFixedBase: 'Fixed address (no random segment)',
-    accessFixedLabel: 'Fixed',
+    accessFixedBase: 'LAN health check',
     accessFixedOff: 'Available when LAN access is on and the companion is running.',
     accessFixedError: 'Fixed-address proxy error: {e}',
-    accessHostFixed: 'Fixed',
     accessHostLabel: 'This computer\'s LAN IP',
     accessHostPh: 'e.g. 192.168.1.10 (empty clears)',
     accessHostSave: 'Save IP',
     accessHostInvalid: 'The LAN IP must be a private IPv4 address such as 192.168.1.10, 10.0.0.5 or 172.16.0.8 (no port or path)',
     accessHostSaved: 'LAN IP saved',
-    accessHostMissing: 'No LAN IP detected yet: click "Detect again" to let the native companion read it, or type it below (the LAN addresses and copy text show the real IP).',
-    accessHostMissingShort: 'LAN IP not set',
-    accessHostNoLan: 'Click "Detect again" to read the LAN IP automatically, or type it above to show the LAN addresses and endpoints',
     accessPathNote: 'Keep addresses with a random path private. Use LAN access on trusted networks only.',
-    accessAuthNote: 'Fixed addresses also require an access key in the Authorization or X-API-Key header.',
+    accessAuthNote: 'Local /workbuddy endpoints require the access key in the Authorization or X-API-Key header.',
     accessKeyLabel: 'Access key (editable)',
-    accessKeyDesc: 'External clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
+    accessKeyDesc: 'Local clients call with Authorization: Bearer <key>. The key is stored in the plugin\'s own settings; changing or regenerating it invalidates the old key at once (401) while the addresses stay the same.',
     accessKeyPh: 'At least 8 chars: letters, digits, . _ -',
     accessKeySave: 'Save key',
     accessKeyRegenerate: 'Regenerate',
@@ -534,12 +521,9 @@ const STR = {
     accessPortLabel: 'Port',
     accessPortDesc: 'Chat and image / video / speech / embedding share the same local listener port; the plugin page ("Receives requests") shows the same address.',
     accessLoopbackBase: 'Loopback OpenAI-compatible base URL',
-    accessLanBase: 'LAN OpenAI-compatible base URL',
     accessAuthHeader: 'Auth header',
     accessCopy: 'Copy',
     accessCopied: 'Copied to the clipboard',
-    accessHostLoopback: 'Loopback 127.0.0.1',
-    accessHostLan: 'LAN IP',
     accessEndpoint: 'Endpoint',
     accessEndpointPath: 'Path / URL',
     accessEndpointMethod: 'Method',
@@ -692,7 +676,6 @@ const state = {
   prefsDirtyKeys: new Set(),
   // LAN access (0.4.25): full key + addresses arrive in the `access` reply to `access.get`.
   access: null,
-  accessHost: 'loopback',
   accessKeyDraft: '',
   accessKeyDirty: false,
   accessShowKey: false,
@@ -701,8 +684,6 @@ const state = {
   // 0.4.26: the computer's LAN IPv4 typed in the Settings block (saved to prefs.access.lanIp).
   accessLanIpDraft: '',
   accessLanIpDirty: false,
-  // 0.5.0: host switch also offers the fixed-address proxy (no random segment) when active.
-  accessFixedHost: true,
   routingDraft: null,
   routingDirty: false,
   draftRequests: {},
@@ -2335,7 +2316,22 @@ function renderSettings(panel, section = 'general') {
   // Notifications and models
   const genCard = el('div', { class: 'card pref-card' })
   if (section !== 'checkin') genCard.append(el('h2', { class: 'section-title', text: section === 'models' ? t('modelSettings') : t('settingsTitle') }))
-  if (section === 'general') genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
+  if (section === 'general') {
+    const status = snap.workbuddyStatus
+    if (status) {
+      const zh = lang() === 'zh'
+      const builds = (status.found || []).map(b => (b.client === 'workbuddy-ai' ? 'WorkBuddy AI ' : 'WorkBuddy ') + b.version)
+      const label = status.error ? (zh ? '无法检测桌面安装' : 'Desktop detection unavailable')
+        : builds.join(' · ') || (zh ? '未检测到桌面安装' : 'No desktop installation detected')
+      genCard.append(el('div', { class: 'pref-row installation' },
+        el('div', { class: 'pref-text' }, el('div', { class: 'pref-title', text: label }),
+          el('div', { class: 'pref-desc', text: zh ? '仅检测安装版本。请在浏览器授权，设备验证由 WorkBuddy 完成。'
+            : 'Version detection only. Sign in through the browser. WorkBuddy handles device verification.' })),
+        el('button', { class: 'btn small ghost', type: 'button', text: zh ? '重新检测' : 'Check again',
+          on: { click: () => post({ type: 'workbuddyStatus.refresh' }) } })))
+    }
+    genCard.append(switchRow('notify', 'setNotify', 'setNotifyDesc'))
+  }
   if (section === 'models') {
     genCard.append(switchRow('registerProviders', 'setRegisterProviders', 'setRegisterProvidersDesc'))
     genCard.append(switchRow('mediaCatalog', 'providerMediaToggle', 'providerMediaToggleDesc'))
@@ -2388,12 +2384,10 @@ function renderAccessSection(snap) {
   const info = state.accessShowKey ? state.access : null
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
   const lanIp = String((info && info.lanIp) || summary.lanIp || '')
-  const hasLan = !!(info && info.lanIp && info.base && info.base.lan)
   const native = (info && info.native) || summary.native || (snap && snap.native) || null
-  const reverse = (info && info.reverse) || summary.reverse || null
   const fixed = (info && info.fixed) || null
   const fixedOn = !!(fixed && fixed.active)
-  const host = state.accessHost === 'lan' && hasLan ? 'lan' : 'loopback'
+  const host = 'loopback'
   const zh = lang() === 'zh'
   const card = el('section', { class: 'card pref-card access-card' }, el('h2', { class: 'section-title', text: t('secAccess') }))
   const kids = [card]
@@ -2523,11 +2517,6 @@ function renderAccessSection(snap) {
     el('span', { class: 'mono', text: String(info.port) }), el('span', { class: 'access-row-note', text: t('accessPortDesc') })))
   kvRows.push(el('dt', { text: t('accessLoopbackBase') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.base.loopback || '—' }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessLoopbackBase'), !info.base.loopback)))
-  kvRows.push(el('dt', { text: t('accessLanBase') }), el('dd', {},
-    hasLan
-      ? el('span', { class: 'mono access-url', text: fixedOn && fixed && fixed.lan ? fixed.lan : info.base.lan })
-      : el('span', { class: 'access-row-note access-lan-missing', text: t('accessHostNoLan') }),
-    copyBtn('base', fixedOn && fixed.lan ? 'fixed' : 'lan', '', t('accessCopy') + ' ' + t('accessLanBase'), !hasLan)))
   kvRows.push(el('dt', { text: t('accessAuthHeader') }), el('dd', {},
     el('span', { class: 'mono access-url', text: info.authHeader }), copyBtn('auth', host, '', t('accessCopy') + ' ' + t('accessAuthHeader'))))
   const addresses = el('section', { class: 'card pref-card access-addresses' },
@@ -2541,30 +2530,13 @@ function renderAccessSection(snap) {
         ? el('span', { class: 'mono access-url access-fixed-url', text: fixed.lan })
         : el('span', { class: 'access-row-note access-fixed-off', text: fixed.error ? t('accessFixedError').replace('{e}', String(fixed.error)) : t('accessFixedOff') }),
       copyBtn('base', 'fixed', '', t('accessCopy') + ' ' + t('accessFixedBase'), !(fixedOn && fixed.lan))))
-    if (fixedOn && fixed.loopback) {
-      fixedRows.push(el('dt', { text: t('accessLoopbackBase') + ' · ' + t('accessFixedLabel') }), el('dd', {},
-        el('span', { class: 'mono access-url access-fixed-loopback', text: fixed.loopback }), copyBtn('base', 'loopback', '', t('accessCopy') + ' ' + t('accessFixedLabel'), false, true)))
-    }
     addresses.append(el('dl', { class: 'kv access-kv access-fixed-kv' }, ...fixedRows))
   }
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessKeyHint') }))
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessPathNote') }))
   addresses.append(el('p', { class: 'hint access-hint', text: t('accessAuthNote') }))
-  if (!hasLan) addresses.append(el('p', { class: 'hint access-hint access-lan-missing', text: t('accessHostMissing') }))
-  // Host switch + every endpoint URL on one shared port.
-  const useFixed = state.accessFixedHost && fixedOn && hasLan
-  const hostRow = el('div', { class: 'access-host-row' },
-    el('div', { class: 'pref-title', text: t('accessEndpointsTitle') }),
-    el('div', { class: 'access-host-switch' },
-      el('button', { class: 'btn small' + (host === 'loopback' && !useFixed ? ' primary' : ' ghost'), type: 'button', on: { click: () => { state.accessHost = 'loopback'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLoopback') })),
-      el('button', { class: 'btn small' + (host === 'lan' && !useFixed ? ' primary' : ' ghost') + (hasLan ? '' : ' is-disabled'), type: 'button', disabled: !hasLan, title: hasLan ? lanIp : t('accessHostMissingShort'), on: { click: () => { if (!hasLan) return; state.accessHost = 'lan'; state.accessFixedHost = false; render() } } }, el('span', { text: t('accessHostLan') + (lanIp ? ' ' + lanIp : '') })),
-      fixedOn && hasLan
-        ? el('button', { class: 'btn small' + (useFixed ? ' primary' : ' ghost'), type: 'button', 'data-host': 'fixed', on: { click: () => { state.accessHost = 'lan'; state.accessFixedHost = true; render() } } }, el('span', { text: t('accessHostFixed') + (lanIp ? ' ' + lanIp : '') }))
-        : null,
-    ))
-  const rows = useFixed
-    ? ((info.fixedEndpoints && info.fixedEndpoints.lan) || []).map((r) => Object.assign({}, r, { fixed: true }))
-    : ((info.endpoints && info.endpoints[host]) || [])
+  const hostRow = el('h2', { class: 'section-title', text: t('accessEndpointsTitle') })
+  const rows = info.endpoints?.loopback || []
   const table = el('div', { class: 'access-endpoints', role: 'table' })
   for (const row of rows) {
     table.append(el('div', { class: 'access-ep' + (row.id === 'mcp' ? ' is-mcp' : '') + (row.fixed ? ' is-fixed' : ''), role: 'row', 'data-endpoint': row.id },
@@ -3549,7 +3521,8 @@ kettu.onMessage((msg) => {
       break
     }
     case 'access': {
-      state.access = state.tab === 'settings' && state.accessShowKey ? msg.data : null
+      state.access = state.tab === 'settings' && state.accessShowKey && msg.data?.base ? msg.data : null
+      if (!state.access) state.accessRequested = ''
       finishDraft(msg)
       if (!state.draftRequests['access.save']) state.accessBusy = false
       markPanelDirty(['full'])

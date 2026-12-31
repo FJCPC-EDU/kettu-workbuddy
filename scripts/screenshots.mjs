@@ -33,11 +33,12 @@ if (!browser) {
 const shots = [
   { file: 'live.png', query: 'tab=live', width: 860, height: 1180 },
   { file: 'live-mobile.png', query: 'tab=live&theme=dark&lang=en', width: 390, height: 844, mobile: true },
-  { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 860 },
-  { file: 'usage.png', query: 'tab=usage', width: 1080, height: 1240 },
-  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1100 },
-  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 1250 },
-  { file: 'dark.png', query: 'tab=provider&theme=dark&lang=en', width: 1080, height: 1100 },
+  { file: 'accounts.png', query: 'tab=accounts', width: 1080, height: 1080 },
+  { file: 'checkin.png', query: 'tab=tasks', width: 1080, height: 1620 },
+  { file: 'usage.png', query: 'tab=usage', width: 1080, height: 1024 },
+  { file: 'models.png', query: 'tab=provider', width: 1080, height: 1152 },
+  { file: 'settings.png', query: 'tab=settings', width: 1080, height: 648 },
+  { file: 'dark.png', query: 'tab=provider&theme=dark&lang=en', width: 1080, height: 1152 },
   { file: 'mobile.png', query: 'tab=accounts', width: 390, height: 844, mobile: true },
 ]
 

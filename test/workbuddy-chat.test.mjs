@@ -210,3 +210,111 @@ for (const [name, calls] of [
   assert.equal(p.store.get('forward-live')[0].state, 'failed')
   assert.equal(p.store.get('workbuddy-chat-owners').sessions.length, 0)
 })
+
+function messagesTool(args, name = 'read') {
+  return [
+    { type: 'message_start', message: { id: 'reply', model, role: 'assistant', usage: { input_tokens: 3 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tool-one', name, input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: args } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ].map(ev => 'event: ' + ev.type + '\ndata: ' + JSON.stringify(ev) + '\n\n').join('')
+}
+
+for (const stream of [false, true]) {
+  for (const [name, args, ok] of [['read', '{"n":1}', true], ['read', '{', false], ['other', '{}', false]]) {
+    test('native Messages checks the declared function and complete input before delivery ' + [stream, name, args], async () => {
+      const p = await boot({ output: () => messagesTool(args, name) })
+      const result = await request(p, 'native', '/v1/cn/messages', { messages: [user('hello')], stream, max_tokens: 100,
+        tools: [{ name: 'read', input_schema: { type: 'object' } }], tool_choice: { type: 'tool', name: 'read' } })
+      assert.equal(result.status, 200)
+      const answer = await delivered(p, 'native')
+      const row = p.store.get('forward-live')[0]
+      assert.equal(row.state, ok ? 'done' : 'failed')
+      assert.equal(row.status, 200)
+      if (!ok) {
+        assert.match(answer, /"error"/)
+        assert.doesNotMatch(answer, /tool-one|message_stop/)
+      } else if (stream) assert.match(answer, /tool-one[\s\S]*input_json_delta[\s\S]*message_stop/)
+      else assert.deepEqual(JSON.parse(answer).content, [{ type: 'tool_use', id: 'tool-one', name, input: { n: 1 } }])
+    })
+  }
+
+  test('domestic Messages adapter accepts parallel tool results with inline pictures, stream=' + stream, async () => {
+    const p = await boot({ fetch: async () => apiResponse({ agents: [{ name: 'workbuddy', models: ['model-other'] }],
+      models: [{ id: 'model-other', supportsImages: true, supportsToolCall: true }] }), output: (body, i) => {
+      if (i) return packet({ content: 'received' }, 'stop') + done
+      const name = body.tools[0].function.name
+      return packet({ tool_calls: [call(0, name, '{"a":'), call(1, name, '{"b":')] }) + packet({ tool_calls: [
+        { index: 1, function: { arguments: '2}' } }, { index: 0, function: { arguments: '1}' } },
+      ] }, 'tool_calls') + done
+    } })
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }
+    const messages = [user([image])]
+    const body = { model: 'model-other', conversation_id: 'private-thread', stream, messages, max_tokens: 300,
+      tools: [{ name: 'read.file', input_schema: { type: 'object' } }], tool_choice: { type: 'any' } }
+    assert.equal((await request(p, 'ask', '/v1/cn/messages', body)).status, 200)
+    const wire = await delivered(p, 'ask')
+    assert.equal(p.sent[0].url, 'https://copilot.tencent.com/v2/chat/completions')
+    assert.equal(p.sent[0].body.messages.at(-1).content[0].image_url.url, inline)
+    assert.equal(p.sent[0].body.tool_choice, 'required')
+    const tools = [{ type: 'tool_use', id: 'call-0', name: 'read.file', input: { a: 1 } },
+      { type: 'tool_use', id: 'call-1', name: 'read.file', input: { b: 2 } }]
+    if (stream) {
+      const frames = wire.split('\n').filter(s => s.startsWith('data: ')).map(s => JSON.parse(s.slice(6)))
+      assert.equal(frames[0].type, 'message_start')
+      assert.equal(frames.at(-1).type, 'message_stop')
+      for (const [index, tool] of tools.entries()) {
+        const group = frames.filter(f => f.index === index)
+        assert.deepEqual(group.map(f => f.type), ['content_block_start', 'content_block_delta', 'content_block_stop'])
+        assert.deepEqual({ ...group[0].content_block, input: JSON.parse(group[1].delta.partial_json) }, tool)
+      }
+    } else assert.deepEqual(JSON.parse(wire).content, tools)
+    messages.push(assistant(tools), user([{ type: 'tool_result', tool_use_id: 'call-1', content: [image] },
+      { type: 'tool_result', tool_use_id: 'call-0', content: 'private-result' }]))
+    assert.equal((await request(p, 'follow', '/v1/messages', { ...body, tool_choice: { type: 'none' } })).status, 200)
+    assert.match(await delivered(p, 'follow'), /received/)
+    assert.deepEqual(p.sent[1].body.messages.slice(-2).map(m => m.tool_call_id), ['call-1', 'call-0'])
+    assert.equal(p.sent[1].headers['X-User-Id'], p.sent[0].headers['X-User-Id'])
+    assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.store.get('forward-live')]), /iVBORw|private-/)
+  })
+}
+
+for (const path of ['/v1/cn/chat/completions', '/v1/cn/responses', '/v1/cn/messages']) {
+  test(path + ' uses JSON by default and rejects a path and model site conflict', async () => {
+    const p = await boot()
+    const body = path.endsWith('responses') ? { input: 'hello' } : { messages: [user('hello')], max_tokens: 30 }
+    const send = async (id, model) => (await p.emit('network.request', { id, path, method: 'POST', body: JSON.stringify({ model, ...body }) }))[0]
+    assert.equal((await send('invalid', 'workbuddy-ai:' + model)).status, 400)
+    assert.deepEqual(p.sent, [])
+    const answer = await send('json', model)
+    assert.equal(answer.status, 200)
+    assert.equal(answer.headers['content-type'], 'application/json')
+    assert.ok(JSON.parse(await delivered(p, 'json')))
+    assert.equal(p.sent.length, 1)
+  })
+  test(path + ' bounds slow incoming bodies and closes late parts without sending a turn', async () => {
+    let release
+    const p = loadPlugin({ now, timeoutCap: 35, storage: storageWithAccounts(pair), prefs: { registerProviders: false },
+      read: () => new Promise(resolve => { release = resolve }) })
+    await p.settle()
+    const [r] = await p.emit('network.request', { id: 'timeout', from: '127.0.0.1', path, method: 'POST', bodyHandle: 'input' })
+    assert.equal(r.status, 504)
+    assert.ok(p.closed.includes('input'))
+    release({ done: true, data: JSON.stringify({ model, input: 'q', messages: [user('q')] }) })
+    await p.settle()
+    assert.equal(p.requests.length, 0)
+    assert.equal(p.store.get('forward-live')[0].state, 'failed')
+  })
+}
+
+test('truncated Chat after finish_reason does not emit a success terminator or count usage', async () => {
+  const p = await boot({ output: () => packet({ content: 'partial' }, 'stop') })
+  assert.equal((await request(p, 'eof', '/v1/chat/completions', { stream: true, messages: [user('hi')] })).status, 200)
+  const answer = await delivered(p, 'eof')
+  assert.match(answer, /EOF/)
+  assert.doesNotMatch(answer, /\[DONE\]|finish_reason/)
+  assert.equal(p.store.get('forward-live')[0].state, 'failed')
+  assert.equal((await p.sendFromPanel({ type: 'usage.poll' }, m => m.type === 'usage')).live.done, 0)
+})

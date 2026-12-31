@@ -1,5 +1,5 @@
 // kettu-workbuddy — non-chat relay endpoints on the same loopback listener:
-//   Anthropic  POST /v1/messages (+ /v1/cn/messages) — China build Claude models only
+//   Anthropic  POST /v1/messages (+ /v1/cn/messages) — domestic models only
 //   Responses  POST /v1/responses — text and function-call bridge onto the chat pipeline
 //   Images     POST /v1/images/generations, /v1/images/edits
 //   Videos     POST /v1/videos[/generations], GET /v1/videos/{id}, POST /v1/videos/{id}/cancel
@@ -51,6 +51,9 @@ async function wbRelayHeaders(site, account, model, kind) {
 
 /** Reassemble binary reads before encoding; each host read can have its own padding. */
 async function wbRelayImageBase64(url) {
+  // Only a known WorkBuddy service may supply generated image bytes. Other
+  // hosting origins keep their returned URL, with no extra network permission.
+  if (!WB_SITE_IDS.some(id => typeof url === 'string' && url.startsWith(wbSite(id).endpoint + '/'))) return ''
   const maxEncoded = 1024 * 1024
   const res = await kettu.call('network.open', url, { method: 'GET', timeoutMs: 30000 })
   const parts = []
@@ -118,7 +121,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
   } catch (e) {
     await closeUpload()
     wbForwardCheck(control)
-    throw wbErr('网络请求失败：' + (e && e.message ? e.message : String(e)), { network: true })
+    throw wbErr('WorkBuddy 网络请求失败', { network: true })
   } finally {
     if (control) control.closeUpload = null
   }
@@ -145,6 +148,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
     try {
       for (;;) {
         const part = await kettu.call('network.read', responseHandle, binaryRead ? { encoding: 'base64' } : undefined)
+          .catch(() => { throw wbErr('WorkBuddy 响应读取失败', { network: true }) })
         if (part?.done) responseHandle = null // The host closes the handle on the last part.
         wbForwardCheck(control)
         const data = part && part.data ? String(part.data) : ''
@@ -240,17 +244,8 @@ async function wbRelayLoop(event, routeBody, control, opts) {
 // ---- Anthropic Messages ------------------------------------------------------
 
 /** /v1/messages: native pass-through to <endpoint>/v1/messages for the China build's Claude models. */
-async function wbRelayMessages(event, method, control) {
-  if (method !== 'POST') return wbAnthropicError(405, 'Use POST for /v1/messages')
-  let text
-  try {
-    text = await wbListenerBody(event)
-  } catch (e) {
-    return wbAnthropicError(e.status || 400, e.message || String(e))
-  }
-  const parsed = wbJsonParse(text)
-  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbAnthropicError(400, 'Invalid JSON body')
-  const body = parsed.value
+async function wbRelayMessages(event, body, control) {
+  if (event.path.includes('/intl/')) return wbAnthropicError(400, 'WorkBuddy AI requires /v1/chat/completions')
   const streaming = body.stream === true
   if (!Array.isArray(body.messages) || !body.messages.length) return wbAnthropicError(400, 'messages must be a non-empty list')
   wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
@@ -262,7 +257,17 @@ async function wbRelayMessages(event, method, control) {
     return wbAnthropicError(400, 'WorkBuddy AI does not serve Anthropic /v1/messages; send this model as a chat completions request (/v1/chat/completions)')
   }
   if (!/^claude-/i.test(picked.model)) {
-    return wbAnthropicError(400, 'WorkBuddy serves ' + picked.model + ' on chat completions only, not on /v1/messages: send it to /v1/chat/completions instead')
+    // Select the adapter by model before dispatch. A native refusal is final.
+    try {
+      const chat = wbMessagesToChat(body)
+      chat.model = 'workbuddy:' + picked.model
+      control.messages = true
+      const result = await wbForwardChat(event, chat, control)
+      if (result.status < 400) return result
+      return { ...result, body: wbAnthropicError(result.status, wbRelayAnswerError(result)).body }
+    } catch (e) {
+      return wbAnthropicError(e.status || 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
+    }
   }
   const chat = JSON.parse(JSON.stringify(body))
   delete chat.conversation_id
@@ -334,6 +339,7 @@ async function wbRelayMessages(event, method, control) {
         renewed = true
         res.body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
         res.handle = ''
+        wbForwardCheck(control)
         if (!wbCanRenewChallenge(res.headers, res.body)) break
         try {
           const fresh = await wbEnsureFresh(account, { force: true })
@@ -346,7 +352,10 @@ async function wbRelayMessages(event, method, control) {
     }
     if (res.status < 400) {
       wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model }, account, control.live)
+      const choice = chat.tool_choice || {}
+      const names = new Set((chat.tools || []).map(t => t.name))
+      const ids = new Set(chat.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool_use').map(b => b.id) : []))
+      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model, choice, names, ids }, account, control.live)
     }
     let errText = ''
     try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
@@ -387,7 +396,13 @@ function wbAnthropicJoinEvent(st, ev) {
     else if (ev.delta.type === 'signature_delta') b.signature = (b.signature || '') + (ev.delta.signature || '')
     else if (ev.delta.type === 'input_json_delta') b.partial_json = (b.partial_json || '') + (ev.delta.partial_json || '')
   } else if (ev.type === 'content_block_stop' && st.blocks[ev.index] && st.blocks[ev.index].type === 'tool_use') {
-    try { st.blocks[ev.index].input = JSON.parse(st.blocks[ev.index].partial_json || '{}'); delete st.blocks[ev.index].partial_json } catch (e) { st.blocks[ev.index].input = {}; delete st.blocks[ev.index].partial_json }
+    const block = st.blocks[ev.index]
+    if (block.partial_json !== undefined) {
+      if (!wbFunctionArgs(block.partial_json)) throw wbErr('WorkBuddy 工具参数不完整')
+      block.input = JSON.parse(block.partial_json)
+      delete block.partial_json
+    }
+    if (!wbMessagesObject(block.input)) throw wbErr('WorkBuddy 工具参数无效')
   } else if (ev.type === 'message_delta') {
     if (ev.delta && ev.delta.stop_reason) {
       st.stopReason = ev.delta.stop_reason
@@ -424,12 +439,12 @@ function wbRelayStreamRespond(event, opts, account, live) {
   const streaming = opts.streaming
   const pump = async () => {
     const join = wbAnthropicJoinState(opts.model)
-    const blocks = new Set()
+    const blocks = new Set(), seen = new Set(), tools = new Set()
     let started = false, stopped = false, rest = '', tail = '', size = 0, disconnected = false, failure = ''
     let readDone = false
     try {
       for (;;) {
-        const part = await kettu.call('network.read', opts.upstreamHandle)
+        const part = await wbReadChatPart(opts.upstreamHandle)
         if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
         readDone = part.done === true
         const data = part.data || ''
@@ -450,26 +465,41 @@ function wbRelayStreamRespond(event, opts, account, live) {
             if (ev.type !== 'ping') {
               if (stopped || (!started && ev.type !== 'message_start')) throw wbErr('WorkBuddy 返回无效的消息顺序')
               if (ev.type === 'message_start') {
-                if (started || !ev.message) throw wbErr('WorkBuddy 返回无效的消息开头')
+                if (started || !ev.message || ev.message.content?.length) throw wbErr('WorkBuddy 返回无效的消息开头')
                 started = true
               } else if (ev.type.startsWith('content_block_')) {
                 if (!Number.isInteger(ev.index) || ev.index < 0 || ev.index >= 10000) throw wbErr('WorkBuddy 返回无效的内容索引')
                 if (ev.type === 'content_block_start') {
-                  if (blocks.has(ev.index) || !ev.content_block) throw wbErr('WorkBuddy 返回无效的内容开头')
+                  if (seen.has(ev.index) || !ev.content_block) throw wbErr('WorkBuddy 返回无效的内容开头')
+                  seen.add(ev.index)
                   blocks.add(ev.index)
+                  const block = ev.content_block
+                  if (block.type === 'tool_use') {
+                    const choice = opts.choice
+                    if (!opts.names.has(block.name) || !wbCredential(block.id) || opts.ids.has(block.id) ||
+                        choice.type === 'none' || (choice.type === 'tool' && block.name !== choice.name) ||
+                        (choice.disable_parallel_tool_use && tools.size)) throw wbErr('WorkBuddy 工具调用不匹配')
+                    opts.ids.add(block.id)
+                    tools.add(ev.index)
+                  }
                 } else if (!blocks.has(ev.index)) throw wbErr('WorkBuddy 内容不完整')
                 else if (ev.type === 'content_block_stop') blocks.delete(ev.index)
+                else if (ev.type !== 'content_block_delta' ||
+                    (tools.has(ev.index) ? ev.delta?.type !== 'input_json_delta' || typeof ev.delta.partial_json !== 'string'
+                      : ev.delta?.type === 'input_json_delta')) throw wbErr('WorkBuddy 返回无效的内容片段')
               } else if (ev.type === 'message_stop') {
-                if (blocks.size || !join.stopReason) throw wbErr('WorkBuddy 消息不完整')
+                if (blocks.size || !join.stopReason || (join.stopReason === 'tool_use') !== (tools.size > 0) ||
+                    (!tools.size && ['tool', 'any'].includes(opts.choice.type))) throw wbErr('WorkBuddy 消息不完整')
                 stopped = true
               }
-              if (!streaming || ev.type === 'message_start' || ev.type === 'message_delta') wbAnthropicJoinEvent(join, ev)
+              if (!streaming || tools.has(ev.index) || ev.type === 'message_start' || ev.type === 'message_delta') wbAnthropicJoinEvent(join, ev)
             }
           }
           if (!streaming) continue
-          if (stopped) {
+          // Hold tool blocks until their IDs, names, arguments and terminator are complete.
+          if (stopped || tools.size) {
             tail += frame
-            if (tail.length > 1024 * 1024) throw wbErr('WorkBuddy 流尾过大')
+            if (tail.length > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 流尾过大')
           } else send += frame
         }
         rest = text.slice(from)
@@ -497,7 +527,7 @@ function wbRelayStreamRespond(event, opts, account, live) {
       else { wbForwardStats.finished++; wbForwardStats.lastError = '' }
     }
   }
-  pump().catch(() => console.error('relay response cleanup failed'))
+  setTimeout(() => pump().catch(() => console.error('relay response cleanup failed')), 0)
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
 }
 
@@ -1320,36 +1350,20 @@ function wbRelayMediaModelsPublic(siteId) {
  *  once after WB_RELAY_DEADLINE_MS and writes its final body when ready, so network.request stays inside
  *  Kettu's 30 s deadline. A fast answer keeps its real HTTP status. */
 async function wbRelayDispatch(event, path, method, control) {
-  const known = /^\/v1\/((?:cn\/|intl\/)?messages(\/|$)|responses\/?$|images\/(generations|edits)\/?$|videos(\/|$)|media\/(tasks|models)\/?$|audio\/(speech|transcriptions|translations)\/?$|embeddings\/?$)/.test(path)
+  const known = /^\/v1\/(images\/(generations|edits)\/?$|videos(\/|$)|media\/(tasks|models)\/?$|audio\/(speech|transcriptions|translations)\/?$|embeddings\/?$)/.test(path)
   if (!known) return null
   const live = control && control.live ? control.live : null
   let timer
   let settled = false
-  const messages = /^\/v1\/(?:cn\/|intl\/)?messages(?:\/|$)/.test(path)
-  const responses = /^\/v1\/responses\/?$/.test(path)
-  if (responses) {
-    if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/responses')
-    try {
-      const parsed = wbJsonParse(await wbListenerBody(event))
-      if (!parsed.ok || !parsed.value || Array.isArray(parsed.value)) return wbErrorResponse(400, 'Invalid JSON body')
-      control.responses = wbResponsesToChat(parsed.value)
-      wbLiveUpdate(live, { kind: 'responses', requestedModel: control.responses.model, messages: control.responses.messages.length, stream: control.responses.stream })
-    } catch (e) { return wbErrorResponse(e.status || 400, e.message || String(e)) }
-  }
-  const run = async () => {
-    if (!responses) return await wbRelayDispatchInner(event, path, method, control)
-    try { return await wbForwardChat(event, control.responses, control) }
-    catch (e) { return wbErrorResponse(e.status || 502, wbScrubText(e.message || String(e))) }
-  }
+  const run = () => wbRelayDispatchInner(event, path, method, control)
   const speech = method === 'POST' && /^\/v1\/audio\/speech\/?$/.test(path)
   const transcribe = method === 'POST' && /^\/v1\/audio\/transcriptions\/?$/.test(path)
   const responseHeaders = () => control.speechHeaders || control.transcribeHeaders ||
-    (responses && control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' })
+    { 'content-type': 'application/json' }
   const plainTranscription = () => control.transcribeHeaders?.['content-type'].startsWith('text/plain')
   const formatError = (answer) => {
     if (!answer || answer.more || answer.status < 400) return answer
     const headers = responseHeaders()
-    if (responses && control.responses.stream) return { ...answer, headers, body: wbResponsesFailure(answer) }
     if (transcribe && plainTranscription()) return { ...answer, headers, body: wbRelayAnswerError(answer) }
     return answer
   }
@@ -1358,11 +1372,6 @@ async function wbRelayDispatch(event, path, method, control) {
     timer = setTimeout(() => {
       if (settled) return
       settled = true
-      if (messages) {
-        control.cancelled = true
-        if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
-        return resolve(wbAnthropicError(504, 'WorkBuddy 响应头等待超时'))
-      }
       if ((speech && !control.speechHeaders) || (transcribe && !control.transcribeHeaders)) {
         control.cancelled = true
         return resolve(wbErrorResponse(504, 'Audio request body timed out'))
@@ -1382,7 +1391,7 @@ async function wbRelayDispatch(event, path, method, control) {
           : wbRelayLate(event, answer, live)).catch(() => console.error('relay response cleanup failed'))
       }, 0)
       resolve({ status: 200, headers, more: true, __deferred: true })
-    }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)
+    }, WB_RELAY_DEADLINE_MS)
   })
   try {
     const answer = await Promise.race([job, deadline])
@@ -1405,11 +1414,6 @@ const WB_RELAY_DEADLINE_MS = 20000
 const WB_RELAY_INLINE_MAX_BYTES = 1024 * 1024
 
 async function wbRelayDispatchInner(event, path, method, control) {
-  if (path === '/v1/messages' || path === '/v1/messages/' || path === '/v1/cn/messages' || path === '/v1/cn/messages/' || path === '/v1/intl/messages' || path === '/v1/intl/messages/') {
-    if (path.indexOf('/intl/') >= 0) return wbAnthropicError(400, 'WorkBuddy AI does not serve Anthropic /v1/messages; send the model to /v1/chat/completions')
-    return wbRelayMessages(event, method, control)
-  }
-  if (path === '/v1/messages/count_tokens' || path === '/v1/messages/count_tokens/') return wbAnthropicError(404, 'WorkBuddy does not serve /v1/messages/count_tokens')
   if (path === '/v1/images/generations' || path === '/v1/images/generations/') return wbRelayImage(event, method, control, 'generate')
   if (path === '/v1/images/edits' || path === '/v1/images/edits/') return wbRelayImage(event, method, control, 'edit')
   if (path === '/v1/videos' || path === '/v1/videos/' || path === '/v1/videos/generations' || path === '/v1/videos/generations/') return wbRelayVideoSubmit(event, method, control)

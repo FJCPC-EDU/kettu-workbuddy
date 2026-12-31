@@ -235,11 +235,11 @@ test('workbuddy_edit_image sends every input image to the edits endpoint', async
   let sent = null
   const p = await boot({
     open: async (url, init) => {
-      if (String(url).startsWith('https://cos.example/')) return { status: 200, headers: { 'content-type': 'image/png' }, body: 'iVBORw0KGgo=' }
+      if (String(url).startsWith('https://copilot.tencent.com/generated/')) return { status: 200, headers: { 'content-type': 'image/png' }, body: 'iVBORw0KGgo=' }
       sent = { url, init }
       return { status: 200, handle: 'up-edit', headers: {} }
     },
-    read: async () => ({ data: JSON.stringify({ code: 0, data: { data: [{ url: 'https://cos.example/out.png' }] } }), done: true }),
+    read: async () => ({ data: JSON.stringify({ code: 0, data: { data: [{ url: 'https://copilot.tencent.com/generated/out.png' }] } }), done: true }),
   })
   const out = await callTool(p, 'workbuddy_edit_image', { prompt: 'make it blue', model: 'hunyuan-image-alpha-edit', image: ['data:image/png;base64,QUJD', 'https://example.com/a.png'] })
   assert.equal(out.error, undefined)

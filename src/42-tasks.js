@@ -108,7 +108,7 @@ function wbTasksPublic(state, accounts) {
     const row = state.accounts[a.id] || {}
     const stale = !row.at || wbDay(row.at) !== wbDay() || !!row.error || Date.now() - (row.at || 0) > 60000
     const tasks = row.tasks || []
-    return { id: a.id, name: a.name || a.id, site: a.site, siteName: wbSite(a.site).nameZh,
+    return { id: a.id, name: wbDisplayName(a, accounts), site: a.site, siteName: wbSite(a.site).nameZh,
       at: row.at || 0, error: row.error || '', sections: row.sections || {}, stale,
       open: tasks.filter(t => !t.done), done: tasks.filter(t => t.done) }
   })

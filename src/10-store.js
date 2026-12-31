@@ -189,7 +189,18 @@ function wbRemoveAccount(id) {
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
-function wbPublicAccount(a) {
+function wbPublicAccount(a, accounts = [a]) {
+  const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
+  const fields = (src, keys) => {
+    if (!src || typeof src !== 'object') return null
+    const out = {}
+    for (const key of keys) {
+      const v = src[key]
+      if (typeof v === 'string') out[key] = clean(v)
+      else if (typeof v === 'boolean' || Number.isFinite(v)) out[key] = v
+    }
+    return out
+  }
   const expired = !wbAccessValid(a)
   const needsLogin = !wbCanAuthorize(a)
   return {
@@ -199,11 +210,11 @@ function wbPublicAccount(a) {
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
-    name: wbDisplayName(a),
+    name: wbDisplayName(a, accounts),
     uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
     authPaused: wbAuthPaused(a),
-    enterpriseName: wbScrubText(a.enterpriseName || '', a),
+    enterpriseName: clean(a.enterpriseName),
     expired,
     needsLogin,
     expiredReason: !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
@@ -212,10 +223,10 @@ function wbPublicAccount(a) {
     hasRefresh: wbRefreshable(a),
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
-    credits: a.credits || null,
-    checkin: a.checkin || null,
-    streak: a.streak || null,
-    lastError: wbScrubText(a.lastError || '', a),
+    credits: fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at']),
+    checkin: fields(a.checkin, ['day', 'outcome', 'credit', 'streak', 'at', 'source', 'authRefused', 'message']),
+    streak: fields(a.streak, ['days', 'nextTier', 'remaining', 'makeup', 'active', 'at']),
+    lastError: clean(a.lastError),
     lastErrorAt: Number(a.lastErrorAt) || 0,
     lastRefreshAt: Number(a.lastRefreshAt) || 0,
   }

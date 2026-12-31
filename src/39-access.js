@@ -1,5 +1,5 @@
 // Kettu validates its own listener secret. The /workbuddy and /u routes also
-// require the local client key. Authentication never permits remote CLI use.
+// require the local client key. Authentication does not enable remote access.
 // Optional LAN health checks have no authenticated model endpoints.
 
 'use strict'
@@ -11,12 +11,22 @@ const WB_ACCESS_KEY_PREFIX = 'wk-'
 // Fixed route segment after Kettu's own listener secret.
 const WB_ACCESS_PREFIX = '/workbuddy'
 
-// Only loopback clients may use the CLI, including on authenticated legacy paths.
+// Only loopback clients may use the relay, including on authenticated legacy paths.
 const WB_RELAY_ENDPOINTS = [
-  { id: 'chat', method: 'POST', path: '/v1/chat/completions', zh: '聊天', en: 'Chat Completions' },
-  { id: 'models', method: 'GET', path: '/v1/models', zh: '本机模型列表', en: 'Local models' },
+  { id: 'chat', method: 'POST', path: '/v1/chat/completions', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
+  { id: 'models', method: 'GET', path: '/v1/models', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
   { id: 'responses', method: 'POST', path: '/v1/responses', zh: 'Responses 桥接', en: 'Responses bridge' },
-  { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages 桥接', en: 'Messages bridge' },
+  { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
+  { id: 'images', method: 'POST', path: '/v1/images/generations', zh: '图片生成', en: 'Image generation' },
+  { id: 'edits', method: 'POST', path: '/v1/images/edits', zh: '图片编辑', en: 'Image edits' },
+  { id: 'videos', method: 'POST', path: '/v1/videos', zh: '视频提交（异步）', en: 'Video submit (async)' },
+  { id: 'videoGet', method: 'GET', path: '/v1/videos/{id}', zh: '视频查询', en: 'Video status' },
+  { id: 'videoCancel', method: 'POST', path: '/v1/videos/{id}/cancel', zh: '视频取消', en: 'Video cancel' },
+  { id: 'tts', method: 'POST', path: '/v1/audio/speech', zh: '语音合成（TTS）', en: 'Text to speech (TTS)' },
+  { id: 'asr', method: 'POST', path: '/v1/audio/transcriptions', zh: '语音转写（ASR）', en: 'Speech to text (ASR)' },
+  { id: 'embeddings', method: 'POST', path: '/v1/embeddings', zh: '文本嵌入（Embeddings）', en: 'Embeddings' },
+  { id: 'media', method: 'GET', path: '/v1/media/models', zh: '媒体模型列表', en: 'Media model list' },
+  { id: 'mcp', method: 'POST', path: '/mcp', zh: 'MCP 端点（给智能体用，非 OpenAI 协议）', en: 'MCP endpoint (for agents; not OpenAI protocol)' },
 ]
 
 /** Generates a fresh random user key (16 random bytes → 32 hex chars, prefixed). */
@@ -76,12 +86,15 @@ function wbAccessKeyEqual(presented, stored) {
   return diff === 0
 }
 
-/** True when the caller address is this computer: loopback, IPv6 loopback, or local hostname. */
+/** Keep the same direct loopback boundary on raw, keyed and old addresses. */
 function wbAccessFromLoopback(from) {
-  const f = String(from === undefined || from === null ? '' : from).trim().toLowerCase()
-  if (!f) return false
-  if (f === '::1' || f === 'localhost' || f === '0:0:0:0:0:0:0:1') return true
-  return /^(?:::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(f)
+  return typeof from === 'string' && /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1)$/i.test(from)
+}
+
+function wbAccessLocal(event) {
+  if (!wbAccessFromLoopback(event.from)) return false
+  const proxied = Object.keys(event.headers || {}).some(k => /^(?:x-wb-relay-secret|x-real-ip|x-forwarded-for|forwarded)$/i.test(k))
+  return !proxied || (wbLoopReverseActive() && wbAccessFromLoopback(wbReverseRealFrom(event)))
 }
 
 /** Header-presented user key: Authorization: Bearer <key> (or any scheme with the key), else X-API-Key. */
@@ -97,7 +110,7 @@ function wbAccessHeaderKey(event) {
 
 /** OpenAI-shaped 401 for a missing / wrong relay key. */
 function wbAccessUnauthorized() {
-  const answer = wbErrorResponse(401, 'Invalid or missing relay access key. Send "Authorization: Bearer <key>" (the key in CodeBuddy panel → Settings) to /workbuddy/v1/... (or the legacy /u/v1/... / path key /u/<key>/v1/...)', { code: 'invalid_api_key' })
+  const answer = wbErrorResponse(401, 'Invalid or missing relay access key. Send "Authorization: Bearer <key>" (the key in WorkBuddy panel → Settings) to /workbuddy/v1/... (or the legacy /u/v1/... / path key /u/<key>/v1/...)', { code: 'invalid_api_key' })
   if (answer.headers) answer.headers['www-authenticate'] = 'Bearer realm="workbuddy-relay"'
   return answer
 }
@@ -125,7 +138,7 @@ async function wbAccessKey() {
  * - `/u/v1/...`, `/u/mcp` (or `/u/<key>/v1/...`, `/u/<key>/mcp`): legacy keyed route, key
  *   required (header, or the path key); the `/u[/<key>]` prefix is stripped for routing.
  * - `/v1/...` and `/mcp`: loopback callers pass as before (listener secret already checked by
- *   Kettu); other callers must present the user key.
+ *   Kettu). Only health checks accept remote clients, even with a valid key.
  * - Anything else passes through unchanged (handlers answer 404).
  */
 async function wbAccessResolve(event, rawPath) {
@@ -241,7 +254,7 @@ function wbAccessInfo(settings) {
       loopbackOrigin: summary.loopbackOrigin,
       lanOrigin: summary.lanOrigin,
     },
-    // The optional LAN binding has no CLI routes. Never copy a model URL for it.
+    // The optional LAN binding only exposes health checks. Never copy a model URL for it.
     fixed: {
       active: !!(reverse && reverse.active),
       port: reverse && reverse.port ? reverse.port : 0,
@@ -254,8 +267,8 @@ function wbAccessInfo(settings) {
     endpoints: { loopback: endpoints, lan: [] },
     fixedEndpoints: { loopback: [], lan: [] },
     listenerSecretInBase: !!suffix,
-    noteZh: 'CodeBuddy 模型和目录仅限本机。请使用回环地址并保护好地址和密钥。',
-    noteEn: 'CodeBuddy models and the catalogue are local only. Keep the loopback URL and key private.',
+    noteZh: 'WorkBuddy 模型和目录仅限本机。请使用回环地址并保护好地址和密钥。',
+    noteEn: 'WorkBuddy models and the catalogue are local only. Keep the loopback URL and key private.',
   })
 }
 

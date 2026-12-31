@@ -1,9 +1,9 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.20",
+  "version": "0.5.21",
   "private": true,
   "type": "module",
-  "description": "Local CodeBuddy CLI sign-in, chat, caller tools and usage for Kettu",
+  "description": "WorkBuddy models, multi-account chat, check-in and rewards",
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:native": "node scripts/build-native.mjs",

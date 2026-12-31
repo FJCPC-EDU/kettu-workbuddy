@@ -628,10 +628,13 @@ test('an old stream finishing after re-login cannot restore success preference',
   await p.waitFor(() => p.store.get('forward-live')?.some(r => r.state === 'done'))
   p.store.set('account-index', ['a1', 'a0'])
   p.store.set('account:a1', accounts[1])
+  release = undefined
   await p.emit('network.request', request('independent'))
+  await p.waitFor(() => release) // The response pump starts after the listener returns.
   assert.equal(p.store.get('account:a0').access, 'fresh')
   assert.deepEqual(users(p), ['u0', 'u0', 'u1'])
   release({ data: sse({}), done: true })
+  await p.waitFor(() => p.finishes.some(f => f.handle === 'route-independent'))
 })
 
 test('a saved HTML 401 never blocks chat after restart', async () => {

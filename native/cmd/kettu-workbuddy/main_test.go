@@ -92,7 +92,7 @@ func TestCompanionEndToEnd(t *testing.T) {
 		t.Fatalf("ping failed: %v", got["p1"])
 	}
 
-	// importRead accepts a plugin backup and refuses relative/missing paths.
+	// No file login is available, even for a valid plugin backup.
 	dir := t.TempDir()
 	file := filepath.Join(dir, "workbuddy-accounts-20261228-101112.json")
 	want := `{"format":"workbuddy-accounts","version":1,"accounts":[{"site":"workbuddy"}]}`
@@ -110,11 +110,10 @@ func TestCompanionEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	if got["f1"]["ok"] != true || got["f1"]["result"].(map[string]any)["text"] != want {
-		t.Fatalf("importRead text mismatch: %v", got["f1"])
-	}
-	if got["f2"]["ok"] != false || got["f3"]["ok"] != false {
-		t.Fatalf("invalid paths must fail: %v / %v", got["f2"], got["f3"])
+	for _, id := range []string{"f1", "f2", "f3"} {
+		if got[id]["ok"] != false || got[id]["result"] != nil {
+			t.Fatal("an obsolete backup request returned file data")
+		}
 	}
 	send(map[string]any{"type": "deviceToken", "id": "d1"})
 	if denied := next(); denied["ok"] != false || denied["error"] != "workbuddy_device_proof_unavailable" || denied["result"] != nil {

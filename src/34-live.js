@@ -80,20 +80,22 @@ function wbLiveNumber(value) {
 
 function wbLiveAccountChanged(account) {
   if (!wbLiveAccountsCache) return
-  const key = account.access || account.refresh || account.key
-  const match = wbLiveAccountsCache.find((a) => a.id === account.id && a.access === account.access && a.refresh === account.refresh && a.key === account.key)
+  const match = wbLiveAccountsCache.find(a => a.id === account.id && WB_LIVE_SECRETS.every(k => a[k] === account[k]))
   if (match) Object.assign(match, { name: account.name, uid: account.uid, site: account.site })
-  else if (key) {
-    wbLiveAccountsCache.unshift({ id: account.id, name: account.name, uid: account.uid, site: account.site, access: account.access, refresh: account.refresh, key: account.key })
+  else if (account.id) {
+    const entry = { id: account.id, name: wbDisplayName(account), uid: account.uid, site: account.site }
+    for (const key of WB_LIVE_SECRETS) entry[key] = account[key]
+    wbLiveAccountsCache.unshift(entry)
     wbLiveRedactionEpoch++
   }
 }
 
+const WB_LIVE_SECRETS = ['access', 'refresh', 'key', 'deviceToken', 'device_token']
 function wbLiveRedact(value, accounts) {
   let text = String(value || '')
   // Remove every known token before truncation, including another account's.
   for (const account of accounts) {
-    for (const key of ['access', 'refresh', 'key']) {
+    for (const key of WB_LIVE_SECRETS) {
       if (typeof account[key] === 'string' && account[key]) text = text.split(account[key]).join('[token]')
     }
   }
@@ -365,7 +367,8 @@ function wbCreditAccountKey(row) {
 
 function wbCreditAccountLabel(key, accounts, names) {
   const current = key.startsWith('@') && (accounts || []).find((a) => a.id === key.slice(1))
-  return { id: key.startsWith('@') ? key.slice(1) : '', name: current ? current.name || current.uid || current.id : names[key] || key, site: current ? current.site : '' }
+  const name = current ? wbDisplayName(current) : names[key] || key
+  return { id: key.startsWith('@') ? key.slice(1) : '', name: wbScrubText(wbLiveRedact(name, accounts || []), current), site: current ? current.site : '' }
 }
 
 function wbCreditArchive(data) {
@@ -573,7 +576,7 @@ function wbUsageReport(credit, accounts) {
     return {
       model: id || '—',
       kind: kind,
-      media: kind !== 'chat',
+      media: !['chat', 'messages', 'responses'].includes(kind),
       credits: wbCreditRound((c.byModel || {})[id] || 0),
       estimated: wbCreditRound((c.estByModel || {})[id] || 0),
       calls: Math.max(0, (c.calls.byModel || {})[id] || 0),
