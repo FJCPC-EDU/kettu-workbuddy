@@ -219,11 +219,56 @@ function wbRouteFree(row, now) {
   return !!row && (row.rate === 0 || !!wbLivePromoOf(row.promos, now)?.free)
 }
 
+// Hub v2.9.7 limits manual catalogue refreshes to one per 30s. Reuse only a
+// delivered conversation's own check. Replacing the route entry (including
+// a manual refresh), clearing it or restarting the plugin invalidates it.
+const WB_CHAT_CATALOG_MS = 30000
+const wbChatCatalogChecks = new WeakMap()
+
+async function wbChatCatalogGrant(a) {
+  const { hex } = await kettu.call('crypto.sha256', { data: JSON.stringify([wbLoginKey(a), wbDomainOf(a),
+    a.credentialRevision, a.accessIssuedAt, a.expires, a.access, a.refresh, wbBrowserDeviceToken(a), a.tier?.paid]) })
+  if (!/^[a-f0-9]{64}$/i.test(hex)) throw wbErr('无法核对模型授权', { authChanged: true })
+  return hex
+}
+
+function wbChatCatalogRecent(check, now) {
+  return now >= check.at && now - check.at < WB_CHAT_CATALOG_MS && now < check.validUntil
+}
+
 async function wbRouteChatCatalog(target, route, body) {
-  // Share the parser with provider sync. Do not batch independent chat
-  // admissions by account, which would undo smooth weighted dispatch.
-  const { rows, policy } = await wbReadCatalog(target.account)
-  return { rows, denied: wbRouteCatalogCheck(policy, target, rows, route, body) }
+  const a = target.account, slot = wbChatActive.get(route.live)
+  const required = a.site === 'workbuddy' && target.requireListed
+  const key = wbLoginKey(a)
+  const pending = required && wbCatalogReads.get(key)
+  const entry = wbRouteData?.catalogs[a.id]
+  const recent = required && !pending && entry && wbChatCatalogChecks.get(entry)
+  const now = Date.now()
+  if (recent && slot && route.continuation && recent.session === route.conversation && wbChatSessions.has(route.conversation) &&
+      target.model === recent.row.id && !target.backup && !target.unlisted && wbChatCatalogRecent(recent, now) &&
+      wbAccessValid(a) && !wbTokenNear(a, now) && !wbAuthPaused(a) && !wbRenewalHold(a) &&
+      !wbRefreshing.has(key) && recent.grant === await wbChatCatalogGrant(a)) {
+    // Consume it before dispatch. Only another complete delivery may keep
+    // it, with its original timestamp, never a sliding lifetime.
+    wbChatCatalogChecks.delete(entry)
+    slot.entry = entry
+    slot.check = recent
+    slot.reused = true
+    const rows = [recent.row]
+    return { rows, denied: wbRouteCatalogCheck(entry.policy, target, rows, route, body) }
+  }
+  // Observe an explicit refresh already in flight, including its failure.
+  // Independent chat admissions still keep separate scheduling decisions.
+  const { rows, policy, check } = await (pending || wbReadCatalog(a, required))
+  const denied = wbRouteCatalogCheck(policy, target, rows, route, body)
+  if (!denied && check && slot) {
+    const row = rows.find(m => m.id === target.model)
+    if (row) {
+      slot.entry = check.entry
+      slot.check = { at: check.at, validUntil: check.validUntil, grant: check.grant, session: route.conversation, row }
+    }
+  }
+  return { rows, denied }
 }
 
 function wbUnlistedDenied(policy, model) {

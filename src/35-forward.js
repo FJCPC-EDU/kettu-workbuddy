@@ -1599,6 +1599,26 @@ async function wbForwardChat(event, body, control) {
   return finalAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
 }
 
+// A chat POST may already have reached the model. A definite invalid_token
+// can refresh the login for the next request, never resubmit this one.
+async function wbChatRefusalAnswer(account, original, res, control) {
+  const text = await wbForwardReadAll(res.handle, 256 * 1024).catch(() => null)
+  const refusal = wbRouteRefusal(res.status, res.headers || {}, text || '')
+  if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
+  else if (text !== null && !control.cancelled && res.status === 401 && refusal?.reason === 'authentication') {
+    if (wbSameCredentials(account, original) && wbRefreshable(account)) {
+      try {
+        await wbEnsureFresh(account, { force: true })
+      } catch (e) {
+        if (wbSignInGone(e)) return { refusal, answer: wbErrorResponse(401, 'WorkBuddy 拒绝了续期授权，请重新登录', { code: 12153 }) }
+      }
+    } else if (!wbSite(account.site).ai) {
+      await wbPauseAccountAuth(account, 'invalid_token', '上游拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
+    }
+  }
+  return { refusal, answer: wbUpstreamError(res.status, res.headers || {}, text || '') }
+}
+
 async function wbForwardChatAttempt(event, body, control, target, route) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return wbErrorResponse(400, 'Send a JSON object such as {"model": "...", "messages": [...]}')
   if (!Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
@@ -1620,7 +1640,7 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   wbAfterToolsBoundary(chat, target.account, false)
   // Fit function names consistently in declarations, choices and history.
   const toolNames = wbFitTools(chat).names
-  // Optional model metadata can refine the request. It cannot renew a rejected login.
+  // Finish the read-only permission check before committing the chat.
   let catalog = null
   try {
     const { rows, denied } = await wbRouteChatCatalog(target, route, body)
@@ -1629,7 +1649,7 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   } catch (e) {
     const status = e.status >= 400 && e.status <= 599 ? e.status : 502
     if (e.verification || e.renewalFailed || e.authChanged || wbSignInGone(e)) return wbErrorResponse(status, wbScrubText(e.message, target.account))
-    if (target.backup || target.unlisted || target.requireListed || e.restricted || e.status === 403 || e.catalogFailure || e.businessError) {
+    if (target.backup || target.unlisted || target.requireListed || e.catalogAuthRefusal || e.restricted || e.status === 403 || e.catalogFailure || e.businessError) {
       return wbErrorResponse(status, '无法核对 WorkBuddy 模型权限')
     }
     // A catalogue can be unavailable while chat is still authorized.
@@ -1641,74 +1661,33 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
 
   let account = target.account
   let res
-  let renewed = false
-  let headers = {}
   const wantStream = body.stream === true
-  for (;;) {
-    try {
-      account = await wbEnsureFresh(account)
-    } catch (e) {
-      wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
-      await wbNoteAccountError(account, e)
-      return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, wbForwardStats.lastError, wbSignInGone(e) ? { code: 12153 } : {})
-    }
-    wbForwardStats.lastAccount = account.name || account.id
-    wbForwardCheck(control)
-    const ids = await wbChatIds(account, route)
-    headers = await wbForwardChatHeaders(site, account, ids, chat.model)
-    const payload = JSON.stringify(chat)
-    try { await wbClaimChat(control.live, account) }
-    catch (e) { return wbErrorResponse(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
-    try {
-      wbLiveUpdate(control.live, { stage: 'open' }, account)
-      res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', headers, payload, control)
-    } catch (e) {
-      // A transport failure is not an HTTP error response. Replaying it through
-      // fetch could bill a second chat and hide the original stage of failure.
-      if (control && control.cancelled) return wbErrorResponse(504, 'WorkBuddy 响应头等待超时')
-      wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
-      await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
-      return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
-    }
-    if (res.status === 401) {
-      const body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
-      wbForwardCheck(control)
-      res = { status: 401, headers: res.headers || {}, body: body }
-      if (wbCanRenewChallenge(res.headers, body)) {
-        if (!renewed && wbRefreshable(account)) {
-          renewed = true
-          try {
-            const fresh = await wbEnsureFresh(account, { force: true })
-            if (wbRecoveredAccess(account, fresh)) {
-              account = fresh
-              continue
-            }
-          } catch (e) {
-            wbForwardStats.lastError = wbScrubText(e.message, account).slice(0, 200)
-            if (wbSignInGone(e)) return wbErrorResponse(401, 'WorkBuddy 拒绝了续期授权，请重新登录', { code: 12153 })
-            return wbUpstreamError(401, res.headers, body)
-          }
-        }
-        if (renewed && !site.ai) await wbPauseAccountAuth(account, 'invalid_token', '上游拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
-      }
-    }
-    break
+  try {
+    account = await wbEnsureFresh(account)
+  } catch (e) {
+    wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
+    await wbNoteAccountError(account, e)
+    return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, wbForwardStats.lastError, wbSignInGone(e) ? { code: 12153 } : {})
+  }
+  wbForwardStats.lastAccount = account.name || account.id
+  wbForwardCheck(control)
+  const ids = await wbChatIds(account, route)
+  const headers = await wbForwardChatHeaders(site, account, ids, chat.model)
+  const payload = JSON.stringify(chat)
+  try { await wbClaimChat(control.live, account) }
+  catch (e) { return wbErrorResponse(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
+  try {
+    wbLiveUpdate(control.live, { stage: 'open' }, account)
+    res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', headers, payload, control)
+  } catch (e) {
+    if (control && control.cancelled) return wbErrorResponse(504, 'WorkBuddy 响应头等待超时')
+    wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
+    await wbLog('模型转发失败（open，' + target.model + '）：' + wbForwardStats.lastError, 'error', account)
+    return wbErrorResponse(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
   }
   if (res.status >= 400) {
-    let text = ''
-    if (res.handle) {
-      try {
-        text = await wbForwardReadAll(res.handle, 256 * 1024)
-      } catch (e) {
-        text = typeof res.body === 'string' ? res.body : ''
-      }
-    } else {
-      text = typeof res.body === 'string' ? res.body : ''
-    }
-    const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
+    const { refusal, answer: rejected } = await wbChatRefusalAnswer(account, target.account, res, control)
     route.refusal = refusal
-    if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
-    const rejected = wbUpstreamError(res.status, res.headers || {}, text)
     const error = wbJsonParse(rejected.body).value.error
     if (res.status === 400 && error.code === '11153' && !refusal) wbAfterToolsBoundary(chat, account, true)
     wbForwardStats.lastError = error.message

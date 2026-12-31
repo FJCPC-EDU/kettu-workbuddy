@@ -640,12 +640,13 @@ async function wbClearLoginCatalog(account, startedAt) {
   })
 }
 
-async function wbReadCatalog(account) {
+async function wbReadCatalog(account, chatCatalog = false) {
   const site = wbSite(account.site)
   const startedAt = Date.now()
+  wbChatCatalogChecks.delete(wbRouteData?.catalogs[account.id])
   let cfg
   try {
-    cfg = await wbGet(account, '/v3/config', { base: site.endpoint, noRetry: true })
+    cfg = await wbGet(account, '/v3/config', { base: site.endpoint, noRetry: true, chatCatalog })
   } catch (e) {
     if (e.catalogAuthRefusal || e.signInGone || e.redirect || e.catalogFormat || e.restricted ||
         (!e.network && !e.notSent && !e.authChanged && !(e.status >= 500))) {
@@ -655,8 +656,9 @@ async function wbReadCatalog(account) {
   }
   const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
   const capAliases = wbModelCapAliasGroups(cfg)
+  const entry = rows.length && await wbRouteCatalog(account, rows, capAliases, cfg.policy, cfg.grant)
   if (!rows.length) await wbClearLoginCatalog(account, startedAt)
-  else if (!await wbRouteCatalog(account, rows, capAliases, cfg.policy)) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
+  else if (!entry) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
   const media = wbMediaModelsFromConfig(cfg)
   const key = wbLoginKey(account)
   if (rows.length) wbCatalogMissUntil.delete(key)
@@ -665,7 +667,8 @@ async function wbReadCatalog(account) {
   if (wbMediaCatalogs.size > 500) wbMediaCatalogs.delete(wbMediaCatalogs.keys().next().value)
   const reason = media.length && cfg.reason === '聊天模型列表为空' ? '仅返回媒体模型，聊天模型列表为空' : cfg.reason
   const catalogError = rows.length ? '' : reason + '（HTTP ' + cfg.httpStatus + (cfg.businessCode ? '，code ' + cfg.businessCode : '') + '）'
-  return { rows, media, capAliases, catalogError, policy: cfg.policy }
+  return { rows, media, capAliases, catalogError, policy: cfg.policy,
+    ...(entry && cfg.grant ? { check: { entry, grant: cfg.grant, at: startedAt, validUntil: cfg.validUntil } } : {}) }
 }
 
 async function wbModelCatalog(account) {

@@ -180,6 +180,8 @@ for (const stream of [true, false]) {
         ...(tool_choice === 'required' ? { tool_calls: [call(0, 'required_call', option.name, '{}')] } : {}),
       }, tool_choice === 'required' ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n', done: true }),
     })
+    assert.equal((await send(p, 'fixture-refusal', { stream, tool_choice })).status, 401)
+    assert.equal(payloads.length, 1, 'an unauthorized response must not replay the prompt')
     const id = 'fixture-choice-retry'
     const answer = await send(p, id, { stream, tool_choice })
     assert.equal(answer.status, 200)

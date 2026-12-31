@@ -520,9 +520,9 @@ test('same-turn optional config 401 cannot spend a refresh token or drain four a
     p.clock.now += 6000
   }
   assert.deepEqual({ statuses, refreshes, expired: list.filter(a => p.store.get('account:' + a.id).expired).length },
-    { statuses: Array(9).fill(200), refreshes: 0, expired: 0 })
+    { statuses: [200, ...Array(8).fill(401)], refreshes: 0, expired: 0 })
   assert.equal(seen.size, 1)
-  assert.equal(new Set(users(p)).size, 1)
+  assert.deepEqual(users(p), ['u0'])
 })
 
 async function authorize(p, site) {
@@ -558,11 +558,12 @@ test('only a new WorkBuddy browser grant restores a revoked account', async () =
   assert.equal((await send(p, 'back')).status, 200)
 })
 
-test('chat challenge still renews once after optional config challenge and preserves the rotated pair', async () => {
+test('an optional config challenge stops chat, and a later chat challenge renews only for future requests', async () => {
   let opens = 0, renewals = 0
+  let refused = true
   const p = await boot('smart', {
     fetch: async url => {
-      if (url.endsWith('/v3/config')) return challenge
+      if (url.endsWith('/v3/config')) return refused ? challenge : apiResponse({})
       if (url.endsWith('/auth/token/refresh')) {
         renewals++
         return apiResponse({ accessToken: 'new-access-token', refreshToken: 'rotated-refresh-token', expiresIn: 3600 })
@@ -572,7 +573,12 @@ test('chat challenge still renews once after optional config challenge and prese
     open: async () => ++opens === 1 ? { ...challenge, handle: 'denied' } : { status: 200, handle: 'up' },
     read: async handle => ({ data: handle === 'denied' ? '{}' : sse({}), done: true })
   }, [accounts[0]])
-  assert.equal((await send(p, 'renew')).status, 200)
+  assert.equal((await send(p, 'config')).status, 401)
+  assert.deepEqual([opens, renewals], [0, 0])
+  refused = false
+  assert.equal((await send(p, 'renew')).status, 401)
+  assert.deepEqual([opens, renewals], [1, 1])
+  assert.equal((await send(p, 'next')).status, 200)
   assert.equal(opens, 2)
   assert.equal(renewals, 1)
   assert.equal(p.store.get('account:a0').refresh, 'rotated-refresh-token')

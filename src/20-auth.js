@@ -887,8 +887,8 @@ async function wbPollPendingLogins(now) {
 
 // ---- authenticated reads --------------------------------------------------
 
-// A catalogue or task challenge cannot trigger a second credential rotation.
-// Only an explicit session revocation affects unrelated operations.
+// Only a required chat preflight can renew a challenged catalogue read.
+// Background catalogue sync and tasks must not spend a whole pool's grants.
 async function wbRequest(account, method, path, options = {}) {
   const site = wbSite(account.site)
   const base = options.base || site.endpoint
@@ -924,17 +924,35 @@ async function wbRequest(account, method, path, options = {}) {
       .find(value => value && value !== '0') || topCode : topCode
     const code = /^-?\d{1,8}$/.test(business) ? Number(business) : 0
     const status = res.status
+    const revoked = status < 500 && (status === 401 || !doc?.reason) && (
+      wbRevokedResponse(res.headers, doc?.body || res.body) ||
+      (catalog && status === 401 && env.data && wbRevokedResponse(res.headers, JSON.stringify(env.data))))
+    const verification = wbVerificationError(env) || (catalog && env.data && wbVerificationError(env.data))
+    // The official AuthenticationHttpInterceptor recognizes a JSON 401.
+    // A bare gateway status, HTML, device check or explicit hold is final.
+    const challenge = productConfig && options.chatCatalog && !site.ai && attempt === 0 && status === 401 &&
+      !revoked && !verification && code !== 12153 && !wbIsRestricted(status, env) &&
+      !wbRouteHeader(res.headers, 'retry-after') && !wbGatewayHtml(res.headers, res.body) &&
+      (wbInvalidBearer(res.headers) || (env.code === 401 && !wbRouteHeader(res.headers, 'www-authenticate')))
     if (catalog) {
       const latest = await wbLoadAccount(a.id, true)
+      // A parallel renewal may have finished while the old GET was in flight.
+      if (challenge && wbRecoveredAccess(a, latest) && latest.credentialRevision > (a.credentialRevision || 0)) continue
       if (!wbSameCredentials(a, latest) || !wbAccessValid(latest)) throw wbErr('WorkBuddy 授权已变化，请重新读取目录', { status: 409, authChanged: true })
     }
-    if (status < 500 && !doc?.reason && wbRevokedResponse(res.headers, doc?.body || res.body)) {
+    if (revoked) {
       const reason = /invalid_grant/i.test(res.body) ? 'invalid_grant' : '登录已被 WorkBuddy 撤销'
       await wbMarkExpired(a, reason)
       throw wbErr('登录已被撤销，请重新登录', { status: 401, upstreamStatus: status, code, signInGone: true })
     }
-    const verification = wbVerificationError(env)
     const reason = [env.msg, env.message, env.error?.message, env.data?.message].filter(x => typeof x === 'string').join(' ')
+    if (challenge && wbSameCredentials(account, a) && wbRefreshable(a)) {
+      // Hub v2.9.7 fetch_remote_product_config. Only retry this read, with a
+      // verified new grant on the same login, before any prompt is submitted.
+      await wbClearLoginCatalog(a, Date.now())
+      const fresh = await wbEnsureFresh(a, { force: true })
+      if (wbRecoveredAccess(a, fresh)) continue
+    }
     if (taskDay && status < 500 && (WB_CHECKIN_BLOCKED.test(reason) || code === 11140)) {
       return wbTaskRefusal(a, wbErr('任务被安全检查拦截', { status, code, blocked: true, restricted: true, retryAt: wbRetryAfterAt(res.headers) }))
     }
@@ -972,6 +990,7 @@ async function wbRequest(account, method, path, options = {}) {
       const custom = a.enterpriseId && wbCatalogAllowed(env, a) && (!env.data || wbCatalogAllowed(env.data, a))
         ? await wbEnterpriseCustomModels(a) : null
       const cfg = wbProductConfig(env, { account: a, custom })
+      if (!site.ai && cfg.agent?.models.length) cfg.grant = await wbChatCatalogGrant(a)
       cfg.httpStatus = status
       cfg.businessCode = business
       return cfg

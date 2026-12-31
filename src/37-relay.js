@@ -296,7 +296,7 @@ async function wbRelayMessages(event, body, control) {
     const a = target.account
     wbLiveUpdate(control.live, { accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
     const site = wbSite(a.site)
-    if (target.backup || target.unlisted || !wbRouteModels(wbRouteData, a, Date.now())) {
+    if (target.requireListed || target.backup || target.unlisted || !wbRouteModels(wbRouteData, a, Date.now())) {
       const { denied } = await wbRouteChatCatalog(target, route, body)
       if (denied) {
         wbForwardCountFailure(control.live)
@@ -307,45 +307,27 @@ async function wbRelayMessages(event, body, control) {
     const start = Date.now()
     let account = a
     let res = null
-    let headers = {}
-    let sentBody = JSON.stringify(chat)
-    let renewed = false
-    for (;;) {
-      try {
-        account = await wbEnsureFresh(account)
-      } catch (e) {
-        await wbNoteAccountError(account, e)
-        wbForwardCountFailure(control.live)
-        return wbAnthropicError(e.status || 502, wbScrubText(e.message, account))
-      }
-      wbForwardCheck(control)
-      const ids = await wbChatIds(account, route)
-      headers = await wbForwardChatHeaders(site, account, ids, chat.model)
-      try { await wbClaimChat(control.live, account) }
-      catch (e) { return wbAnthropicError(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
-      try {
-        wbLiveUpdate(control.live, { stage: 'open' }, account)
-        res = await wbForwardOpen(site.endpoint + '/v1/messages', headers, sentBody, control)
-      } catch (e) {
-        if (control.cancelled) return wbAnthropicError(504, 'WorkBuddy 响应头等待超时')
-        wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
-        wbForwardCountFailure(control.live)
-        return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
-      }
-      if (res.status === 401 && !renewed && wbRefreshable(account) && wbInvalidBearer(res.headers)) {
-        renewed = true
-        res.body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
-        res.handle = ''
-        wbForwardCheck(control)
-        if (!wbCanRenewChallenge(res.headers, res.body)) break
-        try {
-          const fresh = await wbEnsureFresh(account, { force: true })
-          if (!wbRecoveredAccess(account, fresh)) break
-          account = fresh
-          continue
-        } catch (e) { break }
-      }
-      break
+    try {
+      account = await wbEnsureFresh(account)
+    } catch (e) {
+      await wbNoteAccountError(account, e)
+      wbForwardCountFailure(control.live)
+      return wbAnthropicError(e.status || 502, wbScrubText(e.message, account))
+    }
+    wbForwardCheck(control)
+    const ids = await wbChatIds(account, route)
+    const headers = await wbForwardChatHeaders(site, account, ids, chat.model)
+    const sentBody = JSON.stringify(chat)
+    try { await wbClaimChat(control.live, account) }
+    catch (e) { return wbAnthropicError(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
+    try {
+      wbLiveUpdate(control.live, { stage: 'open' }, account)
+      res = await wbForwardOpen(site.endpoint + '/v1/messages', headers, sentBody, control)
+    } catch (e) {
+      if (control.cancelled) return wbAnthropicError(504, 'WorkBuddy 响应头等待超时')
+      wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
+      wbForwardCountFailure(control.live)
+      return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
     }
     if (res.status < 400) {
       wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
@@ -354,11 +336,8 @@ async function wbRelayMessages(event, body, control) {
       const ids = new Set(chat.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool_use').map(b => b.id) : []))
       return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: target.model, choice, names, ids }, account, control.live)
     }
-    let errText = ''
-    try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
-    const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
-    if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
-    const answer = wbMessagesError(wbUpstreamError(res.status, res.headers, errText))
+    const { refusal, answer: rejected } = await wbChatRefusalAnswer(account, a, res, control)
+    const answer = wbMessagesError(rejected)
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
     if (refusal) await wbChatRefused(account, target.model, refusal, answer)

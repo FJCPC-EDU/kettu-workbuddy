@@ -76,7 +76,7 @@ for (const [site, endpoint] of [['workbuddy', 'https://copilot.tencent.com'], ['
   })
 }
 
-test('401 renewal rebuilds complete chat headers with only the new authorization', async () => {
+test('401 renewal rebuilds chat headers only on the next explicit request', async () => {
   const a = makeAccount()
   let opened = 0
   const plugin = await boot({ storage: storageWithAccounts([a]),
@@ -84,7 +84,10 @@ test('401 renewal rebuilds complete chat headers with only the new authorization
     open: async () => (++opened === 1 ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, handle: 'auth-error' } : { status: 200, handle: 'auth-ok' }),
     read: async (handle) => ({ data: handle === 'auth-error' ? 'invalid_token' : sse([{ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] }]), done: true }),
   })
-  await send(plugin, { model: 'glm-test', messages: [{ role: 'user', content: 'hi' }] })
+  const ask = { model: 'glm-test', messages: [{ role: 'user', content: 'hi' }] }
+  assert.equal((await send(plugin, ask))[0].status, 401)
+  assert.equal(opened, 1)
+  assert.equal((await send(plugin, ask, { id: 'explicit-retry' }))[0].status, 200)
   const calls = plugin.requests.filter((r) => r.open)
   assert.equal(calls.length, 2)
   assert.equal(calls[1].init.headers.Authorization, 'Bearer fresh-parity-access')

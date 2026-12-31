@@ -49,7 +49,7 @@ test('conversation and turn stay stable across tool steps and renew on the next 
   assert.notEqual(headers[0]['X-Request-ID'], headers[1]['X-Request-ID'])
 })
 
-test('concurrent CN 401 invalid_token shares one renewal and each request retries once on the same account', async () => {
+test('concurrent CN 401 invalid_token shares one renewal without replaying either chat', async () => {
   const a = makeAccount({ id: 'wb_shared', uid: 'u-shared', expires: Date.now() + 3600 * 1000 })
   let refreshes = 0
   const auths = []
@@ -70,10 +70,12 @@ test('concurrent CN 401 invalid_token shares one renewal and each request retrie
   })
   const event = (id) => ({ id, listener: 'WorkBuddy models', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'glm-identity', stream: false, messages: [{ role: 'user', content: 'hi ' + id }] }) })
   const answers = await Promise.all([p.emit('network.request', event('one')), p.emit('network.request', event('two'))])
-  assert.deepEqual(answers.map((x) => x[0].status), [200, 200])
+  assert.deepEqual(answers.map((x) => x[0].status), [401, 401])
   assert.equal(refreshes, 1, 'the rotating refresh token is only spent once')
   assert.equal(auths.filter((v) => v === 'Bearer ' + a.access).length, 2)
-  assert.equal(auths.filter((v) => v === 'Bearer shared-fresh-token').length, 2, 'each request retried once with the new token')
+  assert.equal(auths.length, 2)
+  assert.equal((await p.emit('network.request', event('three')))[0].status, 200)
+  assert.equal(auths.at(-1), 'Bearer shared-fresh-token')
   const stored = p.store.get('account:wb_shared')
   assert.equal(stored.expired, false)
   assert.equal(stored.authPauseUntil, undefined)
@@ -119,11 +121,12 @@ test('a transient CN 12153 shares one renewal, pauses only that account, and bat
   assert.ok(statusCalls > statusBefore, 'the healthy account still checks in')
 })
 
-test('a CN chat that stays 401 invalid_token after one renewal retries once then pauses without expiring', async () => {
-  const a = makeAccount({ id: 'wb_401', uid: 'u-401' })
+test('a CN chat refused after preflight renewal pauses without another renewal or replay', async () => {
+  const a = makeAccount({ id: 'wb_401', uid: 'u-401', expires: Date.now() + 10000 })
   let opens = 0
   let refreshes = 0
   const p = await boot(a, {
+    prefs: { registerProviders: false },
     fetch: async (url) => {
       if (url.endsWith('/v2/plugin/auth/token/refresh')) {
         refreshes++
@@ -141,7 +144,7 @@ test('a CN chat that stays 401 invalid_token after one renewal retries once then
   const [answer] = await p.emit('network.request', event('x'))
   assert.equal(answer.status, 401)
   assert.equal(refreshes, 1, 'one shared renewal for the rejected access token')
-  assert.equal(opens, 2, 'exactly one retry on the same account')
+  assert.equal(opens, 1, 'no automatic replay')
   const stored = p.store.get('account:wb_401')
   assert.equal(stored.expired, false, 'an unconfirmed invalid_token pauses instead of expiring')
   assert.ok(stored.authPauseUntil > Date.now())

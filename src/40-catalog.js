@@ -22,7 +22,7 @@ function wbCatalogDocument(res) {
   return { env, body }
 }
 
-function wbCatalogAllowed(row, account) {
+function wbCatalogAllowed(row, account, validity) {
   if (!row || typeof row !== 'object' || row.disabled === true || row.isDisabled === true || row.enabled === false ||
       row.isEnabled === false || row.eligible === false || row.available === false || row.isAvailable === false ||
       row.allowed === false || row.authorized === false || row.hasPermission === false || row.permission === false ||
@@ -35,7 +35,11 @@ function wbCatalogAllowed(row, account) {
   if (row.site && WB_SITE_IDS.includes(row.site) && row.site !== account.site) return false
   if (account.site && ['cn', 'intl'].includes(row.realm) && (row.realm === 'intl') !== wbSite(account.site).ai) return false
   const until = row.expiresAt || row.expireAt || row.validUntil
-  if (until && !(wbCreditTime(until) > Date.now())) return false
+  if (until) {
+    const end = wbCreditTime(until)
+    if (!(end > Date.now())) return false
+    if (validity) validity.until = Math.min(validity.until, end)
+  }
   return !row.validFrom || wbCreditTime(row.validFrom) <= Date.now()
 }
 
@@ -88,13 +92,13 @@ function wbCatalogTierLimits(roots, account, denied) {
 
 // Metadata may live outside the object that names the active models. Merge
 // missing fields only. An explicit denial anywhere takes precedence.
-function wbCatalogDetails(payload, account, custom) {
+function wbCatalogDetails(payload, account, custom, validity) {
   const details = new Map(), denied = new Set(), consoleIds = new Set()
   function add(raw, consoleModel) {
     const id = wbCatalogId(raw?.id, account)
     if (!id || (consoleModel && !id.startsWith('custom:'))) return
     const key = id.toLowerCase()
-    if (!wbCatalogAllowed(raw, account)) { denied.add(key); return }
+    if (!wbCatalogAllowed(raw, account, validity)) { denied.add(key); return }
     if (consoleModel) consoleIds.add(key)
     const prior = details.get(key)
     const tags = Array.isArray(raw.tags) ? raw.tags.filter(t => typeof t === 'string').map(t => t.trim()) : []
@@ -119,7 +123,7 @@ function wbCatalogDetails(payload, account, custom) {
   while (todo.length) {
     const node = todo.pop()
     if (!node || typeof node !== 'object') continue
-    if (!Array.isArray(node) && !wbCatalogAllowed(node, account)) continue
+    if (!Array.isArray(node) && !wbCatalogAllowed(node, account, validity)) continue
     if (Array.isArray(node.models)) for (const d of node.models) if (d && typeof d === 'object') add(d, false)
     for (const child of Object.values(node)) if (child && typeof child === 'object') todo.push(child)
   }
@@ -132,7 +136,8 @@ function wbProductConfig(payload, options = {}) {
   if (payload?.[WB_NORMALIZED_CONFIG]) return payload
   const account = options.account || { site: options.siteId, enterpriseId: options.enterpriseId }
   const roots = [payload, payload?.data].filter(o => o && typeof o === 'object' && !Array.isArray(o))
-  const { details, denied, consoleIds } = wbCatalogDetails(payload, account, options.custom)
+  const validity = { until: Infinity }
+  const { details, denied, consoleIds } = wbCatalogDetails(payload, account, options.custom, validity)
   wbCatalogTierLimits(roots, account, denied)
   const restricted = roots.some(root => !wbCatalogAllowed(root, account))
   const lists = roots.flatMap(root => [root.allowedModelIds, root.allowedModels]).filter(Array.isArray)
@@ -214,7 +219,7 @@ function wbProductConfig(payload, options = {}) {
     policy: { closed: consoleOnly || restricted || !!lists.length || (hasAgents && !ids.length), denied: [...denied] },
     agent: consoleOnly || hasList || restricted || denied.size || lists.length
       ? { name: best?.name, models: ids } : undefined,
-    models, reason,
+    models, reason, validUntil: validity.until,
     productFeaturesConfig: payload?.data?.productFeaturesConfig || payload?.productFeaturesConfig,
     promos: wbModelPromos({ modelPromotions }, account),
   }

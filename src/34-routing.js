@@ -37,7 +37,7 @@ const WB_CHAT_OWNERS = 'workbuddy-chat-owners'
 let wbOwnersLoaded = false
 let wbChatLogins = new Map()
 
-// Only salted digests, local account IDs and login times survive a restart.
+// Only digests, local account IDs and login times survive a restart.
 // Old transports' turn bindings can never authorize a WorkBuddy request.
 async function wbLoadChatOwners(now) {
   if (!wbOwnersLoaded) {
@@ -48,7 +48,8 @@ async function wbLoadChatOwners(now) {
         if (!Array.isArray(row) || !/^[0-9a-f]{32}$/.test(row[0])) continue
         const owner = row[1]
         if (typeof owner?.id === 'string' && WB_SITE_IDS.includes(owner.site) && Number.isFinite(owner.at)) {
-          map.set(row[0], { id: owner.id, site: owner.site, loginAt: owner.loginAt || 0, at: owner.at })
+          const loginHash = /^[a-f0-9]{64}$/i.test(owner.loginHash) ? owner.loginHash : undefined
+          map.set(row[0], { id: owner.id, site: owner.site, loginAt: owner.loginAt || 0, loginHash, at: owner.at })
         }
       }
     }
@@ -62,7 +63,7 @@ async function wbLoadChatOwners(now) {
 function wbRememberChatOwner(map, key, slot) {
   if (!key) return
   map.delete(key)
-  map.set(key, { id: slot.id, site: slot.site, loginAt: slot.loginAt, at: Date.now() })
+  map.set(key, { id: slot.id, site: slot.site, loginAt: slot.loginAt, loginHash: slot.loginHash, at: Date.now() })
   if (map.size > 512) map.delete(map.keys().next().value)
 }
 
@@ -75,12 +76,14 @@ function wbFinishChatSlot(live, result) {
   wbRememberChatOwner(wbRouteTurns, slot.turn, slot)
   if (result.state === 'done' && result.stage === 'complete' && result.status === 200) {
     wbRememberChatOwner(wbChatSessions, slot.session, slot)
+    if (slot.check && !slot.backup && slot.session) wbChatCatalogChecks.set(slot.entry, slot.check)
   }
   wbRouteAtomic(() => wbStoreSet(WB_CHAT_OWNERS, { turns: [...wbRouteTurns], sessions: [...wbChatSessions] })).catch(() => {})
 }
 
 function wbMatchesOwner(a, owner) {
-  return a.id === owner.id && a.site === owner.site && (a.loginAt || 0) === owner.loginAt
+  return a.id === owner.id && a.site === owner.site && (a.loginAt || 0) === owner.loginAt &&
+    (!owner.loginHash || owner.loginHash === wbOwnerHashes.get(wbLoginKey(a)))
 }
 
 // Recheck the selected login and the user's route just before exposing a prompt.
@@ -90,12 +93,15 @@ async function wbClaimChat(live, account) {
     const p = prefs.routing, now = Date.now()
     const slot = wbChatActive.get(live), ticket = wbRoutingRequests.get(live)
     const reject = () => { throw wbErr('WorkBuddy 账号或路由已变化，请核对后重试', { status: 409 }) }
-    if (!slot || !ticket || !wbMatchesOwner(account, slot) || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
+    if (!slot || slot.sent || !ticket || !wbMatchesOwner(account, slot) || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
         wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
         !wbRouteAllowsModel(prefs, latest, slot.model) || (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
     const modelFallback = ticket.model !== slot.model, realmFallback = ticket.site !== slot.site
     const row = wbRouteModels(d, latest, now)?.find(m => m.id === slot.model)
-    if (ticket.requireListed && !row) reject()
+    if ((ticket.requireListed || slot.check) && !row) reject()
+    if (slot.check && (now >= slot.check.validUntil || slot.check.grant !== await wbChatCatalogGrant(latest))) reject()
+    if (slot.reused && (d.catalogs[latest.id] !== slot.entry || !wbChatCatalogRecent(slot.check, now) ||
+        wbCatalogReads.has(wbLoginKey(latest)))) reject()
     if (modelFallback || realmFallback) {
       const source = Object.keys(p.modelFallbacks).find(id => id.toLowerCase() === ticket.model.toLowerCase())
       if (!slot.backup || p.mode === 'manual' || (realmFallback && !p.realmFallback) ||
@@ -188,13 +194,13 @@ async function wbRoutePersist(d) {
     aliasOwners: d.aliasOwners, quotaResets: resets, holds: d.holds })
 }
 
-async function wbRouteCatalog(account, models, aliasGroups, policy) {
+async function wbRouteCatalog(account, models, aliasGroups, policy, grant) {
   if (!account || !account.id) return
   const list = Array.isArray(models) ? models : []
   const owner = await wbCatalogOwner(account)
   return wbRouteAtomic(async (d) => {
     const latest = await wbLoadAccount(account.id, true)
-    if (!wbSameLogin(account, latest) || !wbAccessValid(latest)) return false
+    if (!wbSameLogin(account, latest) || !wbAccessValid(latest) || (grant && grant !== await wbChatCatalogGrant(latest))) return false
     let changed = false
     if (list.length) {
       d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
@@ -219,7 +225,7 @@ async function wbRouteCatalog(account, models, aliasGroups, policy) {
       changed = true
     }
     if (changed) await wbRoutePersist(d)
-    return true
+    return d.catalogs[account.id]
   })
 }
 
@@ -1081,6 +1087,12 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
       if (retry && !options.continuation && wbChatLogins.get(retry.id) > retry.loginAt) retry = null
       const bound = options.continuation && session && (wbChatSessions.get(session) || active.find(s => s.session === session))
       const owner = retry || bound
+      // An owner outlives its catalogue. Verify the full UID and tenant even
+      // after a restart or a refused read, independently of token rotation.
+      if (retry?.loginHash || bound?.loginHash) {
+        const pinned = all.find(a => a.id === owner.id)
+        if (pinned) await wbCatalogOwner(pinned)
+      }
       const site = picked.siteId || owner?.site || ticket?.site || wbRouteDefaultSite(all, p)
       const model = picked.model
       const order = wbRouteOrder(p, options.keyId)
@@ -1093,6 +1105,7 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
         needed: (context?.total || 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0),
         slow: options.chat && p.slowMode.enabled }
       const target = await wbRouteTargets(ctx)
+      const loginHash = ticket && target.account ? await wbCatalogOwner(target.account) : undefined
       if (!preview && ctx.dirty) await wbRoutePersist(d)
       wbForwardCheck(control)
       const channel = wbSlowSites.get(target.siteId)
@@ -1108,7 +1121,7 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
         target.requireListed = ticket.requireListed
         if (wait) return wbSlowWait(channel, ticket, target)
         const a = target.account
-        const slot = { id: a.id, site: a.site, loginAt: a.loginAt || 0, turn: turnKey, session, sent: false,
+        const slot = { id: a.id, site: a.site, loginAt: a.loginAt || 0, loginHash, turn: turnKey, session, sent: false,
           model: target.model, slow: ctx.slow, backup: target.backup }
         if (ctx.slow && !owner) channel.lock = { id: slot.id, site: slot.site, loginAt: slot.loginAt }
         wbChatActive.set(live, slot)
