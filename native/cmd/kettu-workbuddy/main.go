@@ -23,6 +23,7 @@ type app struct {
 	mu       sync.Mutex
 	out      *syncWriter
 	proxies  map[string]*protocolProxy
+	backup   *accountBackups
 	quit     chan struct{}
 	quitOnce sync.Once
 }
@@ -51,7 +52,7 @@ func (s *syncWriter) line(v any) {
 
 func main() {
 	stdout := &syncWriter{w: bufio.NewWriterSize(os.Stdout, 4096)}
-	a := &app{out: stdout, proxies: map[string]*protocolProxy{}, quit: make(chan struct{})}
+	a := &app{out: stdout, proxies: map[string]*protocolProxy{}, backup: platformBackups(), quit: make(chan struct{})}
 	// Say hello first: Kettu cannot tell whether the program started correctly until a
 	// line reaches stdout, and the script waits for this before sending requests.
 	stdout.line(map[string]any{"type": "hello", "version": version, "pid": os.Getpid()})
@@ -114,6 +115,8 @@ func (a *app) handle(req protocol.Request) {
 		a.startReverse(req)
 	case "reversestop":
 		a.stopReverse(req)
+	case "backupexport", "backupimport":
+		a.handleBackup(req)
 	case "workbuddystatus", "devicetokenstatus":
 		if req != (protocol.Request{Type: req.Type, ID: req.ID}) {
 			a.reply(req.ID, false, nil, "installation status accepts no path or client override")

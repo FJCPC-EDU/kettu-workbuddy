@@ -19,6 +19,8 @@ import (
 //   reverseStop {id}
 //   workbuddyStatus {id}                    read-only WorkBuddy installation metadata
 //                                            (deviceTokenStatus is a legacy alias)
+//   backupExport {id, data}                 v2 profile document, never a path or filename
+//   backupImport {id}                       one file chosen in the native dialog
 //   ping       {id}
 //   shutdown   {}
 //
@@ -123,6 +125,17 @@ func ParseRequest(line []byte) (Request, bool) {
 	req.Type = strings.TrimSpace(req.Type)
 	if req.Type == "" {
 		return Request{}, false
+	}
+	// The generic envelope ignores unknown fields. File operations must reject
+	// them, including empty path overrides and duplicate / case-folded names.
+	if kind := CanonicalType(req.Type); kind == "backupexport" || kind == "backupimport" {
+		keys := []string{"type", "id"}
+		if kind == "backupexport" {
+			keys = append(keys, "data")
+		}
+		if fields, ok := ExactObject(line, keys...); !ok || len(fields) != len(keys) {
+			return Request{}, false
+		}
 	}
 	return req, true
 }

@@ -118,27 +118,28 @@ async function wbSidebarUsage() {
   }
 }
 
-async function wbBuildSnapshot() {
+async function wbBuildSnapshot(preview) {
   const now = Date.now()
   // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
-  await wbEnsureAccessKey().catch(() => {})
+  if (!preview) await wbEnsureAccessKey().catch(() => {})
   // Restore the last detected LAN addresses (no secrets) so the panel shows a LAN IP at once;
   // a fresh detection runs in the background on boot / when the panel asks.
-  if (typeof wbNativeRestoreNet === 'function') await wbNativeRestoreNet().catch(() => {})
+  if (!preview && typeof wbNativeRestoreNet === 'function') await wbNativeRestoreNet().catch(() => {})
   // Independent storage reads run in parallel so opening the panel does not wait on a chain.
   // The account list is read once and shared with the live rows' token redaction.
-  const accountPromise = wbListAccounts()
+  // A backup preview must not start probes, reconcile media or flush ledgers.
+  const accountPromise = preview ? Promise.resolve(preview.accounts) : wbListAccounts()
   const [settings, rawAccounts, rawLogins, savedJob, providerState, log, live, mediaTasks, routingState, quotaRows, tasksState] = await Promise.all([
-    wbReadSettings(),
+    preview ? preview.settings : wbReadSettings(),
     accountPromise,
     wbListLogins(),
     wbJob ? Promise.resolve(null) : wbReadJob(),
     wbStoreGet(WB_PROVIDER_STATE_KEY, {}),
     wbReadLog(60),
-    wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
-    wbMediaTasksListPublic(),
+    preview ? preview.live : wbLivePublic(WB_LIVE_SNAPSHOT_LIMIT, accountPromise),
+    preview ? preview.mediaTasks : wbMediaTasksListPublic(),
     wbStoreGet('routing-state', {}),
-    wbQuotaUsageSnapshot(accountPromise),
+    preview ? preview.quota : wbQuotaUsageSnapshot(accountPromise),
     accountPromise.then(wbTasksLoad),
   ])
   const blocksByAccount = wbRouteActiveBlocks(routingState, rawAccounts, now)
@@ -166,8 +167,8 @@ async function wbBuildSnapshot() {
   const job = wbPublicJob(wbJob || savedJob)
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now, rawAccounts))
   const checkinTimes = wbParseTimes(settings.checkinTime)
-  const creditUsage = wbCreditPublic()
-  const workbuddyStatus = await wbWorkBuddyStatus()
+  const creditUsage = preview ? preview.creditUsage : wbCreditPublic()
+  const workbuddyStatus = preview ? wbInstallStatus || null : await wbWorkBuddyStatus()
   return {
     version: WB_VERSION,
     now: now,
@@ -250,6 +251,8 @@ async function wbHandleUiMessage(message, frame) {
   }
   const type = String(msg.type || '')
 
+  // Only the dedicated listener in 12-backup.js has the host's view and frame.
+  if (wbBackupAction(type)) return
   if (type === 'hello' || type === 'snapshot') return await snapReply()
   if (type === 'accounts.autoRefresh') {
     // Answer immediately with the cached snapshot (the page opens instantly), then refresh
