@@ -437,6 +437,41 @@ test('cancelling one login stops polling and ignores late success, with retry af
   assert.equal(doc.getElementById('toast').textContent, '')
 })
 
+test('a renewable expiry waits without treating a cached catalogue as current, unlike legacy expiry', () => {
+  const { doc, panel, snap, account, send } = loginPanel({ expired: true })
+  const card = () => panel.querySelector('.account-card')
+  assert.ok(card().querySelector('.login-start'), 'legacy snapshot has no needsLogin flag')
+  Object.assign(account, { needsLogin: false, routingEnabled: true, routingAutoDisabled: false, credits: { total: 80 } })
+  snap.data.providers.workbuddy.available = [{ id: 'demo-cached', dev: 'other' }]
+  send(snap)
+  assert.match(domTextOf(card()), /等待续期/)
+  assert.doesNotMatch(domTextOf(card()), /待登录|重新登录|已登录|登录有效至|已启用/)
+  assert.match(domTextOf(doc.getElementById('headline')), /0\/1/)
+  doc.getElementById('tab-provider').click()
+  assert.match(domTextOf(doc.querySelector('.provider-card')), /等待续期.*缓存目录/)
+  assert.equal(doc.querySelector('.mp-pill'), null)
+  assert.equal(doc.getElementById('tab-provider').querySelector('.count'), null)
+  doc.getElementById('tab-accounts').click()
+  account.routingEnabled = false
+  send(snap)
+  assert.match(domTextOf(card()), /等待续期.*手动停用/)
+  account.needsLogin = true
+  send(snap)
+  assert.match(domTextOf(card()), /待登录.*手动停用/)
+  assert.ok(card().querySelector('.login-start'))
+})
+
+test('re-login distinguishes renewable expiry, revoked authorization and confirmed success', () => {
+  for (const [expired, needsLogin, notice] of [[true, false, '等待续期'], [false, true, '登录未完成'], [false, false, '已登录 主号']]) {
+    const { doc, panel, account, begin, poll, send } = loginPanel({ expired: true })
+    begin()
+    send({ ...poll(), type: 'login.done', account: { ...account, expired, needsLogin } })
+    const toast = doc.getElementById('toast')
+    assert.ok((domTextOf(toast) + domTextOf(panel.querySelector('.login-card'))).includes(notice))
+    assert.equal(toast.classList.contains('ok'), !expired && !needsLogin)
+  }
+})
+
 test('signing in to an expired account keeps its id, edition and manual routing preference', () => {
   for (const disabled of [true, false]) {
     const { host, panel, snap, begin, send, poll, account } = loginPanel({ expired: true, disabled, intl: true })

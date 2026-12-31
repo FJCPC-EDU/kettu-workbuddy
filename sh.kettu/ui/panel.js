@@ -90,6 +90,7 @@ const STR = {
     checkinIneligible: '今日不可签到',
     checkinFailed: '今日签到失败',
     loginRequired: '待登录',
+    awaitingRenewal: '等待续期',
     authPaused: '授权暂时受限',
     expired: '已过期',
     routingOnBtn: '已启用',
@@ -367,6 +368,7 @@ const STR = {
     checkinIneligible: 'Not eligible today',
     checkinFailed: 'Check-in failed today',
     loginRequired: 'Sign-in required',
+    awaitingRenewal: 'Awaiting renewal',
     authPaused: 'Authorization paused',
     expired: 'Expired',
     routingOnBtn: 'Enabled',
@@ -902,7 +904,13 @@ function editionName(a) {
 }
 
 function needsLogin(a) {
+  if (typeof a.needsLogin === 'boolean') return a.needsLogin
   return !!(a.expired || a.routingAutoDisabled)
+}
+
+// A renewable session can refresh even while its current access has expired.
+function hasCurrentAccess(a) {
+  return !a.expired && !needsLogin(a)
 }
 
 function manuallyDisabled(a) {
@@ -911,7 +919,7 @@ function manuallyDisabled(a) {
 
 function participatesInRouting(a) {
   const routing = state.snap.settings?.routing
-  return !needsLogin(a) && !a.authPaused && accountRoutingEnabled(a) && !accountBalanceReserved(a) &&
+  return hasCurrentAccess(a) && !a.authPaused && accountRoutingEnabled(a) && !accountBalanceReserved(a) &&
     !a.routingBlocks?.some(block => !block.model && !block.kind) &&
     (routing?.mode !== 'manual' || routing.manual?.[a.site] === a.id)
 }
@@ -1119,13 +1127,13 @@ function renderModelLimits(a) {
 
 /** True when a usable (not expired, not API-key) account's known balance is under the 20-credit reserve. */
 function accountBalanceReserved(a) {
-  if (!a || needsLogin(a) || a.isKey) return false
+  if (!a || !hasCurrentAccess(a) || a.isKey) return false
   const total = a.credits && typeof a.credits.total === 'number' && Number.isFinite(a.credits.total) ? a.credits.total : null
   return total !== null && total < 20
 }
 
 function routingToggle(a) {
-  if (needsLogin(a)) return null
+  if (!hasCurrentAccess(a)) return null
   const enabled = accountRoutingEnabled(a)
   const busy = state.togglingRouting.has(a.id)
   return el('button', {
@@ -1187,9 +1195,10 @@ function renderAccountCard(a) {
   const badges = [el('span', { class: 'badge ' + (intl ? 'info' : 'accent'), text: t(intl ? 'liveIntl' : 'liveChina') })]
   if (pending) badges.push(el('span', { class: 'badge info', text: t('pendingSection') }))
   else if (needsLogin(a)) badges.push(el('span', { class: 'badge danger', text: t(a.isKey ? 'expired' : 'loginRequired') }))
+  else if (a.expired) badges.push(el('span', { class: 'badge warning', text: t('awaitingRenewal') }))
   else if (a.authPaused) badges.push(el('span', { class: 'badge warning', text: t('authPaused') }))
   else if (!a.isKey) badges.push(el('span', { class: 'badge success', text: t('signedIn') }))
-  if (needsLogin(a) && manuallyDisabled(a)) badges.push(el('span', { class: 'badge warning', text: t('routingOffBtn') }))
+  if (!hasCurrentAccess(a) && manuallyDisabled(a)) badges.push(el('span', { class: 'badge warning', text: t('routingOffBtn') }))
   const reserved = accountBalanceReserved(a)
   if (reserved) badges.push(el('span', { class: 'badge warning balance-reserve-badge', text: t('balanceReserveBadge'), title: t('balanceReserveHint') }))
   if (a.enterprise) badges.push(el('span', { class: 'badge info', text: t('enterprise') + (a.enterpriseName ? ' · ' + a.enterpriseName : '') }))
@@ -1205,13 +1214,13 @@ function renderAccountCard(a) {
     if (a.streak && !(checked && a.checkin.outcome === 'claimed' && a.checkin.streak)) meta.push(el('span', { text: t('streak', { n: a.streak.days }) }))
     meta.push(el('span', { class: checked ? 'ok' : '', text: checkinText(a) }))
   }
-  if (!needsLogin(a) && a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
+  if (hasCurrentAccess(a) && a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
 
   return el('article', { class: 'card account-card' + (manuallyDisabled(a) ? ' routing-disabled' : '') },
     el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), routingToggle(a),
       el('div', { class: 'account-badges' }, badges)),
     meta.length ? el('div', { class: 'account-meta' }, meta) : null,
-    a.lastError && !needsLogin(a) && !a.authPaused ? el('div', { class: 'account-error', text: a.lastError }) : null,
+    a.lastError && hasCurrentAccess(a) && !a.authPaused ? el('div', { class: 'account-error', text: a.lastError }) : null,
     reserved ? el('p', { class: 'balance-reserve-hint', role: 'note', text: t('balanceReserveHint') }) : null,
     renderModelLimits(a), accountActions(a))
 }
@@ -1294,7 +1303,7 @@ function renderAccounts(panel) {
   const snap = state.snap
   const kids = state.logins.size ? Array.from(state.logins.values(), renderLoginCard) : [renderLoginCard()]
   const accounts = snap.accounts
-  const signedIn = accounts.filter(a => !needsLogin(a))
+  const signedIn = accounts.filter(hasCurrentAccess)
   const routingActive = signedIn.filter(participatesInRouting).length
   const disabled = signedIn.filter(manuallyDisabled).length
   const personal = accounts.filter(personalAccount)
@@ -1435,7 +1444,7 @@ function taskQueue(accounts) {
   let count = 0
   for (const a of accounts) {
     const result = results.get(a.id)
-    const status = a.authPaused ? t('authPaused') : checkinText(a)
+    const status = a.expired ? t('awaitingRenewal') : a.authPaused ? t('authPaused') : checkinText(a)
     progress.append(el('div', { class: 'tc-slot' }, el('strong', { text: a.name }), taskHint(editionName(a)), taskHint(status)))
     if (result ? !result.ok : a.checkin?.day === bjToday() && ['failed', 'blocked'].includes(a.checkin.outcome)) {
       count++
@@ -1507,13 +1516,14 @@ function renderCheckin(accounts) {
 // Provider registration, installation and saved catalogue data do not establish
 // a browser session. Only a current account in this edition can do that.
 function providerStatus(site, p) {
-  const signedIn = state.snap.accounts.some(a => a.site === site && !a.isKey && !needsLogin(a))
+  const authorized = state.snap.accounts.filter(a => a.site === site && !a.isKey && !needsLogin(a))
+  const signedIn = authorized.some(a => !a.expired)
   const linked = signedIn && p.hasAccounts === true && p.placeholder !== 'login'
   const failed = p.catalogStale || p.catalogError || p.placeholder === 'error'
   const cached = !!(p.available?.length || p.media?.length) && (!linked || !!failed)
   const status = (key, cls, count = 0) => ({ text: t(key), cls, signedIn, linked, cached, count })
   if (!p.enabled) return status('providerOff', '')
-  if (!signedIn) return status('providerPlaceholderLogin', 'info')
+  if (!signedIn) return authorized.length ? status('awaitingRenewal', 'warning') : status('providerPlaceholderLogin', 'info')
   if (!p.registered) return p.relayConflict ? status('providerPortBusy', 'warning') : status('providerFailed', 'danger')
   if (cached) return status('providerCatalogStale', 'warning')
   if (!linked) return status('providerWaiting', 'info')
@@ -1856,7 +1866,7 @@ function renderRouting() {
   card.append(modes, el('p', { class: 'hint', text: manual ? t('routeManualNote') : (ROUTE_LABELS[draft.mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
   const sites = el('div', { class: 'route-groups' })
   const selected = site => draft.manual[site] ?? current.manual?.[site] ?? ''
-  const selectable = a => !needsLogin(a) && accountRoutingEnabled(a)
+  const selectable = a => hasCurrentAccess(a) && accountRoutingEnabled(a)
   for (const site of ['workbuddy', 'workbuddy-ai']) {
     const accounts = snap.accounts.filter(a => a.site === site)
     if (!accounts.length) continue
@@ -1874,7 +1884,7 @@ function renderRouting() {
       group.append(el('label', { class: 'route-manual' }, el('span', { text: t('routeManualTitle') }), select))
     }
     for (const [index, a] of accounts.entries()) {
-      const status = needsLogin(a) ? t(a.isKey ? 'expired' : 'loginRequired') : a.authPaused ? t('authPaused')
+      const status = needsLogin(a) ? t(a.isKey ? 'expired' : 'loginRequired') : a.expired ? t('awaitingRenewal') : a.authPaused ? t('authPaused')
         : Number.isFinite(a.credits?.total) ? (zh ? '余额 ' : 'Credits ') + a.credits.total : ''
       const row = el('div', { class: 'route-account' },
         el('div', { class: 'route-account-main' },
@@ -1893,7 +1903,7 @@ function renderRouting() {
         })
         row.append(el('label', { class: 'route-field' }, el('span', { text: label }), input))
       }
-      if (!needsLogin(a)) row.append(routingToggle(a))
+      if (hasCurrentAccess(a)) row.append(routingToggle(a))
       group.append(row)
     }
   }
@@ -3426,7 +3436,8 @@ function finishLogin(login, msg) {
   } else if (needsLogin(msg.account)) {
     state.loginNotice = 'loginFailed'
   } else if (!panelGate.isHidden()) {
-    showToast(t('loginDone', { name: msg.account.name || 'WorkBuddy' }), 'ok')
+    if (msg.account.expired) showToast(t('awaitingRenewal'))
+    else showToast(t('loginDone', { name: msg.account.name || 'WorkBuddy' }), 'ok')
   }
 }
 
