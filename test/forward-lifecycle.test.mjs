@@ -123,7 +123,9 @@ test('SSE validation handles split events, empty polls, reasoning, and tool-call
   const text='data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'call_1',type:'function',function:{name:'probe',arguments:'{}'}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n'
   const chunks=[{data:text.slice(0,17),done:false},{data:'',done:false},{data:text.slice(17),done:true}]
   const plugin=await boot({open:async()=>opened(),read:async()=>chunks.shift()})
-  await plugin.emit('network.request',request('split'))
+  const req = request('split')
+  req.body = JSON.stringify({ ...JSON.parse(req.body), tools: [{ type: 'function', function: { name: 'probe' } }] })
+  await plugin.emit('network.request', req)
   await plugin.waitFor(()=>plugin.finishes.some(f=>f.handle==='split'))
   assert.equal(plugin.writes.filter(w=>w.handle==='split').map(w=>w.data).join(''),text)
 })

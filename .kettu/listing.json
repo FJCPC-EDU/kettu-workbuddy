@@ -1,18 +1,16 @@
 {
   "language": "zh-CN",
   "name": "WorkBuddy",
-  "description": "WorkBuddy 多账号、任务、全模型中转",
-  "category": "automation",
+  "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+  "category": "integration",
   "tags": [
     "workbuddy",
-    "workbuddy-ai",
-    "model-provider",
+    "provider",
+    "multi-account",
     "checkin",
-    "tasks",
-    "media",
-    "speech",
     "relay",
-    "kettu"
+    "media",
+    "usage"
   ],
   "icon": "assets/icon.png",
   "screenshots": [
@@ -20,32 +18,29 @@
     ".kettu/screenshots/live-mobile.png",
     ".kettu/screenshots/accounts.png",
     ".kettu/screenshots/models.png",
-    ".kettu/screenshots/tasks.png",
+    ".kettu/screenshots/checkin.png",
     ".kettu/screenshots/settings.png",
     ".kettu/screenshots/dark.png",
     ".kettu/screenshots/mobile.png"
   ],
   "examples": {
     "zh-CN": [
-      "在 WorkBuddy 面板登录我的账号",
-      "用 WorkBuddy 模型帮我总结这段文字",
-      "帮我签到并执行今天的成长任务",
-      "查看 WorkBuddy 账号的积分和连登天数"
+      "查看 WorkBuddy 账号的积分余额和路由状态。",
+      "检查 WorkBuddy 模型供应商是否已经注册。"
     ],
     "en": [
-      "Sign in to my WorkBuddy account from the panel",
-      "Use a WorkBuddy model to summarize this text",
-      "Check in and run today's growth tasks"
+      "Show WorkBuddy credit balances and routing status.",
+      "Check whether the WorkBuddy providers are registered."
     ]
   },
   "locales": {
     "en": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy accounts, tasks, models and relay"
+      "description": "WorkBuddy routing, tools, images and automatic check-in"
     },
     "zh-CN": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy 多账号、任务、全模型中转"
+      "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

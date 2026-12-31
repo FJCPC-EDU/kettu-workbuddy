@@ -69,12 +69,13 @@ test('a heartbeat cannot cancel a response whose terminator is already held', as
   assert.ok(!p.closed.includes('up'))
 })
 
-test('ended caller handles still allow international success activity reports', async () => {
+test('ended caller handles still preserve a successful international response', async () => {
   const p = await boot({ storage: storageWithAccounts([makeAccount({ site: 'workbuddy-ai' })]), open: async () => ({ status: 200, handle: 'up' }), read: async () => ({ data: transcript, done: true }), finish: endedHandle })
   const req = event()
   req.body = req.body.replace('workbuddy:glm-test', 'workbuddy-ai:glm-test')
   await p.emit('network.request', req)
-  await p.waitFor(() => p.requests.some(r => r.url.endsWith('/v2/report')))
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+  assert.ok(p.requests.every(r => ['/v3/config', '/v2/chat/completions'].includes(new URL(r.url).pathname)))
   assert.equal((await rows(p))[0].state, 'done')
 })
 
@@ -118,7 +119,8 @@ for (const status of [500, 429, 401]) test('live records upstream HTTP ' + statu
   assert.equal(r.status, status)
   assert.equal(r.stage, 'open')
   assert.equal(r.credits, undefined)
-  assert.ok(r.error.includes('failure'))
+  assert.ok(r.error.includes('HTTP ' + status))
+  assert.doesNotMatch(r.error, /failure/)
   const snapshot = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   for (const token of [account.access, account.refresh]) assert.ok(!JSON.stringify(snapshot).includes(token))
   if (status === 401) {
@@ -210,7 +212,8 @@ const richEvent = () => {
     messages: [
       { role: 'system', content: 'SYSTEM SECRET PROMPT' },
       { role: 'user', content: 'PRIVATE QUESTION' },
-      { role: 'tool', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'probe', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
       { role: 'assistant', content: 'PRIVATE ANSWER' },
     ],
     tools: [{ type: 'function', function: { name: 'probe', description: 'PRIVATE TOOL SCHEMA', parameters: { type: 'object', properties: {} } } }],
@@ -239,7 +242,7 @@ test('live rows keep route timestamps and context composition numbers only', asy
   assert.equal(ctx.system + ctx.tools + ctx.toolResults + ctx.conversation, ctx.total)
   assert.ok(ctx.system > 0 && ctx.tools > 0 && ctx.toolResults > 0 && ctx.conversation > 0 && ctx.total > 0)
   assert.equal(ctx.estimated, true)
-  assert.equal(ctx.messageCount, 4)
+  assert.equal(ctx.messageCount, 5)
   assert.equal(ctx.toolCount, 1)
   assert.ok(!JSON.stringify(r).includes('PRIVATE'))
   assert.ok(!JSON.stringify(r).includes('SYSTEM SECRET'))
@@ -270,7 +273,9 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   const accounts = Array.from({ length: 4 }, (_, i) => makeAccount({ id: 'acc' + i, uid: 'u' + i }))
   const saved = Array.from({ length: 80 }, (_, i) => ({ id: 'r' + i, state: 'done', startedAt: Date.now() - i * 1000, endedAt: Date.now() - i * 1000 + 500, durationMs: 500, accountName: 'acc' + i, usage: {} }))
   const p = await boot({ storage: { ...storageWithAccounts(accounts), 'forward-live': saved } })
-  const before = p.calls.filter((c) => c.name === 'storage.get').length
+  await p.settle()
+  // Slice the complete call log at this point, not at the number of reads.
+  const before = p.calls.length
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.live.length, 50)
   assert.equal(snap.data.live[0].id, 'r0')
@@ -279,7 +284,8 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   // At most one account-index read and one read per account for the whole load.
   const gets = p.calls.slice(before).filter((c) => c.name === 'storage.get').map((c) => c.args[0])
   assert.ok(gets.filter((k) => k === 'account-index').length <= 2, 'account-index reads: ' + JSON.stringify(gets))
-  assert.ok(gets.filter((k) => k.startsWith('account:')).length <= accounts.length * 2 + 2, 'account reads: ' + JSON.stringify(gets))
+  // Account rows are bounded: the snapshot list plus one concurrent quota/live pass.
+  assert.ok(gets.filter((k) => k.startsWith('account:')).length <= accounts.length * 3, 'account reads: ' + JSON.stringify(gets))
   // Repeated hello does not rewrite the status line when nothing changed.
   const statusBefore = p.calls.filter((c) => c.name === 'status.set').length
   await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
@@ -298,11 +304,11 @@ test('today used credits accumulate, survive live.clear, ignore failures, and re
   assert.equal(snap.data.creditUsage.total, 0.25)
   assert.equal(snap.data.creditUsage.estimated, 0)
   assert.equal(snap.data.creditUsage.count, 1)
-  assert.equal(snap.data.creditUsage.byAccount['测试账号'], 0.25)
+  assert.equal(snap.data.creditUsage.byAccount['@' + account.id], 0.25)
   assert.ok(!JSON.stringify(snap).includes(account.access))
   // a balance-delta estimate is counted and marked estimated
   const est = await boot({ storage: storageWithAccounts([{ ...account, credits: { total: 30, at: started - 1000 } }]), open: async () => ({ status: 200, handle: 'up' }), read: async () => {
-    est.store.set('account:' + account.id, { ...account, credits: { total: 28.5, at: started } })
+    est.store.set('account:' + account.id, { ...account, credits: { total: 28.5, at: est.clock.now } })
     return { data: transcript.replace(',"credits_used":0.25', ''), done: true }
   } })
   await est.emit('network.request', event())

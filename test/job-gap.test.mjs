@@ -13,7 +13,6 @@ const batchFetch = async (url) => {
     return apiResponse({ Response: { Data: { Accounts: [{ PackageName: '赠送', CapacityUnit: 'credit', CapacityRemain: 10, CycleEndTime: '2099-01-01 00:00:00' }] } } })
   }
   if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 2 } })
-  if (path === '/v2/report') return apiResponse({})
   return apiResponse({})
 }
 
@@ -30,7 +29,7 @@ test('check-in jobs wait a random 1–5 minutes between accounts, once per next 
   const gaps = []
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(4)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
     hooks: {
       accountGap: (ms, kind) => {
@@ -51,11 +50,11 @@ test('check-in jobs wait a random 1–5 minutes between accounts, once per next 
   }
 })
 
-test('tasks and refresh jobs wait a random 1–60 seconds between accounts', async () => {
+test('refresh jobs wait a random 1–60 seconds between accounts', async () => {
   const gaps = []
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(3)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
     hooks: {
       accountGap: (ms, kind) => {
@@ -66,16 +65,6 @@ test('tasks and refresh jobs wait a random 1–60 seconds between accounts', asy
   })
   await plugin.settle()
 
-  const taskStarted = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity' }, (m) => m.type === 'job.started')
-  await jobDone(plugin, taskStarted.job.id)
-  assert.equal(gaps.length, 2, 'one wait between each pair of accounts')
-  for (const gap of gaps) {
-    assert.equal(gap.kind, 'tasks')
-    assert.ok(Number.isInteger(gap.ms), 'whole milliseconds: ' + gap.ms)
-    assert.ok(gap.ms >= 1000 && gap.ms <= 60000, 'task gap in [1000, 60000]: ' + gap.ms)
-  }
-
-  gaps.length = 0
   const refreshStarted = await plugin.sendFromPanel({ type: 'refresh.run' }, (m) => m.type === 'job.started')
   await jobDone(plugin, refreshStarted.job.id)
   assert.equal(gaps.length, 2)
@@ -90,7 +79,7 @@ test('single-account jobs never wait', async () => {
   const gaps = []
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(1)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
     hooks: {
       accountGap: (ms, kind) => {
@@ -103,7 +92,6 @@ test('single-account jobs never wait', async () => {
   for (const message of [
     { type: 'checkin.run' },
     { type: 'refresh.run' },
-    { type: 'tasks.run', action: 'activity' },
   ]) {
     const started = await plugin.sendFromPanel(message, (m) => m.type === 'job.started')
     await jobDone(plugin, started.job.id)
@@ -116,7 +104,7 @@ test('the wait starts after the checkpoint and progress broadcast; the job stays
   let waitInfo = null
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(2)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
     hooks: {
       accountGap: (ms, kind) => {
@@ -164,7 +152,7 @@ test('the checkin agent tool also waits between multiple accounts', async () => 
   const gaps = []
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(2)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
     hooks: {
       accountGap: (ms, kind) => {
@@ -184,7 +172,7 @@ test('the checkin agent tool also waits between multiple accounts', async () => 
 test('without a test hook the job sleeps through setTimeout with the drawn delay', async () => {
   const plugin = loadPlugin({
     storage: storageWithAccounts(accountsOf(2)),
-    prefs: { autoCheckin: false, autoTasks: false, registerProviders: false },
+    prefs: { autoCheckin: false, registerProviders: false },
     fetch: batchFetch,
   })
   await plugin.settle()

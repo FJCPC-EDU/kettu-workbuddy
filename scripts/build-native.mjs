@@ -1,14 +1,13 @@
 // Builds the Tier 3 native companion (Go) into sh.kettu/bin/.
 // Usage: node scripts/build-native.mjs [--target win32-x64]
-// Requires Go 1.22+ (GO from PATH or %LOCALAPPDATA%/Programs/Go/bin/go.exe on Windows).
-import { existsSync, mkdirSync, copyFileSync, statSync, readdirSync } from 'node:fs'
+// Requires Go 1.22+ (go on PATH, or set GO to the Go executable).
+import { mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const go = process.env.GO || (process.platform === 'win32' ? join(process.env.LOCALAPPDATA || '', 'Programs', 'Go', 'bin', 'go.exe') : 'go')
-const goCmd = existsSync(go) ? go : 'go'
+const goCmd = process.env.GO || 'go'
 const targets = {
   'win32-x64': { GOOS: 'windows', GOARCH: 'amd64', out: 'sh.kettu/bin/kettu-workbuddy-win32-x64.exe' },
   'linux-x64': { GOOS: 'linux', GOARCH: 'amd64', out: 'sh.kettu/bin/kettu-workbuddy-linux-x64' },
@@ -33,7 +32,7 @@ for (const name of wanted) {
   if (!t) { console.error('unknown target ' + name + '; known: ' + Object.keys(targets).join(', ')); process.exit(1) }
   mkdirSync(join(root, 'sh.kettu', 'bin'), { recursive: true })
   const out = join(root, t.out)
-  const r = spawnSync(goCmd, ['build', '-trimpath', '-ldflags', '-s -w', '-o', out, './cmd/kettu-workbuddy'], {
+  const r = spawnSync(goCmd, ['build', '-trimpath', '-buildvcs=false', '-ldflags', '-s -w', '-o', out, './cmd/kettu-workbuddy'], {
     cwd: join(root, 'native'),
     env: { ...process.env, CGO_ENABLED: '0', GOOS: t.GOOS, GOARCH: t.GOARCH },
     stdio: 'inherit',

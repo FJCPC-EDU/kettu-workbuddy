@@ -2,39 +2,28 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"kettu-workbuddy/native/protocol"
 )
 
-const version = "0.5.1"
+const version = "0.5.23"
 
 // maxLineBytes is the largest request line accepted from stdin (the host caps
 // native.send at 1 MB of JSON; leave room for the newline).
 const maxLineBytes = 1024 * 1024
 
-// maxImportBytes bounds a file read through `importRead` (account export files are
-// tiny JSON/text; larger files are refused).
-const maxImportBytes = 2 * 1024 * 1024
-
 type app struct {
 	mu       sync.Mutex
 	out      *syncWriter
 	proxies  map[string]*protocolProxy
+	backup   *accountBackups
 	quit     chan struct{}
 	quitOnce sync.Once
 }
@@ -63,7 +52,7 @@ func (s *syncWriter) line(v any) {
 
 func main() {
 	stdout := &syncWriter{w: bufio.NewWriterSize(os.Stdout, 4096)}
-	a := &app{out: stdout, proxies: map[string]*protocolProxy{}, quit: make(chan struct{})}
+	a := &app{out: stdout, proxies: map[string]*protocolProxy{}, backup: platformBackups(), quit: make(chan struct{})}
 	// Say hello first: Kettu cannot tell whether the program started correctly until a
 	// line reaches stdout, and the script waits for this before sending requests.
 	stdout.line(map[string]any{"type": "hello", "version": version, "pid": os.Getpid()})
@@ -126,13 +115,17 @@ func (a *app) handle(req protocol.Request) {
 		a.startReverse(req)
 	case "reversestop":
 		a.stopReverse(req)
-	case "importread":
-		res, err := importRead(req.Path, req.MaxBytes)
-		if err != nil {
-			a.reply(req.ID, false, nil, err.Error())
+	case "backupexport", "backupimport":
+		a.handleBackup(req)
+	case "workbuddystatus", "devicetokenstatus":
+		if req != (protocol.Request{Type: req.Type, ID: req.ID}) {
+			a.reply(req.ID, false, nil, "installation status accepts no path or client override")
 			return
 		}
-		a.reply(req.ID, true, res, "")
+		a.reply(req.ID, true, workbuddyStatus(), "")
+	case "devicetoken":
+		// Old callers must fail closed, regardless of the requested program or SDK.
+		a.reply(req.ID, false, nil, "workbuddy_device_proof_unavailable")
 	case "shutdown":
 		a.reply(req.ID, true, map[string]any{"bye": true}, "")
 		go func() {
@@ -141,9 +134,8 @@ func (a *app) handle(req protocol.Request) {
 			os.Exit(0)
 		}()
 	default:
-		// Unknown request types are ignored, so the script can learn new ones first.
 		if req.ID != "" {
-			a.reply(req.ID, false, nil, "unknown request type: "+req.Type)
+			a.reply(req.ID, false, nil, "unknown request type")
 		}
 	}
 }
@@ -183,6 +175,10 @@ func infoResult() (protocol.InfoResult, error) {
 			IsLoop: iface.Flags&net.FlagLoopback != 0,
 		})
 	}
+	return buildInfo(hostname, list), nil
+}
+
+func buildInfo(hostname string, list []protocol.Iface) protocol.InfoResult {
 	lanList := protocol.CollectLANIPv4s(list)
 	out := protocol.InfoResult{
 		Hostname: hostname,
@@ -199,7 +195,7 @@ func infoResult() (protocol.InfoResult, error) {
 		out.Primary = out.LANIPv4[0].IP
 	}
 	out.AllIPv4 = allIPv4(list)
-	return out, nil
+	return out
 }
 
 func toNetAddrs(addrs []net.Addr) []net.Addr { return addrs }
@@ -241,11 +237,11 @@ func allIPv4(ifaces []protocol.Iface) []protocol.IfaceInfo {
 	return out
 }
 
-// probeHostPort checks whether a TCP connection to host:port succeeds within timeout.
+// probeHostPort checks the plugin's proposed loopback relay port only.
 func probeHostPort(host string, port int, timeout time.Duration) protocol.ProbeResult {
 	start := time.Now()
 	res := protocol.ProbeResult{Host: host, Port: port}
-	if host == "" || port < 1 || port > 65535 {
+	if host != "127.0.0.1" || port < 1024 || port > 65535 {
 		res.Error = "invalid host or port"
 		return res
 	}
@@ -312,54 +308,3 @@ func (a *app) stopReverse(req protocol.Request) {
 		a.reply(req.ID, true, map[string]any{"stopped": true}, "")
 	}
 }
-
-// importRead reads a local file the user explicitly picked (read-only, bounded).
-// UTF-8 text is returned as text; binary content is base64. The path is limited to
-// regular files; directories, devices and huge files are refused.
-func importRead(rawPath string, maxBytes int) (protocol.ImportResult, error) {
-	path := strings.TrimSpace(rawPath)
-	if path == "" {
-		return protocol.ImportResult{}, errors.New("path is required")
-	}
-	if !filepath.IsAbs(path) {
-		return protocol.ImportResult{}, errors.New("path must be absolute")
-	}
-	limit := maxImportBytes
-	if maxBytes > 0 && maxBytes < limit {
-		limit = maxBytes
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return protocol.ImportResult{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return protocol.ImportResult{}, errors.New("not a regular file")
-	}
-	if info.Size() > int64(limit) {
-		return protocol.ImportResult{}, fmt.Errorf("file is too large (max %d bytes)", limit)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return protocol.ImportResult{}, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return protocol.ImportResult{}, err
-	}
-	truncated := false
-	if len(data) > limit {
-		data = data[:limit]
-		truncated = true
-	}
-	res := protocol.ImportResult{Path: path, Name: filepath.Base(path), Size: len(data), Truncated: truncated}
-	if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
-		res.Text = string(data)
-	} else {
-		res.Base64 = base64.StdEncoding.EncodeToString(data)
-	}
-	return res, nil
-}
-
-// compile-time check that json is used (Reserved for future structured messages).
-var _ = json.Marshal

@@ -52,7 +52,7 @@ const req = async (p, path, options = {}) => {
     path,
     headers: options.headers || {},
     body: options.body,
-    from: options.from,
+    from: options.from ?? '127.0.0.1',
   }, options.extra || {}))
   return answer
 }
@@ -101,14 +101,13 @@ test('LAN access defaults off and the access key is generated once, editable and
   assert.equal(byId.media.url, 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/media/models')
   // No placeholder anywhere in the access view.
   assert.ok(!JSON.stringify(info.data).includes('<LAN-IP>'), 'access info has no <LAN-IP> placeholder')
-  // The user enters the real LAN IPv4 once; every LAN address and copy text then shows it.
+  // Saving the LAN adapter never discloses the address or the client key.
   const ipSaved = await p.sendFromPanel({ type: 'access.save', lanIp: '192.168.31.20' }, (m) => m.type === 'access' && m.data.lanIp === '192.168.31.20')
   assert.equal(ipSaved.data.lanIp, '192.168.31.20')
   assert.equal(ipSaved.data.lanOrigin, 'http://192.168.31.20:53111')
-  assert.equal(ipSaved.data.base.lan, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/v1')
-  const lanBy = Object.fromEntries(ipSaved.data.endpoints.lan.map((e) => [e.id, e]))
-  assert.equal(lanBy.models.url, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/v1/models')
-  assert.equal(lanBy.mcp.url, 'http://192.168.31.20:53111/secret-relay-token/workbuddy/mcp')
+  assert.equal(ipSaved.data.key, undefined)
+  assert.equal(ipSaved.data.base, undefined)
+  assert.doesNotMatch(JSON.stringify(ipSaved), /secret-relay-token/)
   assert.equal(p.store.get('prefs').access.lanIp, '192.168.31.20')
   // Snapshot summary carries the real IP (no secret, no key); invalid IPs are refused.
   const snapIp = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
@@ -123,7 +122,7 @@ test('LAN access defaults off and the access key is generated once, editable and
   // Clearing is allowed.
   const clearedIp = await p.sendFromPanel({ type: 'access.save', lanIp: '' }, (m) => m.type === 'access' && m.data.lanIp === '')
   assert.equal(clearedIp.data.lanIp, '')
-  assert.equal(clearedIp.data.base.lan, '')
+  assert.equal(clearedIp.data.lanOrigin, '')
   await p.sendFromPanel({ type: 'access.save', lanIp: '192.168.31.20' }, (m) => m.type === 'access' && m.data.lanIp === '192.168.31.20')
   // Toggle the LAN preference.
   const on = await p.sendFromPanel({ type: 'access.save', lan: true }, (m) => m.type === 'snapshot' && m.data.access.enabled === true)
@@ -131,10 +130,13 @@ test('LAN access defaults off and the access key is generated once, editable and
   assert.equal(p.store.get('prefs').access.lan, true)
   const infoOn = await p.sendFromPanel({ type: 'access.get' }, (m) => m.type === 'access')
   assert.equal(infoOn.data.enabled, true)
+  assert.equal(infoOn.data.base.lan, '')
+  assert.deepEqual(infoOn.data.endpoints.lan, [])
   // Change the key manually; the old one stops working at once and the new one works.
   const oldKey = p.store.get('prefs').access.key
-  const saved = await p.sendFromPanel({ type: 'access.save', key: 'my-custom-relay-key-01' }, (m) => m.type === 'access' && m.data.key === 'my-custom-relay-key-01')
-  assert.equal(saved.data.key, 'my-custom-relay-key-01')
+  const saved = await p.sendFromPanel({ type: 'access.save', key: 'my-custom-relay-key-01' }, (m) => m.type === 'access' && m.saved === 'access.save')
+  assert.equal(saved.data.key, undefined)
+  assert.equal(saved.data.keyTail, p.store.get('prefs').access.key.slice(-4))
   assert.equal(p.store.get('prefs').access.key, 'my-custom-relay-key-01')
   assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer ' + oldKey } })).status, 401)
   assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer my-custom-relay-key-01' } })).status, 200)
@@ -146,10 +148,12 @@ test('LAN access defaults off and the access key is generated once, editable and
   assert.equal(p.store.get('prefs').access.key, 'my-custom-relay-key-01')
   // Regenerate: a fresh random key replaces it, old key 401, new key 200.
   const regen = await p.sendFromPanel({ type: 'access.regenerate' }, (m) => m.type === 'access')
-  assert.match(regen.data.key, /^wk-[0-9a-f]{32}$/)
-  assert.notEqual(regen.data.key, 'my-custom-relay-key-01')
+  assert.equal(regen.data.key, undefined)
+  const revealed = await p.sendFromPanel({ type: 'access.get' }, m => m.type === 'access')
+  assert.match(revealed.data.key, /^wk-[0-9a-f]{32}$/)
+  assert.notEqual(revealed.data.key, 'my-custom-relay-key-01')
   assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer my-custom-relay-key-01' } })).status, 401)
-  assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer ' + regen.data.key } })).status, 200)
+  assert.equal((await req(p, '/u/v1/models', { headers: { authorization: 'Bearer ' + revealed.data.key } })).status, 200)
 })
 
 test('user-key route: missing or wrong key gets OpenAI 401; key in header or path both work; /health stays public', async () => {
@@ -171,7 +175,7 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   assert.ok(json(viaBearer).data.some((m) => m.id === 'workbuddy:glm-5.3'))
   assert.equal((await req(p, '/u/v1/models', { headers: { 'x-api-key': key } })).status, 200)
   assert.equal((await req(p, '/u/' + key + '/v1/models')).status, 200)
-  assert.equal((await req(p, '/u/' + key + '/v1/models', { from: '192.168.1.50' })).status, 200)
+  assert.equal((await req(p, '/u/' + key + '/v1/models', { from: '192.168.1.50' })).status, 403)
   // Wrong path key is refused.
   assert.equal((await req(p, '/u/wrong-key-123/v1/models')).status, 401)
   // /health is public, including from the LAN without a key.
@@ -181,7 +185,7 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   const lanNoKey = await req(p, '/v1/models', { from: '192.168.1.50' })
   assert.equal(lanNoKey.status, 401)
   assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer wrong-key-123' } })).status, 401)
-  assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 200)
+  assert.equal((await req(p, '/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 403)
   // MCP from the LAN needs the key too.
   assert.equal((await req(p, '/mcp', { method: 'POST', body: '{}', from: '192.168.1.50' })).status, 401)
   assert.equal((await req(p, '/u/mcp', { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + key } })).status, 400) // reaches MCP: invalid JSON-RPC envelope, not 401
@@ -199,7 +203,9 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
     assert.equal((await req(p, path, { headers: { 'x-api-key': 'wrong-key-123' } })).status, 401)
     assert.equal((await req(p, path, { from: '127.0.0.1' })).status, 401, 'the fixed route always requires the key')
   }
-  const fixedModels = await req(p, '/workbuddy/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })
+  const remoteModels = await req(p, '/workbuddy/v1/models', { from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })
+  assert.equal(remoteModels.status, 403)
+  const fixedModels = await req(p, '/workbuddy/v1/models', { headers: { authorization: 'Bearer ' + key } })
   assert.equal(fixedModels.status, 200)
   assert.equal(json(fixedModels).object, 'list')
   assert.ok(json(fixedModels).data.some((m) => m.id === 'workbuddy:glm-5.3'))
@@ -210,7 +216,8 @@ test('user-key route: missing or wrong key gets OpenAI 401; key in header or pat
   assert.equal((await req(p, '/workbuddyx/v1/models')).status, 404)
   // MCP under the fixed path: key required, valid key reaches the MCP handler.
   assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50' })).status, 401)
-  assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 400)
+  assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '192.168.1.50', headers: { authorization: 'Bearer ' + key } })).status, 403)
+  assert.equal((await req(p, '/workbuddy/mcp', { method: 'POST', body: '{}', from: '127.0.0.1', headers: { authorization: 'Bearer ' + key } })).status, 400)
   // /health stays public, also under /health after the secret path only.
   assert.equal((await req(p, '/workbuddy/health', { from: '192.168.1.50' })).status, 404)
   // The old `/u` route keeps working unchanged.
@@ -233,17 +240,21 @@ test('media endpoints work through the user-key route (mock upstream) and count 
   const info = await p.sendFromPanel({ type: 'access.get' }, (m) => m.type === 'access')
   const key = info.data.key
   const auth = { authorization: 'Bearer ' + key }
-  const emb = await req(p, '/u/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['hello'] }), from: '192.168.1.50' })
+  for (const path of ['/u/v1/embeddings', '/workbuddy/v1/embeddings', '/workbuddy/v1/models', '/u/v1/audio/speech']) {
+    const denied = await req(p, path, { method: 'POST', headers: auth, body: '{}', from: '192.168.1.50' })
+    assert.equal(denied.status, 403)
+  }
+  const emb = await req(p, '/u/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['hello'] }), from: '127.0.0.1' })
   assert.equal(emb.status, 200)
   assert.equal(json(emb).object, 'list')
   assert.deepEqual(json(emb).data[0].embedding, [0.1, 0.2, 0.3])
   // The fixed `/workbuddy` path serves the same endpoints.
-  const embFixed = await req(p, '/workbuddy/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['fixed'] }), from: '192.168.1.50' })
+  const embFixed = await req(p, '/workbuddy/v1/embeddings', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy:bge-m3', input: ['fixed'] }), from: '127.0.0.1' })
   assert.equal(embFixed.status, 200)
   assert.deepEqual(json(embFixed).data[0].embedding, [0.1, 0.2, 0.3])
-  const modelsFixed = await req(p, '/workbuddy/v1/models', { headers: auth, from: '192.168.1.50' })
+  const modelsFixed = await req(p, '/workbuddy/v1/models', { headers: auth, from: '127.0.0.1' })
   assert.equal(modelsFixed.status, 200)
-  const tts = await req(p, '/u/v1/audio/speech', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy-tts', input: '你好', response_format: 'wav' }), from: '192.168.1.50' })
+  const tts = await req(p, '/u/v1/audio/speech', { method: 'POST', headers: auth, body: JSON.stringify({ model: 'workbuddy-tts', input: '你好', response_format: 'wav' }), from: '127.0.0.1' })
   assert.equal(tts.status, 200)
   assert.equal(tts.headers['content-type'], 'audio/wav')
   // Same endpoints through the path-key form.
@@ -407,9 +418,9 @@ test('access.copy writes the server-built key / base / endpoint / auth text to t
   assert.equal(await copy({ kind: 'base', host: 'lan' }), undefined)
   assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'videos' }), undefined)
   await p.sendFromPanel({ type: 'access.save', lanIp: '10.0.0.7' }, (m) => m.type === 'access' && m.data.lanIp === '10.0.0.7')
-  assert.equal(await copy({ kind: 'base', host: 'lan' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1')
-  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'videos' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1/videos')
-  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'models' }), 'http://10.0.0.7:53111/secret-relay-token/workbuddy/v1/models')
+  assert.equal(await copy({ kind: 'base', host: 'lan' }), undefined)
+  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'videos' }), undefined)
+  assert.equal(await copy({ kind: 'endpoint', host: 'lan', id: 'models' }), undefined)
   assert.equal(await copy({ kind: 'endpoint', host: 'loopback', id: 'tts' }), 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1/audio/speech')
   assert.equal(await copy({ kind: 'endpoint', host: 'loopback', id: 'mcp' }), 'http://127.0.0.1:53111/secret-relay-token/workbuddy/mcp')
   assert.equal(await copy({ kind: 'unknown' }), undefined)

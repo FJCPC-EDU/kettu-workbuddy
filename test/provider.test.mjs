@@ -17,6 +17,23 @@ const catalogFetch = async (url) => {
   return apiResponse({})
 }
 
+test('provider catalogue challenge cannot spend rotating tokens across accounts', async () => {
+  const accounts = [makeAccount(), makeAccount({ id: 'second', uid: 'second' })]
+  let reads = 0, renewals = 0
+  const plugin = loadPlugin({ storage: storageWithAccounts(accounts), fetch: async url => {
+    if (pathOf(url) === '/v3/config') {
+      reads++
+      return { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' }
+    }
+    if (url.endsWith('/auth/token/refresh')) renewals++
+    return apiResponse({})
+  } })
+  await plugin.waitFor(() => plugin.providers.has('cn'))
+  assert.equal(renewals, 0)
+  assert.equal(reads, 2)
+  for (const a of accounts) assert.equal(plugin.store.get('account:' + a.id).authPauseUntil, undefined)
+})
+
 test('install time: with no account the providers are injected with a placeholder model', async () => {
   const plugin = loadPlugin({})
   await plugin.waitFor(() => plugin.providers.has('cn') && plugin.providers.has('ai'))
@@ -67,7 +84,8 @@ test('a failing catalogue writes no made-up model list, keeps the error and a pl
   assert.equal(snap.data.providers.workbuddy.placeholder, 'error')
   assert.deepEqual(snap.data.providers.workbuddy.available, [])
   assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
-  assert.ok(snap.data.providers.workbuddy.lastError.includes('boom'))
+  assert.match(snap.data.providers.workbuddy.lastError, /HTTP 500.*5000/)
+  assert.doesNotMatch(snap.data.providers.workbuddy.lastError, /boom/)
   const status = await plugin.exports.status({})
   assert.ok(status.includes('模型目录读取失败'), status)
 })
@@ -103,17 +121,13 @@ test('models.save from the panel updates the selection and the provider', async 
 
 test('prefs.save from the panel stores the settings and reconciles providers', async () => {
   const account = makeAccount()
-  const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalogFetch, prefs: { autoTasks: false } })
+  const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch: catalogFetch })
   await plugin.waitFor(() => plugin.providers.has('cn'))
   // Turn the provider injection off.
-  await plugin.sendFromPanel({ type: 'prefs.save', prefs: { autoTasks: true, autoCheckin: false, checkinTime: '08:30', taskTimes: '08:40,20:30', skillShare: true, buddyAuto: true, notify: false, registerProviders: false } }, (m) => m.type === 'snapshot')
+  await plugin.sendFromPanel({ type: 'prefs.save', prefs: { autoCheckin: false, checkinTime: '08:30', notify: false, registerProviders: false } }, (m) => m.type === 'snapshot')
   const prefs = plugin.store.get('prefs')
-  assert.equal(prefs.autoTasks, true)
-  assert.equal(prefs.autoCheckin, false)
+  assert.equal(prefs.autoCheckin, true)
   assert.equal(prefs.checkinTime, '08:30')
-  assert.equal(prefs.taskTimes, '08:40,20:30')
-  assert.equal(prefs.skillShare, true)
-  assert.equal(prefs.buddyAuto, true)
   assert.equal(prefs.notify, false)
   assert.equal(prefs.registerProviders, false)
   assert.equal(plugin.providers.size, 0)
@@ -123,6 +137,10 @@ test('prefs.save from the panel stores the settings and reconciles providers', a
   // An invalid time is refused.
   const error = await plugin.sendFromPanel({ type: 'prefs.save', prefs: { checkinTime: 'soon' } }, (m) => m.type === 'error')
   assert.ok(error.message.includes('HH:MM'))
+  for (const checkinTime of ['09:00,12:00,18:00', '09:00,25:00']) {
+    const bad = await plugin.sendFromPanel({ type: 'prefs.save', scope: 'checkin', prefs: { checkinTime } }, m => m.type === 'error')
+    assert.match(bad.message, /HH:MM/)
+  }
   assert.equal(plugin.store.get('prefs').checkinTime, '08:30')
 })
 
@@ -139,14 +157,14 @@ test('without a running relay the providers are not injected and the error names
 test('the panel gets developer, rate, context and live 新 / 限时 / 免费 badges from /v3/config', async () => {
   const account = makeAccount()
   const richConfig = {
-    agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'step-5', 'space-bunny'] }],
+    agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'speedy', 'step-5', 'space-bunny'] }],
     models: [
       { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', credits: 'x0.11', maxInputTokens: 1000000, maxOutputTokens: 128000, descriptionZh: 'DeepSeek 旗舰' },
       { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', credits: 'x0.10', maxInputTokens: 1000000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.00', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', credits: 'x0.03', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4std', name: 'Hy4', credits: 'x0.29', maxInputTokens: 960000 },
-      { id: 'fast-model', name: '快速', credits: 'x0.15', maxInputTokens: 300000 },
+      { id: 'speedy', name: '快速', credits: 'x0.15', maxInputTokens: 300000 },
       { id: 'step-5', name: 'Step-5', credits: 'x0.40', maxInputTokens: 1000000 },
       { id: 'space-bunny', name: 'Space-Bunny', credits: 'x0.08', maxInputTokens: 1000000 },
     ],
@@ -185,9 +203,10 @@ test('the panel gets developer, rate, context and live 新 / 限时 / 免费 bad
   // Names that do not spell their id carry the id as a muted sub label.
   assert.equal(byId.hy4std.title, 'Hy4')
   assert.equal(byId.hy4std.sub, 'hy4std')
-  assert.equal(byId['fast-model'].title, '快速')
-  assert.equal(byId['fast-model'].sub, 'fast-model')
-  assert.equal(byId['fast-model'].dev, 'other')
+  assert.equal(byId['fast-model'], undefined, 'a virtual alias is not a real chat model')
+  assert.equal(byId.speedy.title, '快速')
+  assert.equal(byId.speedy.sub, 'speedy')
+  assert.equal(byId.speedy.dev, 'other')
   // A dated-free promotion makes a priced model free; an expired one adds no badge.
   assert.equal(byId['step-5'].free, true)
   assert.deepEqual(byId['step-5'].tags, [])
@@ -279,7 +298,8 @@ test('a failed refresh keeps the last real catalogue, reports the error and wait
   assert.equal(snap.data.providers.workbuddy.source, 'catalog')
   assert.equal(snap.data.providers.workbuddy.catalogStale, true)
   assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
-  assert.ok(snap.data.providers.workbuddy.catalogError.includes('boom'))
+  assert.match(snap.data.providers.workbuddy.catalogError, /HTTP 500.*5000/)
+  assert.doesNotMatch(snap.data.providers.workbuddy.catalogError, /boom/)
   // Failing attempts are not repeated on the next minute's wake, only after another 60 minutes.
   plugin.clock.now = start + 61 * 60000
   await wake(plugin)

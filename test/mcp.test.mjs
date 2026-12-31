@@ -35,6 +35,7 @@ async function boot(opts = {}) {
     read: opts.read,
     start: opts.start,
     finish: opts.finish,
+    timeoutCap: opts.timeoutCap,
   })
   await p.waitFor(() => p.listeners.has('WorkBuddy models'))
   await p.settle()
@@ -57,6 +58,52 @@ test('manifest: extensions.register is declared and about texts stay within 4000
   for (const locale of ['zh-CN', 'en']) {
     assert.ok(manifest.locales[locale].about.length <= 4000, locale + ' about: ' + manifest.locales[locale].about.length)
   }
+})
+
+for (const [tool, model, path] of [
+  ['workbuddy_generate_image', 'hunyuan-image-alpha', '/v2/images/generations'],
+  ['workbuddy_edit_image', 'hunyuan-image-alpha-edit', '/v2/images/edits'],
+  ['workbuddy_generate_video', 'kling-video-v3', '/v2/videos/generations'],
+]) test(`${tool} honors an explicit site over a conflicting model prefix`, async () => {
+  const sent = []
+  const p = await boot({
+    accounts: [makeAccount(), makeAccount({ id: 'fixture-intl-account', site: 'workbuddy-ai' })],
+    open: async (url, init) => {
+      sent.push([new URL(url).hostname, pathOf(url), JSON.parse(init.body).model])
+      const data = path.includes('/videos/') ? { id: 'fixture-intl-task' } : { data: [{ b64_json: 'QUJD' }] }
+      return { status: 200, body: JSON.stringify({ code: 0, data }) }
+    },
+  })
+  const args = { model: 'workbuddy:' + model, site: 'workbuddy-ai', prompt: 'Fixture prompt' }
+  if (tool === 'workbuddy_edit_image') args.image = 'data:image/png;base64,QUJD'
+  const { result } = await callTool(p, tool, args)
+  assert.ok(!result.isError, JSON.stringify(result))
+  assert.deepEqual(sent, [['www.workbuddy.ai', path, model]])
+})
+
+test('MCP and panel report refused local video cancellation and allow retry', async () => {
+  const account = makeAccount()
+  const id = 'fixture-cancel-shared'
+  const p = await boot({ storage: { ...storageWithAccounts([account]), 'media-tasks': [{ id, accountId: account.id, upstreamId: id, status: 'queued' }] } })
+  const orig = p.kettu.call
+  let refuse = true
+  p.kettu.call = async (name, ...args) => {
+    if (refuse && name === 'storage.set' && args[0] === 'media-tasks' && args[1][0].status === 'cancelled') return false
+    return orig(name, ...args)
+  }
+  const cancel = () => callTool(p, 'workbuddy_cancel_video', { task_id: id }).then((r) => r.result)
+  const denied = await cancel()
+  assert.equal(denied.isError, true)
+  assert.match(denied.content[0].text, /HTTP 503: .*请重试取消.*video_cancel_not_saved/)
+  const panel = await p.sendFromPanel({ type: 'media.cancel', id }, (m) => m.type === 'error')
+  assert.match(panel.message, /未停止追踪，请重试取消/)
+  assert.equal(p.store.get('media-tasks')[0].status, 'queued')
+  refuse = false
+  const done = await cancel()
+  assert.ok(!done.isError)
+  assert.equal(JSON.parse(done.content[0].text).error.code, 'cancelled')
+  assert.equal(p.store.get('media-tasks')[0].status, 'cancelled')
+  assert.ok(!p.requests.some((r) => r.open), 'cancellation has no upstream request')
 })
 
 test('the plugin registers itself as a streamable-http MCP server with the real listener URL', async () => {
@@ -188,11 +235,11 @@ test('workbuddy_edit_image sends every input image to the edits endpoint', async
   let sent = null
   const p = await boot({
     open: async (url, init) => {
-      if (String(url).startsWith('https://cos.example/')) return { status: 200, headers: { 'content-type': 'image/png' }, body: 'iVBORw0KGgo=' }
+      if (String(url).startsWith('https://copilot.tencent.com/generated/')) return { status: 200, headers: { 'content-type': 'image/png' }, body: 'iVBORw0KGgo=' }
       sent = { url, init }
       return { status: 200, handle: 'up-edit', headers: {} }
     },
-    read: async () => ({ data: JSON.stringify({ code: 0, data: { data: [{ url: 'https://cos.example/out.png' }] } }), done: true }),
+    read: async () => ({ data: JSON.stringify({ code: 0, data: { data: [{ url: 'https://copilot.tencent.com/generated/out.png' }] } }), done: true }),
   })
   const out = await callTool(p, 'workbuddy_edit_image', { prompt: 'make it blue', model: 'hunyuan-image-alpha-edit', image: ['data:image/png;base64,QUJD', 'https://example.com/a.png'] })
   assert.equal(out.error, undefined)
@@ -258,6 +305,105 @@ test('video: submit returns a task id at once, get polls to completion and credi
   assert.equal(JSON.parse(cancel.result.content[0].text).status, 'failed')
   const missing = await callTool(p, 'workbuddy_get_video', { task_id: 'nope' })
   assert.equal(missing.result.isError, true)
+})
+
+for (const [tool, args, path, payload] of [
+  ['workbuddy_tts', { text: 'Fixture speech' }, '/agenttool/v1/tts', 'event: audio\ndata: AQIDBA==\n\n'],
+  ['workbuddy_transcribe', { audio: 'AQIDBA==' }, '/agenttool/v1/asr', '{"code":0,"text":"Fixture transcript"}'],
+  ['workbuddy_embed', { input: 'Fixture embedding' }, '/v2/embeddings', '{"code":0,"data":[{"embedding":[0.5]}]}'],
+]) test(`${tool} pins the default service to the explicit site without fallback`, async () => {
+  const cn = makeAccount()
+  const intl = makeAccount({ id: 'fixture-service-intl', site: 'workbuddy-ai' })
+  const sent = []
+  const record = (url) => sent.push([new URL(url).hostname, pathOf(url)])
+  const transport = {
+    open: async (url) => { record(url); return { status: 200, body: payload } },
+    start: async (url) => { record(url); return { handle: 'fixture-asr-upload' } },
+    finish: async () => ({ status: 200, body: payload }),
+  }
+  const p = await boot({ accounts: [cn, intl], ...transport })
+  const selected = await callTool(p, tool, { ...args, site: 'workbuddy-ai' })
+  assert.ok(!selected.result.isError, JSON.stringify(selected.result))
+  assert.deepEqual(sent, [['www.workbuddy.ai', path]])
+  const unavailable = await boot({ accounts: [cn], ...transport })
+  const missing = await callTool(unavailable, tool, { ...args, site: 'workbuddy-ai' })
+  assert.equal(missing.result.isError, true)
+  assert.match(missing.result.content[0].text, /HTTP 503/)
+  assert.deepEqual(sent, [['www.workbuddy.ai', path]], 'no paid request to the other version')
+})
+
+for (const trigger of ['deadline', 'size']) for (const refuse of [false, true]) test(`MCP ${trigger} continuation accounts only for delivered results (refuse=${refuse})`, async () => {
+  const data = Array.from({ length: trigger === 'size' ? 48 : 1 }, (_, index) => ({ index,
+    embedding: Array.from({ length: trigger === 'size' ? 1024 : 1 }, (_, i) => 0.0012345678901234567 + (i + index) * 1e-20) }))
+  const upstream = { status: 200, body: JSON.stringify({ code: 0, data, usage: { total_tokens: 3 } }) }
+  let release, enter, allowWrite
+  const delayed = new Promise((r) => { release = r })
+  const entered = new Promise((r) => { enter = r })
+  const gate = new Promise((r) => { allowWrite = r })
+  let opens = 0
+  const p = await boot({ timeoutCap: 500, open: async () => { opens++; return trigger === 'deadline' ? await delayed : upstream } })
+  const id = 'fixture-mcp-continuation', orig = p.kettu.call, chunks = []
+  let committed = false, busy = false, attempts = 0
+  p.kettu.call = async (name, ...args) => {
+    if (args[0] === id && name === 'network.write') {
+      enter()
+      assert.equal(committed, true, 'writes cannot start before the listener commits headers')
+      assert.equal(busy, false, 'writes must be awaited in order')
+      assert.ok(Buffer.byteLength(args[1]) <= 512 * 1024)
+      busy = true
+      try {
+        await gate
+        attempts++
+        if (refuse) throw Error('fixture refused write')
+        chunks.push(args[1])
+      } finally { busy = false }
+    }
+    if (args[0] === id && name === 'network.finish') assert.equal(busy, false)
+    return orig(name, ...args)
+  }
+  const request = { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'workbuddy_embed', arguments: { input: data.map(() => 'fixture') } } }
+  const [head] = await p.emit('network.request', { id, path: '/mcp', method: 'POST', body: JSON.stringify(request) })
+  committed = true
+  release(upstream)
+  try {
+    assert.equal(head.more, true)
+    assert.equal(head.status, 200)
+    assert.match(head.headers['content-type'], /^application\/json/)
+    await entered
+    await p.settle()
+    assert.ok(!p.store.get('forward-live')?.some((r) => r.state === 'done'))
+    assert.equal(p.store.get('credit-daily')?.calls.total || 0, 0)
+  } finally { allowWrite() }
+  await p.waitFor(() => p.store.get('credit-daily')?.metrics?.[refuse ? 'failed' : 'done'] === 1)
+  await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === (refuse ? 'failed' : 'done'))
+  const row = p.store.get('forward-live')[0], ledger = p.store.get('credit-daily')
+  assert.equal(row.source, 'mcp')
+  assert.equal(ledger.calls.total, refuse ? 0 : 1)
+  assert.equal(ledger.tokens.total, refuse ? 0 : 3)
+  assert.equal(opens, 1, 'delivery failure does not resend the upstream request')
+  assert.equal(p.finishes.filter((f) => f.handle === id).length, 1)
+  if (refuse) {
+    assert.match(row.error, /delivery failed/i)
+    assert.equal(attempts, 1)
+    assert.deepEqual(chunks, [])
+  } else {
+    const payload = JSON.parse(chunks.join(''))
+    assert.equal(payload.jsonrpc, '2.0')
+    assert.equal(payload.id, 19)
+    assert.ok(!payload.result.isError)
+    assert.deepEqual(JSON.parse(payload.result.content[0].text).data, data.map((item) => ({ object: 'embedding', ...item })))
+    assert.equal(attempts > 1, trigger === 'size')
+  }
+})
+
+test('MCP speech advertises only WAV and PCM and rejects unsupported formats', async () => {
+  const p = await boot({ open: async () => assert.fail('unsupported audio format reached upstream') })
+  const listed = await rpc(p, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  const tts = JSON.parse(listed.body).result.tools.find((tool) => tool.name === 'workbuddy_tts')
+  assert.deepEqual(tts.inputSchema.properties.format.enum, ['wav', 'pcm'])
+  const { result } = await callTool(p, 'workbuddy_tts', { text: 'Fixture', format: 'opus' })
+  assert.equal(result.isError, true)
+  assert.equal(p.requests.filter((r) => r.open).length, 0)
 })
 
 test('workbuddy_tts returns audio content; workbuddy_transcribe returns the transcript; workbuddy_embed returns vectors and tokens', async () => {

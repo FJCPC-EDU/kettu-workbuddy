@@ -3,6 +3,7 @@
 // back off exponentially when a write fails instead of retrying on every forward stage.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { loadPlugin, apiResponse, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const HOST_CALL_LIMIT = 1000000 // simulated host cap: JSON of one kettu.call's args
@@ -42,9 +43,9 @@ function liveRow(i, now, extra = {}) {
     routing: {
       mode: 'smart', reason: 'smart', note: '', candidates: 6,
       skips: [
-        { account: '157****5332', reason: 'model-quota', until: now + 3600000 },
-        { account: '186****0831', reason: 'balance-exhausted', until: 0 },
-        { account: '177****5102', reason: 'model-quota-reserve', until: now + 3600000 },
+        { account: 'fixture-account-a', reason: 'model-quota', until: now + 3600000 },
+        { account: 'fixture-account-b', reason: 'balance-exhausted', until: 0 },
+        { account: 'fixture-account-x', reason: 'model-quota-reserve', until: now + 3600000 },
       ],
       attempts: [{ account: '测试账号', reason: 'accepted', status: 200, durationMs: 1982, until: 0 }],
     },
@@ -55,7 +56,7 @@ function liveRow(i, now, extra = {}) {
 async function boot(opts = {}) {
   const p = loadPlugin({
     storage: storageWithAccounts([makeAccount()]),
-    prefs: { registerProviders: false, autoCheckin: false, autoTasks: false, ...(opts.prefs || {}) },
+    prefs: { registerProviders: false, autoCheckin: false, ...(opts.prefs || {}) },
     fetch: async () => apiResponse({}),
     open: async () => ({ status: 200, handle: 'up' }),
     read: async () => ({ data: sse, done: true }),
@@ -94,7 +95,7 @@ test('2000 large live rows: forward-live is trimmed under 900 KB before write, n
   const saved = Array.from({ length: 2000 }, (_, i) => liveRow(i, now))
   const rawBytes = bytes(saved)
   assert.ok(rawBytes > 2_000_000, 'precondition: the 2000-row value is far above the host limit (' + rawBytes + ')')
-  const { p, stat } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false, autoTasks: false, liveLimit: 2000 }, now })
+  const { p, stat } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false, liveLimit: 2000 }, now })
   const [answer] = await p.emit('network.request', chat)
   assert.equal(answer.status, 200, 'the forward itself succeeds')
   await p.waitFor(() => {
@@ -138,7 +139,7 @@ test('a single oversized row is compacted instead of crowding out the rest', asy
   const small = liveRow(1, now, { id: 'small' })
   const saved = [big, small]
   assert.ok(bytes([big]) > 9000, 'precondition: one row alone is over the per-row cap')
-  const { p } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false, autoTasks: false }, now })
+  const { p } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false }, now })
   const [answer] = await p.emit('network.request', chat)
   assert.equal(answer.status, 200)
   await p.waitFor(() => {
@@ -159,7 +160,7 @@ test('a single oversized row is compacted instead of crowding out the rest', asy
 
 test('normal small live data is written unchanged', async () => {
   const now = Date.now()
-  const { p, stat } = await boot({ prefs: { registerProviders: false, autoCheckin: false, autoTasks: false }, now })
+  const { p, stat } = await boot({ prefs: { registerProviders: false, autoCheckin: false }, now })
   const [answer] = await p.emit('network.request', chat)
   assert.equal(answer.status, 200)
   await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done', 3000)
@@ -189,7 +190,7 @@ test('liveLimit still applies and the trimmed write stays under the storage budg
   // 800 rows (~903 KB): a value the host accepts (< 1 MiB) but above the 900 KB budget.
   const saved = Array.from({ length: 800 }, (_, i) => liveRow(i, now))
   assert.ok(bytes(saved) > STORE_BUDGET && bytes(saved) < 1024 * 1024, 'precondition: seeded value is between 900 KB and 1 MiB: ' + bytes(saved))
-  const { p, stat } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false, autoTasks: false }, now })
+  const { p, stat } = await boot({ storage: { ...storageWithAccounts([makeAccount()]), 'forward-live': saved }, prefs: { registerProviders: false, autoCheckin: false }, now })
   const first = await p.sendFromPanel({ type: 'live.poll' }, (m) => m.type === 'live')
   assert.equal(first.liveLimit, 200)
   assert.equal(first.rows.length, 200, 'default liveLimit 200 still applies to the page')
@@ -222,7 +223,7 @@ test('liveLimit still applies and the trimmed write stays under the storage budg
 
 test('a failing forward-live write backs off exponentially across forward stages and resets after success', async () => {
   const now = Date.now()
-  const { p, stat } = await boot({ prefs: { registerProviders: false, autoCheckin: false, autoTasks: false }, now })
+  const { p, stat } = await boot({ prefs: { registerProviders: false, autoCheckin: false }, now })
   stat.fail = 'The arguments are too large'
   const first = await p.emit('network.request', chat)
   assert.equal(first[0].status, 200, 'persistence failure never breaks the answer')
@@ -280,15 +281,61 @@ test('a failing forward-live write backs off exponentially across forward stages
   assert.equal(stat.forwardFails, failedBeforeClear, 'live.clear is a single forced write, not a retry')
 })
 
-test('0.5.1 manifest version and about limits', async () => {
+test('0.5.23 manifest version and about limits', async () => {
   const { readFileSync } = await import('node:fs')
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.5.1')
-  assert.equal(pkg.version, '0.5.1')
+  assert.equal(manifest.version, '0.5.23')
+  assert.equal(pkg.version, '0.5.23')
   for (const locale of ['zh-CN', 'en']) {
     assert.ok(manifest.locales[locale].about.length <= 4000, locale + ' about length ' + manifest.locales[locale].about.length)
   }
   const raw = readFileSync(new URL('../sh.kettu/main.js', import.meta.url), 'utf8')
-  assert.ok(raw.includes("const WB_VERSION = '0.5.1'"))
+  assert.ok(raw.includes("const WB_VERSION = '0.5.23'"))
+})
+
+
+test('W21 2,000 rows and eight accounts: only changed rows are redacted/sized and bursts coalesce', async (t) => {
+  const now = Date.parse('2026-12-27T13:00:00+08:00')
+  const accounts = Array.from({ length: 8 }, (_, i) => makeAccount({ id: 'fixture-' + i, access: 'fixture-session-' + i + '-not-a-real-credential', refresh: 'fixture-renew-' + i + '-not-a-real-credential' }))
+  const newKey = 'fixture-rotated-access-key-for-tests'
+  const stages = 100
+  const baseline = process.env.WB_LIVE_BENCH_BASELINE ? readFileSync(process.env.WB_LIVE_BENCH_BASELINE, 'utf8') : null
+  const run = async (before) => {
+    const p = loadPlugin({ now, prefs: { registerProviders: false, liveLimit: 2000 }, storage: {
+      ...storageWithAccounts(accounts),
+      'forward-live': Array.from({ length: 2000 }, (_, i) => liveRow(i, now, { accountId: accounts[i % 8].id, error: i === 8 ? newKey : accounts[i % 8].refresh })),
+    }, instrument: (current) => `const perf = { scrubbed: 0, sized: 0 };
+` + (before || current)
+      .replace('function wbLiveSafe(row, accounts) {', 'function wbLiveSafe(row, accounts) { perf.scrubbed++;')
+      .replace('function wbLiveJsonBytes(value) {', 'function wbLiveJsonBytes(value) { perf.sized++;')
+      + '\nexports.perf = { perf, wbLivePublic, wbLiveStart, wbLiveUpdate, wbLivePageRows };' })
+    await p.settle()
+    const api = p.exports.perf
+    assert.equal((await api.wbLivePublic()).length, 2000)
+    const row = api.wbLiveStart({ path: '/v1/chat/completions' })
+    await api.wbLivePublic()
+    await p.settle()
+    api.perf.scrubbed = 0
+    api.perf.sized = 0
+    const pushes = p.posted.length
+    const start = performance.now()
+    for (let i = 0; i < stages; i++) api.wbLiveUpdate(row, { stage: 'response', elapsed: i }, accounts[i % 8])
+    for (let i = 0; i < 10; i++) api.wbLivePageRows(await api.wbLivePublic())
+    await p.settle()
+    const counts = { ...api.perf, broadcasts: p.posted.slice(pushes).filter((m) => !m.to && m.message.type === 'live').length, elapsedMs: Math.round(performance.now() - start) }
+    if (!before) {
+      assert.ok(counts.scrubbed <= stages + 10, JSON.stringify(counts))
+      assert.ok(counts.sized <= 2000 + stages, JSON.stringify(counts))
+      assert.ok(counts.broadcasts < 10, JSON.stringify(counts))
+      const rotated = accounts.map((a, i) => i ? a : { ...a, access: newKey })
+      const visible = await api.wbLivePublic(undefined, rotated)
+      assert.equal(visible.find((r) => r.id === 'r-8').error, '[token]', 'new credential invalidates cached redaction and sizing')
+      assert.ok(!JSON.stringify(api.wbLivePageRows(visible)).includes(newKey))
+    }
+    return counts
+  }
+  const after = await run(null)
+  t.diagnostic('current: ' + JSON.stringify(after))
+  if (baseline) t.diagnostic('baseline: ' + JSON.stringify(await run(baseline)))
 })

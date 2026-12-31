@@ -13,7 +13,8 @@ test('check-in claims the daily credit when today is unchecked', async () => {
       assert.equal(init.method, 'POST')
       assert.equal(init.headers.Authorization, 'Bearer ' + account.access)
       assert.equal(init.headers['X-User-Id'], account.uid)
-      assert.equal(init.headers['X-IDE-Type'], 'WorkBuddy')
+      assert.equal(init.headers['X-IDE-Type'], undefined)
+      assert.match(init.headers['User-Agent'], /^kettu-workbuddy\//)
       return apiResponse({ active: true, today_checked_in: false })
     }
     if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 100, streak_days: 7, message: 'ok' })
@@ -78,7 +79,7 @@ test('credits read personal packages and the enterprise allowance', async () => 
   const team = makeAccount({ id: 'wb_e', uid: 'u-2', name: '企业号', enterpriseId: 'ent-1', credits: undefined })
   const fetch = async (url) => {
     const path = pathOf(url)
-    if (path === '/billing/meter/get-user-resource') {
+    if (path === '/v2/billing/meter/get-user-resource') {
       return apiResponse({
         Response: {
           Data: {
@@ -144,7 +145,7 @@ test('the background wake runs the scheduled check-in once per day and slot', as
   assert.equal(early.store.get('job'), undefined)
 })
 
-test('auto check-in can be switched off', async () => {
+test('legacy false cannot disable automatic check-in', async () => {
   let calls = 0
   // lastRefreshAt keeps the separate hourly account refresh from being due on this wake.
   const account = makeAccount({ lastRefreshAt: Date.parse('2026-12-24T22:30:00+08:00') })
@@ -152,16 +153,19 @@ test('auto check-in can be switched off', async () => {
     storage: storageWithAccounts([account]),
     now: Date.parse('2026-12-24T23:00:00+08:00'),
     prefs: { autoCheckin: false, registerProviders: false },
-    fetch: async () => {
+    fetch: async url => {
       calls++
+      if (pathOf(url) === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: false })
       return apiResponse({})
     },
   })
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
   await new Promise((resolve) => setTimeout(resolve, 40))
-  assert.equal(calls, 0)
-  assert.equal(plugin.store.get('job'), undefined)
+  await plugin.waitFor(() => plugin.store.get('job')?.state === 'done')
+  assert.ok(calls > 0)
+  assert.ok(plugin.requests.some(r => r.url === 'https://copilot.tencent.com/v2/billing/meter/checkin-activity-status'))
+  assert.ok(!plugin.requests.some(r => r.url.endsWith('/daily-checkin')))
 })
 
 test('the pending browser sign-in finishes on a background wake when the panel is closed', async () => {
@@ -193,12 +197,11 @@ test('the pending browser sign-in finishes on a background wake when the panel i
   assert.deepEqual(plugin.store.get('login-index'), [])
 })
 
-test('B5: a restricted account skips scheduled check-in and tasks, but manual single-account check-in still works', async () => {
+test('B5: a restricted account skips scheduled check-in, but manual single-account check-in still works', async () => {
   const morning = Date.parse('2026-12-24T09:10:00+08:00')
   const restrictedAcc = makeAccount({ ...FAR, id: 'wb_res', uid: 'u-res', name: '受限账号', access: 'access-token-aaaa', refresh: 'refresh-token-aaaa' })
   const normalAcc = makeAccount({ ...FAR, id: 'wb_ok', uid: 'u-ok', name: '正常账号', access: 'access-token-bbbb', refresh: 'refresh-token-bbbb' })
   const claims = []
-  let taskCalls = 0
   const fetch = async (url, init) => {
     const path = pathOf(url)
     if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
@@ -206,7 +209,6 @@ test('B5: a restricted account skips scheduled check-in and tasks, but manual si
       claims.push(init.headers['X-User-Id'])
       return apiResponse({ credit: 30, streak_days: 1 })
     }
-    if (path === '/v2/activity/growth/tasks') { taskCalls++; return apiResponse({ tasks: [] }) }
     return apiResponse({})
   }
   const storage = { ...storageWithAccounts([restrictedAcc, normalAcc]), runstate: { salt: '', slots: {}, restricted: { wb_res: '2026-12-24' } } }
@@ -226,14 +228,68 @@ test('B5: a restricted account skips scheduled check-in and tasks, but manual si
   assert.ok(manual.results[0].ok && manual.results[0].text.includes('签到成功'), manual.results[0].text)
   assert.deepEqual(claims, ['u-ok', 'u-res'])
 
-  // A scheduled task job would also pause the restricted account (manual tasks stay allowed by design).
-  const stateNow = plugin.store.get('runstate')
-  assert.equal(stateNow.restricted.wb_res, '2026-12-24')
-  const scheduled = loadPlugin({ storage: { ...storageWithAccounts([restrictedAcc]), runstate: { salt: stateNow.salt, slots: {}, restricted: { wb_res: '2026-12-24' } } }, fetch, now: morning, prefs: { autoCheckin: false, autoTasks: true, taskTimes: '09:05', registerProviders: false } })
-  await scheduled.settle()
-  await scheduled.emit('background.wake', { name: 'default' })
-  await scheduled.waitFor(() => { const job = scheduled.store.get('job'); return job && job.state === 'done' ? job : null })
-  const taskJob = scheduled.store.get('job')
-  assert.equal(taskJob.results[0].text.includes('自动任务已暂停'), true, JSON.stringify(taskJob.results))
-  assert.equal(taskCalls, 0, 'no scheduled task request for the restricted account')
+
+})
+
+for (const mode of ['travel', 'spend', 'unknown']) test('scheduled rewards follow fresh eligibility: ' + mode, async () => {
+  const writes = [], now = Date.parse('2026-12-24T09:10:00+08:00')
+  const account = makeAccount(FAR)
+  let growth = 'not_accepted'
+  let state = mode === 'travel' ? 'arrived' : 'idle', balance = 8, chances = 1, redeemed = false, claimed = false
+  const plugin = loadPlugin({ storage: storageWithAccounts([account]), now,
+    prefs: { autoCheckin: true, autoTravel: mode !== 'spend', checkinTime: '09:05,18:00', registerProviders: false }, fetch: async (url, init) => {
+      const path = pathOf(url).split('/').pop()
+      if (init.method === 'POST' && url === 'https://www.codebuddy.cn/billing/meter/get-user-resource-summary') return apiResponse({ Packages: [] })
+      const data = {
+        'checkin-activity-status': { active: true, today_checked_in: false }, tasks: { tasks: [{ task_code: 'expert', status: growth }] },
+        info: { buddy: { name: 'Mimi' } }, status: { state, daily_limit_reached: mode === 'unknown' ? undefined : false },
+        config: { locations: [{ id: 1, name: '甲' }, { id: 2, name: '乙' }] },
+        energy: { balance }, quota: { affordable: 1, max_open_count: 1, energy_cost: mode === 'unknown' ? undefined : 8 },
+        summary: { module: { enabled: true }, chances: mode === 'unknown' ? 0 : chances },
+        streak: { redemption_status: { tier_7d_status: redeemed ? 'redeemed' : mode === 'unknown' ? 'locked' : 'available' } },
+        'compensation-status': { active: true, claimed }, 'get-user-resource': {},
+      }[path]
+      if (data) return apiResponse(data)
+      if (init.method === 'POST') {
+        if (path === 'accept') {
+          writes.push('accept')
+          growth = 'claimable'
+          return apiResponse({ results: [{ task_code: 'expert', status: 'accepted' }] })
+        }
+        if (url.includes('/tasks/expert/claim')) {
+          writes.push('growth-claim')
+          growth = 'claimed'
+          return apiResponse({ claimed: true })
+        }
+        writes.push(path)
+        if (path === 'claim') state = 'idle'
+        if (path === 'depart') { assert.ok([1, 2].includes(JSON.parse(init.body).location_id)); state = 'traveling' }
+        if (path === 'open') balance = 0
+        if (path === 'draw') chances = 0
+        if (path === 'redeem') redeemed = true
+        if (path === 'claim-compensation') claimed = true
+      }
+      return apiResponse({ credit: 1 })
+    } })
+  await plugin.settle()
+  await plugin.emit('background.wake', { name: 'default' })
+  await plugin.waitFor(() => plugin.store.get('job')?.state === 'done', 5000)
+  assert.deepEqual(plugin.requests.filter(r => r.url.endsWith('/get-user-resource-summary')).map(r => [r.init.method, r.url, r.init.body]), [
+    ['POST', 'https://www.codebuddy.cn/billing/meter/get-user-resource-summary', '{}'],
+  ])
+  const middle = [
+    ...(mode === 'travel' ? ['claim'] : []),
+    ...(mode === 'unknown' ? [] : ['redeem', 'draw']),
+    'claim-compensation',
+    ...(mode === 'unknown' ? [] : ['open', 'depart']),
+  ]
+  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle])
+  if (mode === 'unknown') assert.match(plugin.store.get('job').message, /跳过/)
+  await plugin.settle()
+  plugin.clock.now += 9 * 3600000
+  const previous = plugin.store.get('job').id
+  claimed = false
+  await plugin.emit('background.wake', { name: 'default' })
+  await plugin.waitFor(() => plugin.store.get('job')?.id !== previous && plugin.store.get('job')?.state === 'done', 5000)
+  assert.deepEqual(writes, ['daily-checkin', 'accept', 'growth-claim', ...middle, 'claim-compensation'])
 })

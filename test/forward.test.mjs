@@ -43,7 +43,7 @@ test('install time: no account still injects both providers with the placeholder
   assert.equal(answer[0].status, 503)
 })
 
-test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams the answer back', async () => {
+test('POST /v1/chat/completions uses the WorkBuddy grant and streams the answer', async () => {
   const account = makeAccount()
   let upstream
   const sseBody = sse([
@@ -88,11 +88,9 @@ test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams t
   assert.equal(h.Authorization, 'Bearer ' + account.access)
   assert.equal(h['X-User-Id'], account.uid)
   assert.equal(h['X-Product'], 'SaaS')
-  assert.equal(h['X-IDE-Type'], 'WorkBuddy')
-  assert.equal(h['X-Agent-Type'], 'main')
-  assert.equal(h['X-Agent-Runtime'], 'local-agent')
+  for (const name of ['X-IDE-Type', 'X-Client-Platform', 'X-Agent-Core', 'baggage']) assert.equal(h[name], undefined)
   assert.equal(h['X-Private-Data'], 'true')
-  assert.ok(/^WorkBuddy\/5\.13\.2 WorkBuddy\/5\.13\.2 CLI\/2\.185\.0$/.test(h['User-Agent']))
+  assert.match(h['User-Agent'], /^WorkBuddy\/(\d+\.\d+\.\d+) kettu-workbuddy\/\1$/)
   assert.ok(h['X-Conversation-ID'])
   assert.ok(h['X-Conversation-Request-ID'])
   assert.ok(h['X-Conversation-Message-ID'])
@@ -111,7 +109,7 @@ test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams t
   assert.equal(plugin.writes[0].data, sseBody)
 })
 
-test('the model prefix selects the build and WorkBuddy AI gets growthEvent extra_vars', async () => {
+test('the model prefix selects the build for WorkBuddy AI', async () => {
   const account = makeAccount({ site: 'workbuddy-ai', uid: 'u-ai', name: 'AI 账号' })
   let upstream
   const plugin = await boot({
@@ -130,16 +128,7 @@ test('the model prefix selects the build and WorkBuddy AI gets growthEvent extra
   assert.equal(upstream.url, 'https://www.workbuddy.ai/v2/chat/completions')
   const body = JSON.parse(upstream.init.body)
   assert.equal(body.model, 'glm-5.3')
-  assert.ok(body.extra_vars)
-  assert.equal(body.extra_vars.initiator, 'user')
-  const events = JSON.parse(body.extra_vars.growthEvent)
-  assert.equal(events.length, 1)
-  assert.equal(events[0].eventCode, 'chat_request_send')
-  assert.equal(events[0].id, upstream.init.headers['X-Conversation-ID'])
-  assert.equal(events[0].extra.inputLength, 5)
-  assert.equal(events[0].extra.mode, 'craft')
-  assert.equal(events[0].extra.requestModelId, 'glm-5.3')
-  assert.equal(upstream.init.headers.Authorization, 'Bearer ' + account.access)
+  assert.equal(body.extra_vars, undefined)
   // stream:false was joined into one OpenAI completion.
   const snap = plugin.snapshot
   assert.ok(snap)
@@ -196,7 +185,7 @@ test('tools are shaped and invalid tool names are renamed in history', async () 
       messages: [
         { role: 'user', content: '工具' },
         { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: '搜索.文档', arguments: '{}' } }] },
-        { role: 'tool', name: '搜索.文档', content: '结果' },
+        { role: 'tool', tool_call_id: 'c1', name: '搜索.文档', content: '结果' },
       ],
       tools: [
         { type: 'function', function: { name: '搜索.文档', parameters: { oneOf: [{ type: 'object', properties: { q: { type: 'string' } } }] } } },

@@ -17,10 +17,6 @@ export function loadPlugin(options = {}) {
     {
       autoCheckin: true,
       checkinTime: '09:05',
-      autoTasks: false,
-      taskTimes: '09:15,21:15',
-      skillShare: false,
-      buddyAuto: false,
       notify: true,
       registerProviders: true,
       models: { workbuddy: null, 'workbuddy-ai': null },
@@ -86,6 +82,13 @@ export function loadPlugin(options = {}) {
           return await fetcher(args[0], args[1] || {})
         }
         case 'network.listen': {
+          if (typeof options.listen === 'function') {
+            const opts = args[0] || {}
+            const result = await options.listen(opts)
+            if (result === undefined || result === null) throw new Error('network.listen is unavailable in this fixture')
+            listeners.set(opts.name, clone(result))
+            return clone(result)
+          }
           if (listenerOptions.fail) throw new Error('network.listen is unavailable in this fixture')
           listeners.set(args[0] && args[0].name, listenerOptions)
           return clone(listenerOptions)
@@ -101,7 +104,7 @@ export function loadPlugin(options = {}) {
           if (options.start) return await options.start(args[0], args[1] || {})
           throw new Error('network.start requires a fixture')
         case 'network.read': {
-          if (options.read) return await options.read(args[0])
+          if (options.read) return await options.read(args[0], args[1])
           if (options.chunks && options.chunks[args[0]]) {
             const chunks = options.chunks[args[0]]
             const data = chunks.shift()
@@ -123,7 +126,6 @@ export function loadPlugin(options = {}) {
           }
           // No body left for this handle.
           return { data: '', done: true }
-          return { data: '', done: true }
         }
         case 'network.write':
           writes.push({ handle: args[0], data: args[1] })
@@ -138,6 +140,7 @@ export function loadPlugin(options = {}) {
           if (options.close) return await options.close(args[0])
           return null
         case 'providers.register':
+          if (options.providerError) throw new Error(options.providerError)
           providerMap.set(args[0].id, clone(args[0]))
           return { provider: 'pv:' + args[0].id }
         case 'providers.update': {
@@ -262,14 +265,17 @@ export function loadPlugin(options = {}) {
   const timeouts = []
   const fastTimeout = (fn, ms, ...rest) => {
     timeouts.push(Number(ms) || 0)
-    return setTimeout(fn, Math.min(Number(ms) || 0, 8), ...rest)
+    return setTimeout(fn, Math.min(Number(ms) || 0, options.timeoutCap || 8), ...rest)
   }
 
   const module = { exports: {} }
-  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', '__wbTestHooks', code)
+  const run = new Function('kettu', 'console', 'setTimeout', 'clearTimeout', 'module', 'exports', 'Date', '__wbTestHooks', options.instrument ? options.instrument(code) : code)
   run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate, options.hooks || null)
 
   const emit = async (name, event) => {
+    // ListenerRequest.from is required by Kettu. Simulate a direct client by
+    // default, leaving explicitly unknown and remote addresses intact.
+    if (name === 'network.request') event = { from: '127.0.0.1', ...event }
     const out = []
     for (const fn of handlers.get(name) || []) out.push(await fn(event))
     return out

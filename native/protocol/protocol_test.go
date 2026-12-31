@@ -30,8 +30,8 @@ func TestParseRequest(t *testing.T) {
 	if !ok || CanonicalType(req.Type) != "reverse" || req.Listen != "127.0.0.1:1" {
 		t.Fatalf("type must be trimmed and dispatched case-insensitively: %+v", req)
 	}
-	req, ok = ParseRequest([]byte(`{"type":"importRead","id":"f"}`))
-	if !ok || req.Type != "importRead" {
+	req, ok = ParseRequest([]byte(`{"type":"workbuddyStatus","id":"f"}`))
+	if !ok || req.Type != "workbuddyStatus" {
 		t.Fatalf("compound type must keep its case: %+v", req)
 	}
 }
@@ -119,6 +119,16 @@ func TestReverseProxyForwardsWithTokenAndStreams(t *testing.T) {
 	base := "http://127.0.0.1:" + itoa(p.Port())
 
 	// Client without the user key gets the listener's 401 through the proxy.
+	for _, path := range []string{"/v1/models", "/v1/chat/completions", "/v1/cn/messages", "/v1/responses"} {
+		res, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("proxy supplied a listener secret to %s", path)
+		}
+	}
 	res, err := http.Get(base + "/workbuddy/v1/models")
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +158,7 @@ func TestReverseProxyForwardsWithTokenAndStreams(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("expected public /health through the proxy, got %d", res.StatusCode)
 	}
-	// Any other path is prefixed with the secret too and reaches the listener as-is
-	// (the listener / script decide: unknown paths answer 404 there).
+	// Unknown routes stay 404 without forwarding the listener secret.
 	res, err = http.Get(base + "/secret-not-workbuddy")
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +204,66 @@ func TestReverseProxyForwardsWithTokenAndStreams(t *testing.T) {
 
 	if len(events) == 0 || events[0].Event != "listening" {
 		t.Fatalf("expected listening event, got %+v", events)
+	}
+}
+
+func TestReverseProxyStreamTermination(t *testing.T) {
+	const frame = "data: first\n\n"
+	for _, mode := range []string{"truncated", "complete", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			upstreamDone := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(upstreamDone)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, frame)
+				w.(http.Flusher).Flush()
+				switch mode {
+				case "truncated":
+					panic(http.ErrAbortHandler) // close without the final chunk
+				case "cancelled":
+					<-r.Context().Done()
+				}
+			}))
+			defer upstream.Close()
+			proxy, err := Start(context.Background(), ReverseOptions{
+				Listen: "127.0.0.1:0", Upstream: upstream.URL, Token: "fixture-stream-secret",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proxy.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:"+itoa(proxy.Port())+"/workbuddy/v1/responses", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != http.StatusOK || len(res.TransferEncoding) != 1 || res.TransferEncoding[0] != "chunked" {
+				t.Fatalf("expected chunked 200, got %d %v", res.StatusCode, res.TransferEncoding)
+			}
+			if mode == "cancelled" {
+				buf := make([]byte, len(frame))
+				if _, err := io.ReadFull(res.Body, buf); err != nil || string(buf) != frame {
+					t.Fatalf("did not receive first frame: %q, %v", buf, err)
+				}
+				cancel()
+				select {
+				case <-upstreamDone:
+				case <-time.After(2 * time.Second):
+					t.Fatal("client cancellation did not reach the upstream")
+				}
+				return
+			}
+			body, err := io.ReadAll(res.Body)
+			if string(body) != frame || (mode == "truncated" && err != io.ErrUnexpectedEOF) || (mode == "complete" && err != nil) {
+				t.Fatalf("unexpected body or termination: %q, %v", body, err)
+			}
+		})
 	}
 }
 

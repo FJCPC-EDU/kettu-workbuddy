@@ -57,7 +57,7 @@ test('balance reserve: 19.99 is skipped, 20 exactly routes; across modes the sam
   }
 })
 
-test('balance reserve: API-key accounts (no balance data) are unaffected, multi-account routes only to >= 20', async () => {
+test('balance reserve skips historical API keys and routes only authorized accounts above the reserve', async () => {
   const low = makeAccount({ id: 'low', uid: 'u-low', name: '低余额', credits: { total: 5, at: NOW } })
   const ok = makeAccount({ id: 'ok', uid: 'u-ok', name: '够余额', credits: { total: 50, at: NOW } })
   const keyAcc = makeAccount({ id: 'key', uid: 'u-key', name: 'Key号', source: 'key', key: 'ck_test_key_1234567890', access: 'ck_test_key_1234567890', refresh: '' })
@@ -66,22 +66,22 @@ test('balance reserve: API-key accounts (no balance data) are unaffected, multi-
   for (let i = 0; i < 4; i++) assert.equal((await p.emit('network.request', chatReq('m' + i)))[0].status, 200)
   assert.ok(!hits.some((h) => h.uid === 'u-low'), 'the account under 20 is never routed to')
   assert.ok(hits.some((h) => h.uid === 'u-ok'))
-  // Only the API-key account (no credits field) routes normally.
+  assert.equal(hits.some(h => h.uid === 'u-key'), false)
   const p2 = await bootRoute({ accounts: [keyAcc], mode: 'order' })
-  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 200)
+  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 503)
 })
 
 test('balance reserve: panel card and routing account row show the reserve hint under 20 and hide it at 20+; i18n in zh and en', () => {
   const panel = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
   const zhBlock = panel.slice(panel.indexOf('zh: {'), panel.indexOf('en: {'))
   const enBlock = panel.slice(panel.indexOf('en: {'), panel.indexOf('const ICONS = {'))
-  for (const key of ['balanceReserveBadge', 'balanceReserveHint', 'coolReasonBalanceReserve']) {
+  for (const key of ['balanceReserveBadge', 'balanceReserveHint']) {
     assert.ok(new RegExp('\\b' + key + ':').test(zhBlock), 'zh has ' + key)
     assert.ok(new RegExp('\\b' + key + ':').test(enBlock), 'en has ' + key)
   }
   assert.ok(zhBlock.includes("balanceReserveBadge: '预留 20 积分 · 已暂停路由'"))
   assert.ok(enBlock.includes("balanceReserveBadge: 'Reserved 20 credits · routing paused'"))
-  assert.ok(panel.includes("'balance-reserve': 'coolReasonBalanceReserve'"))
+  assert.doesNotMatch(panel, /coolReasonBalanceReserve/)
   assert.ok(panel.includes("'balance-reserve': ['余额低于 20 积分预留', 'Balance below the 20-credit reserve']"))
   // Render the real account card through a fake DOM (same boot as panel-access test).
   const doc = createFakeDocument()
@@ -96,7 +96,7 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   vm.createContext(sandbox); vm.runInContext(panel, sandbox, { filename: 'panel.js' })
   const textOf = (node) => { if (!node) return ''; let out = String(node._text || ''); for (const c of node.children || []) out += ' ' + textOf(c); return out.replace(/\s+/g, ' ').trim() }
   const now = NOW
-  const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, identity: 'desktop', identityRisk: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, userAgent: '', routingBlocks: [], modelLimits: [] }, extra || {})
+  const acc = (id, total, extra) => Object.assign({ id, site: 'workbuddy', siteName: 'WorkBuddy 国内版', siteShort: '国内版', intl: false, routingEnabled: true, name: '账号' + id, uidTail: 'abc123', enterprise: false, enterpriseName: '', expired: false, expiredReason: '', expiresAt: now + 86400e3, hasRefresh: true, credits: { total, soonest: 0, at: now }, checkin: null, streak: null, lastError: '', lastErrorAt: 0, tasksAt: 0, routingBlocks: [], modelLimits: [] }, extra || {})
   const snap = {
     type: 'snapshot', data: {
       version: '0.5.1', now, busy: false, forward: { running: true, port: 57675, stats: {} }, live: [], liveLimit: 200,
@@ -111,10 +111,9 @@ test('balance reserve: panel card and routing account row show the reserve hint 
       ],
       logins: [], job: null, log: [],
       providers: { workbuddy: { site: 'workbuddy', name: 'WorkBuddy (国内版)', id: 'cn', enabled: true, registered: true, hasAccounts: true, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: '' }, 'workbuddy-ai': { site: 'workbuddy-ai', name: 'WorkBuddy AI (国际版)', id: 'ai', enabled: true, registered: true, hasAccounts: false, models: 0, available: [], media: [], services: [], catalogStale: false, lastError: '', placeholder: 'login' } },
-      taskList: { accounts: [] },
-      settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], autoTasks: false, taskTimes: '09:15,21:15', taskTimesList: ['09:15', '21:15'], skillShare: false, buddyAuto: false, notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true, routing: { mode: 'smart', accounts: {}, manual: {} } },
+      settings: { autoCheckin: true, checkinTime: '09:05', checkinTimes: ['09:05'], notify: true, registerProviders: true, statusbarPin: true, liveLimit: 200, mediaCatalog: true, routing: { mode: 'smart', accounts: {}, manual: {} } },
       relay: { origin: 'http://127.0.0.1:57675', defaultOrigin: 'http://127.0.0.1:57675' },
-      schedule: { nextCheckin: null, nextTasks: null }, actions: [], sites: [],
+      schedule: { nextCheckin: null }, actions: [], sites: [],
     },
   }
   host.emit(snap); clock.advance(80)
@@ -130,12 +129,14 @@ test('balance reserve: panel card and routing account row show the reserve hint 
   assert.ok(!textOf(byCard['账号exp']).includes('预留 20 积分'), 'expired account shows expired, not the reserve hint')
   assert.ok(!textOf(byCard['账号key']).includes('预留 20 积分'), 'API-key account has no balance reserve hint')
   // Routing view row shows the same badge under 20, not for 20.
+  doc.getElementById('tab-provider').click()
   const provider = doc.getElementById('panel-provider')
   const rows = provider.querySelectorAll('.route-account')
   assert.equal(rows.length, 4)
   assert.ok(textOf(rows[0]).includes('预留 20 积分 · 已暂停路由') && textOf(rows[0]).includes('余额 19.5'))
   assert.ok(!textOf(rows[1]).includes('预留 20 积分'))
   // English locale text.
+  doc.getElementById('tab-accounts').click()
   host.setLocale('en'); clock.advance(80)
   const enText = textOf(doc.getElementById('panel-accounts'))
   assert.ok(enText.includes('Reserved 20 credits · routing paused'), 'en badge rendered')
@@ -152,8 +153,7 @@ test('access summary keeps the real LAN IP and fixed prefix without secrets; abo
     assert.match(about, /\/workbuddy/, locale + ' fixed path')
     assert.match(about, /20/, locale + ' 20-credit reserve')
     assert.match(about, /quota-usage/, locale + ' quota-usage')
-    assert.match(about, locale === 'zh-CN' ? /已完成/ : /Completed/, locale + ' task states')
-  }
+    }
   // The panel renders no `<LAN-IP>` placeholder: the only mention is the explanatory "no <LAN-IP>" text.
   const panel = readFileSync(new URL('../sh.kettu/ui/panel.js', import.meta.url), 'utf8')
   const hits = panel.split('\n').filter((line) => line.includes('<LAN-IP>'))
@@ -181,8 +181,10 @@ test('fixed /workbuddy path never leaks the listener secret or user key into log
   assert.ok(!rest.includes(key))
   const logs = JSON.stringify(p.store.get('log') || [])
   assert.ok(!logs.includes('secret-relay-token'))
-  // A LAN copy uses the real IP and the fixed path.
+  // A LAN IP must not yield a remote model URL. Local keyed URLs remain available.
   const before = p.clipboard.length
-  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, (m) => m.type === 'toast')
-  assert.equal(p.clipboard[before], 'http://192.168.77.9:53111/secret-relay-token/workbuddy/v1')
+  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'lan' }, m => m.type === 'error')
+  assert.equal(p.clipboard.length, before)
+  await p.sendFromPanel({ type: 'access.copy', kind: 'base', host: 'loopback' }, m => m.type === 'toast')
+  assert.equal(p.clipboard[before], 'http://127.0.0.1:53111/secret-relay-token/workbuddy/v1')
 })

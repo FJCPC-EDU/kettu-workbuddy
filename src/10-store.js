@@ -4,12 +4,13 @@
 
 'use strict'
 
-async function wbStoreGet(key, fallback) {
+async function wbStoreGet(key, fallback, strict = false) {
   try {
     const value = await kettu.call('storage.get', key)
     return value === null || value === undefined ? fallback : value
   } catch (e) {
-    console.error('storage.get ' + key + ' failed: ' + (e && e.message))
+    if (strict) throw e
+    console.error('storage.get failed')
     return fallback
   }
 }
@@ -23,7 +24,7 @@ const WB_STORE_RETRY_MAX_MS = 5 * 60 * 1000
 // Only the hot-written live list backs off: its writes fire on every forward stage, so a
 // persistent failure there (e.g. a value above the host's 1 MiB call limit) used to log
 // thousands of errors. Other keys keep their old single-attempt behaviour.
-const WB_STORE_RETRY_KEYS = { 'forward-live': true }
+const WB_STORE_RETRY_KEYS = { 'forward-live': true, 'credit-daily': true, 'quota-usage': true }
 const wbStoreRetry = {}
 
 function wbStoreBackoffActive(key) {
@@ -41,11 +42,11 @@ async function wbStoreSet(key, value, options) {
   const force = !!(options && options.force)
   if (!force && WB_STORE_RETRY_KEYS[key] && wbStoreBackoffActive(key)) return false
   try {
-    await kettu.call('storage.set', key, value)
+    if (await kettu.call('storage.set', key, value) === false) throw wbErr('storage write refused')
     if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
-    console.error('storage.set ' + key + ' failed: ' + (e && e.message))
+    console.error(WB_STORE_RETRY_KEYS[key] ? 'storage.set ' + key + ' failed' : 'storage.set failed')
     if (WB_STORE_RETRY_KEYS[key]) {
       const prev = wbStoreRetry[key]
       const fails = (prev ? prev.fails : 0) + 1
@@ -56,10 +57,74 @@ async function wbStoreSet(key, value, options) {
   }
 }
 
+// A failed ledger read is not a missing value. Keep queued additions until the real baseline loads;
+// a failed write retains the merged value, not deltas that would be applied twice.
+function wbLedger(key, delay, load) {
+  let value, loading, timer, flushing, revision = 0, persisted = 0, failures = 0, retryAt = 0
+  const pending = []
+  const get = async () => {
+    if (value) return value
+    if (!loading) loading = load().then(({ data, seed }) => {
+      value = data
+      if (seed) revision++
+      for (const apply of pending.splice(0)) if (apply(value) !== false) revision++
+      return value
+    }).finally(() => { loading = null })
+    return loading
+  }
+  const schedule = () => {
+    if (timer || failures >= 5) return
+    const wait = Math.max(delay, retryAt - Date.now(), wbStoreBackoffUntil(key) - Date.now())
+    timer = setTimeout(() => {
+      timer = null
+      if (retryAt > Date.now() || wbStoreBackoffActive(key)) return
+      flush().catch(() => {})
+    }, wait)
+  }
+  const flush = async () => {
+    if (flushing) return flushing
+    if (retryAt > Date.now() || wbStoreBackoffActive(key)) { schedule(); return }
+    flushing = (async () => {
+      try {
+        const data = await get()
+        const writing = revision
+        if (writing === persisted) return
+        if (!await wbStoreSet(key, data)) throw wbErr('ledger write failed')
+        persisted = writing
+        failures = 0
+        retryAt = 0
+      } catch (e) {
+        failures++
+        retryAt = Date.now() + Math.min(WB_STORE_RETRY_MAX_MS, WB_STORE_RETRY_BASE_MS * Math.pow(2, failures - 1))
+      }
+    })().finally(() => {
+      flushing = null
+      if (revision !== persisted || pending.length) schedule()
+    })
+    return flushing
+  }
+  const add = async (apply, immediate) => {
+    if (value) { if (apply(value) !== false) revision++ }
+    else pending.push(apply)
+    if (failures >= 5 && Date.now() >= retryAt) failures = 0
+    if (immediate || !value) await flush()
+    else schedule()
+  }
+  const addDurable = async (apply) => {
+    const data = await get()
+    if (apply(data) !== false) revision++
+    const target = revision
+    if (persisted < target) await flush()
+    // An in-flight write may have taken its snapshot before this mutation.
+    if (persisted < target) await flush()
+    return persisted >= target
+  }
+  return { get: get, add: add, addDurable, flush: flush, retry: () => (revision !== persisted || pending.length) && flush() }
+}
+
 async function wbStoreDel(key) {
   try {
-    await kettu.call('storage.delete', key)
-    return true
+    return await kettu.call('storage.delete', key) !== false
   } catch (e) {
     return false
   }
@@ -67,100 +132,162 @@ async function wbStoreDel(key) {
 
 // ---- accounts ----------------------------------------------------------------
 
-async function wbAccountIds() {
-  const ids = await wbStoreGet('account-index', [])
-  return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
+async function wbAccountIds(strict = false) {
+  const ids = await wbStoreGet('account-index', [], strict)
+  if (strict && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length)) {
+    throw wbErr('账号索引异常，请检查存储')
+  }
+  return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []
 }
 
-async function wbLoadAccount(id) {
+async function wbLoadAccount(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
-  const a = await wbStoreGet('account:' + id, null)
-  return a && typeof a === 'object' && a.id ? a : null
+  const a = await wbStoreGet('account:' + id, null, strict)
+  if (!a || typeof a !== 'object' || a.id !== id) return null
+  return wbRestoreGrant(a)
 }
 
-async function wbListAccounts() {
-  const ids = await wbAccountIds()
-  const out = []
-  for (const id of ids) {
-    const a = await wbLoadAccount(id)
-    if (a) out.push(a)
+// A restore can contain up to 500 profiles. Kettu allows only 256 concurrent
+// host calls, including nested checks and unrelated panel or background reads.
+async function wbAccountMap(items, fn) {
+  const rows = []
+  for (let i = 0; i < items.length; i += 24) rows.push(...await Promise.all(items.slice(i, i + 24).map(fn)))
+  return rows
+}
+
+async function wbListAccounts(strict = false) {
+  const ids = await wbAccountIds(strict)
+  const rows = await wbAccountMap(ids, id => wbLoadAccount(id, strict))
+  if (strict && rows.some(a => !a)) throw wbErr('账号记录不完整，请检查存储')
+  return rows.filter(Boolean)
+}
+
+// Account-object writes and removal share one queue. Work started before removal may not recreate the row.
+/** @type {Promise<unknown>} */
+let wbAccountWrites = Promise.resolve()
+/** @template T @param {() => T | PromiseLike<T>} work */
+function wbAccountWrite(work) {
+  const task = wbAccountWrites.then(work)
+  wbAccountWrites = task.catch(() => {})
+  return task
+}
+
+function wbUpdateAccount(id, update) {
+  return wbAccountWrite(async () => {
+    const latest = await wbLoadAccount(id, true)
+    if (!latest || await update(latest) === false) return null
+    if (!await wbStoreSet('account:' + id, latest)) return null
+    wbLiveAccountChanged(latest)
+    return latest
+  })
+}
+
+function wbRemoveAccount(id) {
+  return wbAccountWrite(async () => {
+    const ids = await wbAccountIds(true)
+    if (!ids.includes(id)) return
+    const account = await wbLoadAccount(id, true)
+    if (!account || !await wbStoreSet('account-index', ids.filter(x => x !== id))) throw wbErr('无法更新账号索引')
+    if (!await wbStoreDel('account:' + id)) {
+      await wbStoreSet('account-index', ids)
+      throw wbErr('无法移除账号')
+    }
+    wbLoginAccountRemoved(account)
+    await wbStoreDel('tasks:v2:' + id)
+    await wbStoreDel('tasks:receipts:' + id)
+    // Keep retired tokens in the in-memory redaction set for the remaining lifetime of live rows.
+  })
+}
+
+function wbAccountTags(value, accounts, strict = false) {
+  const out = new Set()
+  if (!Array.isArray(value)) {
+    if (strict) throw wbErr('账号标签格式不正确')
+    return []
   }
-  return out
-}
-
-async function wbSaveAccount(account) {
-  account.identity = wbIdentityOf(account)
-  account.updatedAt = Date.now()
-  const ids = await wbAccountIds()
-  if (ids.indexOf(account.id) < 0) {
-    ids.push(account.id)
-    await wbStoreSet('account-index', ids)
+  for (const raw of value) {
+    const tag = typeof raw === 'string' ? raw.trim() : ''
+    if (typeof raw !== 'string' || Array.from(tag).length > 32 || /[\x00-\x1f\x7f]/.test(tag) ||
+        wbScrubText(wbLiveRedact(tag, accounts)) !== tag.replace(/\s+/g, ' ')) {
+      if (strict) throw wbErr('请检查账号标签，单个标签最多 32 个字符，不能包含敏感信息')
+      continue
+    }
+    if (tag) out.add(tag)
+    if (out.size > 20) {
+      if (strict) throw wbErr('每个账号最多 20 个标签')
+      break
+    }
   }
-  await wbStoreSet('account:' + account.id, account)
-  return account
-}
-
-async function wbRemoveAccount(id) {
-  await wbStoreDel('account:' + id)
-  const ids = (await wbAccountIds()).filter((x) => x !== id)
-  await wbStoreSet('account-index', ids)
-}
-
-/** Finds an account by id, or by exact name (first match). */
-async function wbFindAccount(ref) {
-  const wanted = String(ref || '').trim()
-  if (!wanted) return null
-  const accounts = await wbListAccounts()
-  return accounts.find((a) => a.id === wanted) || accounts.find((a) => a.name === wanted) || null
-}
-
-function wbMaskKey(key, label) {
-  const s = String(key || '')
-  if (s.length <= 4) return label + 'API Key'
-  const kind = /^(ck_|pt_)/.test(s) ? s.slice(0, 2) + '…' : ''
-  return label + 'API Key ' + kind + '…' + s.slice(-4)
+  return [...out].slice(0, 20)
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
-function wbPublicAccount(a) {
+function wbPublicAccount(a, accounts = [a]) {
+  const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
+  const fields = (src, keys) => {
+    if (!src || typeof src !== 'object') return null
+    const out = {}
+    for (const key of keys) {
+      const v = src[key]
+      if (typeof v === 'string') out[key] = clean(v)
+      else if (typeof v === 'boolean' || Number.isFinite(v)) out[key] = v
+    }
+    return out
+  }
+  const expired = !wbAccessValid(a)
+  const needsLogin = !wbCanAuthorize(a)
+  const credits = fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at'])
+  if (credits && Number.isFinite(a.credits.resourcePointsRemain) && a.credits.resourcePointsRemain >= 0) {
+    credits.resourcePointsRemain = a.credits.resourcePointsRemain
+  }
+  if (credits && Array.isArray(a.credits.dailySlicePackages)) {
+    credits.dailySlicePackages = a.credits.dailySlicePackages.filter(p => Number.isFinite(p?.remain) && p.remain >= 0)
+      .slice(0, WB_SLICE_LIMIT).map(p => ({ name: typeof p.name === 'string' ? clean(p.name).slice(0, 80) : '', remain: p.remain,
+        expiresAt: Number.isFinite(p.expiresAt) && p.expiresAt > 0 ? p.expiresAt : null }))
+  }
   return {
     id: a.id,
     site: a.site,
     isKey: wbIsKeyAccount(a),
-    keyKind: wbIsKeyAccount(a) ? (/^(ck_|pt_)/.test(String(a.key || a.access || '')) ? String(a.key || a.access).slice(0, 2) + '…' : 'key') : '',
-    identity: wbIdentityOf(a),
-    identityRisk: wbIdentityRisk(a),
-    identityWarning: wbIdentityRisk(a) ? WB_CN_CLI_RISK : '',
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
-    name: a.name || a.uid || 'WorkBuddy',
-    uidTail: wbTail(a.uid || '', 6),
-    keyTail: wbIsKeyAccount(a) ? String(a.key || a.access || '').slice(-4) : '',
+    name: wbDisplayName(a, accounts),
+    tags: wbAccountTags(a.tags, accounts),
+    ...(typeof a.tier?.paid === 'boolean' && !a.enterpriseId ? { tier: { paid: a.tier.paid, package: clean(a.tier.package).slice(0, 60) } } : {}),
+    ...(Number.isFinite(a.loginWarmupUntil) && a.loginWarmupUntil > Date.now() && !needsLogin ? { loginWarmupUntil: a.loginWarmupUntil } : {}),
+    uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
-    enterpriseName: a.enterpriseName || '',
-    expired: !!a.expired,
-    expiredReason: a.expired ? String(a.expiredReason || '登录已过期') : '',
+    disabled: wbAccountDisabled(a),
+    authPaused: wbAuthPaused(a),
+    taskPauseUntil: a.taskPauseUntil > Date.now() ? a.taskPauseUntil : 0,
+    enterpriseName: clean(a.enterpriseName),
+    expired,
+    needsLogin,
+    expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
+      a.uncertainRefreshDigest ? WB_REFRESH_UNKNOWN :
+      wbWorkBuddyGrant(a) && a.expiredReason ? wbScrubText(a.expiredReason, a) : '需要登录 WorkBuddy',
     expiresAt: Number(a.expires) || 0,
-    hasRefresh: !!a.refresh,
+    hasRefresh: wbRefreshable(a),
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
-    credits: a.credits || null,
-    checkin: a.checkin || null,
-    streak: a.streak || null,
-    lastError: a.lastError ? String(a.lastError) : '',
+    credits,
+    checkinPending: a.checkinPendingDay === wbDay(),
+    checkin: fields(a.checkin, ['day', 'outcome', 'credit', 'streak', 'at', 'source', 'authRefused', 'message']),
+    streak: fields(a.streak, ['days', 'nextTier', 'remaining', 'makeup', 'active', 'at']),
+    lastError: clean(a.lastError),
     lastErrorAt: Number(a.lastErrorAt) || 0,
     lastRefreshAt: Number(a.lastRefreshAt) || 0,
-    tasksAt: Number(a.tasksAt) || 0,
   }
 }
 
 // ---- run state ---------------------------------------------------------------
 
-const WB_STATE_DEFAULT = { salt: '', daily: {}, reports: {}, taskStops: {}, shares: {}, slots: {}, restricted: {} }
+const WB_STATE_DEFAULT = { salt: '', slots: {}, restricted: {} }
+let wbInitialSalt
 
 async function wbLoadState() {
-  const saved = await wbStoreGet('runstate', null)
+  const saved = await wbStoreGet('runstate', null, true)
   const state = Object.assign({}, WB_STATE_DEFAULT)
   if (saved && typeof saved === 'object') {
     for (const key of Object.keys(WB_STATE_DEFAULT)) {
@@ -172,47 +299,18 @@ async function wbLoadState() {
       }
     }
   }
+  state.slots = state.slots.checkin ? { checkin: state.slots.checkin } : {}
   if (!/^[0-9a-f]{32}$/.test(state.salt)) {
-    state.salt = await wbRandomHex(32)
-    await wbSaveState(state)
+    // Concurrent first turns must use the same salt, including across a restart.
+    if (!wbInitialSalt) wbInitialSalt = wbRandomHex(32).catch(e => { wbInitialSalt = null; throw e })
+    state.salt = await wbInitialSalt
+    if (!/^[0-9a-f]{32}$/.test(state.salt) || !await wbSaveState(state)) throw wbErr('无法保存会话标识')
   }
   return state
 }
 
 async function wbSaveState(state) {
-  await wbStoreSet('runstate', state)
-}
-
-/** Drops state entries older than a few days so storage stays small. `state` is modified in place. */
-function wbPruneState(state, now) {
-  const today = wbDay(now)
-  const oldDay = wbDay(now - 8 * WB_DAY_MS)
-  const keepKeys = (obj, max) => {
-    const keys = Object.keys(obj)
-    if (keys.length <= max) return
-    for (const key of keys.slice(0, keys.length - max)) delete obj[key]
-  }
-  for (const map of [state.daily, state.shares, state.reports]) {
-    for (const key of Object.keys(map)) {
-      const value = map[key]
-      const day = typeof value === 'string' ? value : String((value && value.day) || '')
-      if (day && day < oldDay) delete map[key]
-    }
-  }
-  for (const kind of Object.keys(state.slots)) {
-    const entry = state.slots[kind]
-    if (entry && entry.day && entry.day < today) delete state.slots[kind]
-  }
-  for (const key of Object.keys(state.restricted)) {
-    if (String(state.restricted[key] || '') < today) delete state.restricted[key]
-  }
-  for (const key of Object.keys(state.taskStops)) {
-    const stop = state.taskStops[key]
-    if (stop && stop.last && stop.last < oldDay) delete state.taskStops[key]
-  }
-  keepKeys(state.daily, 400)
-  keepKeys(state.reports, 400)
-  keepKeys(state.shares, 200)
+  return await wbStoreSet('runstate', { salt: state.salt, slots: { checkin: state.slots && state.slots.checkin }, restricted: state.restricted || {} })
 }
 
 // ---- run log -----------------------------------------------------------------
@@ -221,7 +319,7 @@ async function wbLog(text, level, account) {
   const entry = { at: Date.now(), level: level || 'info', text: wbScrubText(text, account) }
   if (account) {
     entry.accountId = account.id
-    entry.accountName = account.name || wbSite(account.site).nameZh
+    entry.accountName = wbDisplayName(account)
   }
   const log = await wbStoreGet('log', [])
   const list = Array.isArray(log) ? log : []
@@ -241,46 +339,77 @@ async function wbClearLog() {
 
 // ---- pending logins ----------------------------------------------------------
 
-async function wbLoginIds() {
-  const ids = await wbStoreGet('login-index', [])
-  return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
+async function wbLoginIds(strict = false) {
+  const ids = await wbStoreGet('login-index', [], strict)
+  if (strict && !Array.isArray(ids)) throw wbErr('登录索引异常，请重试')
+  return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []
 }
 
-async function wbSaveLogin(login) {
-  const ids = await wbLoginIds()
-  if (ids.indexOf(login.id) < 0) {
-    ids.push(login.id)
-    await wbStoreSet('login-index', ids)
-  }
-  await wbStoreSet('login:' + login.id, login)
+function wbSaveLogin(login) {
+  return wbAccountWrite(async () => {
+    await wbCheckLoginAccount(login)
+    const ids = await wbLoginIds(true)
+    if (ids.includes(login.id) || await wbStoreGet('login:' + login.id, null, true)) throw wbErr('请重新开始登录')
+    for (const id of ids) {
+      const pending = await wbLoadLogin(id, true)
+      if (pending?.state === login.state && pending.site === login.site) throw wbErr('此授权已在处理中，请勿重复登录')
+    }
+    if (!await wbStoreSet('login:' + login.id, login)) throw wbErr('无法保存登录请求')
+    if (!await wbStoreSet('login-index', ids.concat(login.id))) {
+      await wbStoreDel('login:' + login.id)
+      throw wbErr('无法保存登录索引')
+    }
+  })
 }
 
-async function wbLoadLogin(id) {
+// A restart during an exchange must not spend the state again. Only a definite
+// pending answer or an unsent request can return the state to the poll queue.
+function wbSetLoginPolling(login, polling, retryAt = 0) {
+  return wbAccountWrite(async () => {
+    const current = await wbLoadLogin(login.id, true)
+    if (!current || current.state !== login.state || current.site !== login.site || current.createdAt !== login.createdAt) {
+      throw wbErr('登录已取消', { status: 410, cancelled: true })
+    }
+    if (polling && current.status === 'exchanging') throw wbErr('登录确认已中断，请重新登录', { status: 409 })
+    current.status = polling ? 'exchanging' : 'pending'
+    if (retryAt) current.retryAt = retryAt
+    else delete current.retryAt
+    if (!await wbStoreSet('login:' + login.id, current)) throw wbErr('无法保存登录状态，请重新登录', { status: 500 })
+  })
+}
+
+async function wbLoadLogin(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
-  const login = await wbStoreGet('login:' + id, null)
-  return login && typeof login === 'object' && login.id ? login : null
+  const login = await wbStoreGet('login:' + id, null, strict)
+  return login && login.id === id && WB_SITE_IDS.includes(login.site) && wbCredential(login.state) &&
+    Number.isFinite(login.createdAt) && Number.isFinite(login.expiresAt) && login.expiresAt > login.createdAt &&
+    login.expiresAt <= login.createdAt + WB_LOGIN_TTL_MS && wbLoginUrlAllowed(login.url, login.site) ? login : null
 }
 
 async function wbListLogins() {
   const ids = await wbLoginIds()
-  const out = []
-  for (const id of ids) {
-    const login = await wbLoadLogin(id)
-    if (login) out.push(login)
-  }
-  return out
+  return (await Promise.all(ids.map(id => wbLoadLogin(id)))).filter(Boolean)
 }
 
-async function wbRemoveLogin(id) {
-  await wbStoreDel('login:' + id)
-  const ids = (await wbLoginIds()).filter((x) => x !== id)
-  await wbStoreSet('login-index', ids)
+async function wbRemoveLoginLocked(id) {
+  wbCancelLoginLinks(id)
+  const ids = await wbLoginIds(true)
+  if (!ids.includes(id)) return
+  if (!await wbStoreDel('login:' + id) || !await wbStoreSet('login-index', ids.filter(x => x !== id))) throw wbErr('无法清除登录请求')
+}
+
+function wbRemoveLogin(id) {
+  wbClosingLogins.add(id)
+  wbCancelLoginLinks(id)
+  const job = wbLoginBusy.get(id)
+  if (job && !job.committed) job.cancelled = true
+  return wbAccountWrite(() => wbRemoveLoginLocked(id)).finally(() => wbClosingLogins.delete(id))
 }
 
 // ---- job record --------------------------------------------------------------
 
 // ---- atomic task checkpoint ----------------------------------------------------
-// state (daily/reports/shares/restricted) and the job record are written together in ONE
+// schedule state and the job record are written together in ONE
 // storage.set under task-checkpoint. A crash or reload can never leave one half updated
 // without the other; wbBootJob restores the newer pair and marks the job interrupted.
 const WB_TASK_CHECKPOINT_KEY = 'task-checkpoint'
@@ -289,9 +418,6 @@ function wbSlimJob(job) {
   return {
     id: job.id,
     kind: job.kind,
-    action: job.action || '',
-    task: job.task || '',
-    campaign: job.campaign || '',
     state: job.state,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt || 0,
@@ -302,6 +428,7 @@ function wbSlimJob(job) {
       accountName: r.accountName,
       siteShort: r.siteShort || '',
       ok: !!r.ok,
+      ...(r.partial ? { partial: true } : {}),
       text: wbHead(wbScrubText(r.text || ''), 300),
       at: r.at || 0,
     })),
@@ -315,11 +442,11 @@ async function wbSaveTaskCheckpoint(state, job) {
 
 async function wbReadTaskCheckpoint() {
   const cp = await wbStoreGet(WB_TASK_CHECKPOINT_KEY, null)
-  return cp && typeof cp === 'object' && cp.job && cp.job.id ? cp : null
+  return cp && cp.job && cp.job.id && (cp.job.kind === 'checkin' || cp.job.kind === 'refresh') ? cp : null
 }
 
 async function wbDelTaskCheckpoint() {
-  await wbStoreDel(WB_TASK_CHECKPOINT_KEY)
+  return await wbStoreDel(WB_TASK_CHECKPOINT_KEY)
 }
 
 async function wbSaveJob(job) {
@@ -328,11 +455,10 @@ async function wbSaveJob(job) {
     return
   }
   const slim = wbSlimJob(job)
-  await wbStoreSet('job', slim)
-  return slim
+  return await wbStoreSet('job', slim) ? slim : null
 }
 
 async function wbReadJob() {
   const job = await wbStoreGet('job', null)
-  return job && typeof job === 'object' ? job : null
+  return job && (job.kind === 'checkin' || job.kind === 'refresh') ? job : null
 }

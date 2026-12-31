@@ -15,8 +15,7 @@
 //     segment, while the listener keeps guarding the random path. The companion
 //     never sees account tokens; the user key (Bearer / X-API-Key) is still checked
 //     by the script (wbAccessResolve).
-//   - bounded read of a local account-export file the user picked in the panel
-//     (importRead, ≤ 2 MB, regular files only, read-only);
+//   - read-only WorkBuddy installation metadata. No login or device proof.
 //   - a TCP reachability probe (probe).
 //
 // Degradation: when `native` is unavailable (older Kettu, unsupported platform,
@@ -39,7 +38,6 @@ const WB_NATIVE_HELLO_MS = 1500
 const WB_NATIVE_RESTART_MAX = 3
 const WB_NATIVE_RESTART_BACKOFF_MS = 2000
 const WB_LAN_DETECT_MAX_AGE_MS = 10 * 60 * 1000
-const WB_NATIVE_IMPORT_MAX_BYTES = 2 * 1024 * 1024
 const WB_NATIVE_STATE_KEY = 'native-state'
 
 const wbNative = {
@@ -98,19 +96,17 @@ function wbNativeStart() {
     } catch (e) {
       startError = wbScrubText(e && e.message ? e.message : String(e), null)
     }
-    if (!startError) {
-      // Kettu resolves native.start once the process runs; the program writes hello
-      // immediately after start. Wait briefly for hello (bounded by a step count, not
-      // only the wall clock), waking at once when native.exited arrives.
-      if (!wbNative.waitExit) {
-        wbNative.waitExit = { promise: null, resolve: null }
-        wbNative.waitExit.promise = new Promise((resolve) => { wbNative.waitExit.resolve = resolve })
-      }
-      const waitExit = wbNative.waitExit.promise
-      const steps = Math.ceil(WB_NATIVE_HELLO_MS / 20)
-      for (let i = 0; i < steps && !wbNative.hello && !wbNative.exitedWhileStarting; i++) {
-        await Promise.race([waitExit, wbSleep(20)])
-        if (wbNative.hello || wbNative.exitedWhileStarting) break
+    if (!startError && !wbNative.hello && !wbNative.exitedWhileStarting) {
+      // One deadline avoids accumulating timer delays on a busy Windows host.
+      let timer
+      try {
+        await new Promise(resolve => {
+          wbNative.waitHello = resolve
+          timer = setTimeout(resolve, WB_NATIVE_HELLO_MS)
+        })
+      } finally {
+        clearTimeout(timer)
+        wbNative.waitHello = null
       }
     }
     if (wbNative.hello) {
@@ -194,6 +190,7 @@ function wbNativeOnMessage(payload) {
     wbNative.state = 'running'
     wbNative.lastError = ''
     wbNative.exitCount = 0
+    wbNative.waitHello?.()
     return
   }
   if (type === 'reply') {
@@ -223,7 +220,15 @@ function wbNativeOnMessage(payload) {
 function wbNativeOnExited(payload) {
   const info = payload && typeof payload === 'object' ? payload : {}
   const outcome = String(info.outcome || 'ended')
-  // Count only exits that were not asked for: 'stopped' (script/user/Kettu) is clean.
+  wbInstallStatus = null
+  if (wbNative.state === 'starting' || wbNative.startTask) wbNative.exitedWhileStarting = true
+  wbNative.waitHello?.()
+  // A user-initiated stop is final until the user starts the companion again.
+  if (outcome === 'stopped' || outcome === 'down') {
+    if (wbNative.restartTimer) clearTimeout(wbNative.restartTimer)
+    wbNative.restartTimer = null
+    wbNative.restartAt = 0
+  }
   if (outcome === 'stopped') {
     wbNative.hello = false
     wbNative.lastExit = { outcome: outcome, exitCode: info.exitCode === undefined ? null : info.exitCode, signal: info.signal === undefined ? null : info.signal, at: Date.now() }
@@ -233,18 +238,8 @@ function wbNativeOnExited(payload) {
     wbNative.lastError = 'companion stopped'
     return
   }
-  const wasStarting = wbNative.state === 'starting' || !!wbNative.startTask
   wbNative.hello = false
   wbNative.exitCount++
-  if (wasStarting) wbNative.exitedWhileStarting = true
-  if (wbNative.waitExit && wbNative.waitExit.resolve) {
-    const r = wbNative.waitExit.resolve
-    wbNative.waitExit = null
-    r(true)
-  }
-  // A crash before hello is a failed first start, not a hello that came late: the
-  // start task ends right away with the error below and the backoff scheduler runs.
-  if (wbNative.waitExit) wbNative.waitExit.abort = true
   wbNative.lastExit = { outcome: outcome, exitCode: info.exitCode === undefined ? null : info.exitCode, signal: info.signal === undefined ? null : info.signal, at: Date.now() }
   wbNativeSettlePending('companion exited (' + outcome + ')')
   if (typeof wbReverseMarkStopped === 'function') wbReverseMarkStopped('exited')
@@ -280,8 +275,7 @@ function wbNativeOnExited(payload) {
       .then(() => {
         // Once back: re-apply the reverse proxy if it was wanted, and refresh the LAN IPs
         // if none are known yet (a restart after a failed first detection).
-        if (typeof wbReverseReapply === 'function') return wbReverseReapply()
-        if (typeof wbNativeRefreshNet === 'function' && (!wbNative.net.at || !wbNative.net.primary)) return wbNativeRefreshNet(true)
+        return wbNativeRefreshNet(true).then(() => wbReverseReapply())
       })
       .catch(() => {})
   }, wait)
@@ -369,6 +363,27 @@ function wbNativePublic() {
 /** The real LAN IPv4 list, primary first (from the companion, or the last saved detection). */
 function wbNativeLanIps() {
   return { primary: wbNative.net.primary || '', list: Array.isArray(wbNative.net.lanIps) ? wbNative.net.lanIps.slice() : [] }
+}
+
+// Installation metadata is only for display. Neither a positive result nor
+// the availability of the companion authorizes a request.
+let wbInstallStatus, wbInstallProbe
+async function wbWorkBuddyStatus(force = false) {
+  const empty = { found: [], count: 0, nativeLoginSupported: false, deviceTokenSupported: false }
+  if (!wbNativeRunning()) return { ...empty, checkedAt: 0, error: '暂时无法检测 WorkBuddy 安装，仍可使用浏览器登录' }
+  if (wbInstallProbe) return wbInstallProbe
+  if (!force && wbInstallStatus && Date.now() - wbInstallStatus.checkedAt < 300000) return wbInstallStatus
+  wbInstallProbe = (async () => {
+    const result = await wbNativeRequest('workbuddyStatus', {}, 4000).catch(() => null)
+    const checkedAt = Date.now()
+    if (!Array.isArray(result?.found)) return { ...empty, checkedAt, error: '无法检测 WorkBuddy 安装，仍可使用浏览器登录' }
+    const found = result.found.filter(item => WB_SITE_IDS.includes(item?.client) &&
+      typeof item.version === 'string' && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(item.version) &&
+      ['flat', 'versioned'].includes(item.layout)).map(({ client, version, layout }) => ({ client, version, layout }))
+    return { ...empty, found, count: found.length, checkedAt, error: '' }
+  })().finally(() => { wbInstallProbe = null })
+  wbInstallStatus = await wbInstallProbe
+  return wbInstallStatus
 }
 
 /** One-time top-level listeners; registered synchronously because Kettu requires it. */

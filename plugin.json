@@ -1,7 +1,7 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.1",
-  "description": "把 WorkBuddy（国内版与 WorkBuddy AI 国际版）接入 Kettu：多账号浏览器登录（含 API Key 账号）与临期续期、账号启停、每日签到、成长/小程序/运营活动任务的实时列表与执行、本机多协议中转（OpenAI Chat/Responses、Anthropic Messages、图片、异步视频、语音 TTS/ASR、嵌入）与模型供应商注入、媒体/语音/嵌入模型目录，以及实时脱敏路由记录与用量统计。",
+  "version": "0.5.23",
+  "description": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。点击登录会打开浏览器，并尝试自动复制一次该次授权网址。网址仅在发起登录的面板显示，请勿分享。国内目录和聊天按当前浏览器授权核对账号及企业归属，并标明插件名称和版本。目录不可用时保留勾选，不借用其他账号的权限。模型页区分目录鉴权失败、权限不足、空列表和响应格式异常。访问受限时请按官方提示操作。\n\n登录和模型请求按站点发往 copilot.tencent.com 或 www.workbuddy.ai。国内版通过共享账务服务 www.codebuddy.cn 查询积分和提交签到。首次安装需保存预填的回环地址。支持工具调用、内联图片、按站点慢速排队、临期积分优先、本机密钥路由顺序、只读试算与最近 24 小时统计。\n\n按北京时间自动签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接取、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。支持快捷补签、失败重签与达标补领。媒体生成仅按显式请求提交，可能消耗积分。局域网访问默认关闭，开启后仅支持健康检查。\n\nWindows x64 原生伴随程序（Tier 3）提供安装检测、回环网络辅助和账号资料备份。加密的 .wbbackup 仅限原电脑同一 Windows 用户还原。选择文件限时 90 秒。旧版 v1 仅还原资料，新增账号需重新登录，已有账号不变。不读取应用登录数据，也不代办设备验证。",
   "license": "MIT",
   "repository": "https://github.com/FJCPC-EDU/kettu-workbuddy",
   "homepage": "https://github.com/FJCPC-EDU",
@@ -12,25 +12,24 @@
   "keywords": [
     "workbuddy",
     "provider",
-    "checkin",
-    "tasks",
     "multi-account",
-    "media",
-    "speech",
+    "checkin",
     "relay",
+    "media",
+    "usage",
     "kettu"
   ],
   "category": "integration",
   "locales": {
     "zh-CN": {
       "title": "WorkBuddy",
-      "description": "WorkBuddy 多账号、签到、任务、全模型中转与供应商",
-      "about": "## 功能说明\n\n**把 WorkBuddy 国内版（`copilot.tencent.com`）与 WorkBuddy AI 国际版（`www.workbuddy.ai`）接入 Kettu：多账号登录（浏览器、导入或 API Key）、每日签到、实时任务列表与执行、本机多协议模型中转、模型供应商注入与媒体模型 MCP 服务器。**\n\n### 安装后在哪里看到它\n\n| 位置 | 入口 |\n| --- | --- |\n| 左侧栏 | **WorkBuddy** 完整面板（`sidebar.page`，自制 HTML 面板） |\n| 会话右侧边栏 | **Plugins → WorkBuddy 实时用量** 窄栏面板（可设实时保留条数） |\n| 插件页 | Marketplace → 已安装 → WorkBuddy：设置 → 状态是 Kettu 原生状态视图（只读摘要，卡片内无按钮，下方保留「打开 WorkBuddy」动作）；「本机模型转发地址」已填好，末尾加个 / 再点一下别处，模型就会自动注入 |\n| 原生列表 | 「WorkBuddy 概览」回退列表 |\n| 状态行 | 可用账号数与任务进度（`status.set`） |\n| 输入框下方 | 总剩余积分与今日已用积分（`statusbar.item`，账号页可开关，点击打开面板） |\n| 模型供应商 | 设置 → 模型供应商 → 「WorkBuddy (国内版)」「WorkBuddy AI (国际版)」 |\n| MCP 服务器 | `workbuddy-media`（自动注册，媒体 / 语音 / 嵌入模型的 `workbuddy_*` 工具） |\n| 智能体工具 | `accounts` / `checkin` / `run_tasks` / `task_list` / `status` |\n\n面板页签：**账号 / 用量 / 任务 / 模型 / 设置 / 记录 / 实时**。\n\n### 账号、签到与任务\n\n- 点 **添加国内版 / 国际版账号** 在浏览器登录；或点 **导入账号** 选导出的 JSON / 凭证文本（本地解析补全、不写日志）；或点 **添加 API Key** 粘贴 `ck_`/`pt_` 密钥（不续期、无积分，可参与中转）。\n- 令牌临期自动续期（长寿命令牌提前 10 天或满 1 天续期）；被吊销时标记「已过期」并通知一次。\n- 账号状态（积分 / 连登 / 签到）每小时自动刷新；打开账号页（60 秒节流）及签到、任务、登录、切换身份、账号启停、移除 Key 后也刷新；失败保留旧值。\n- 每个账号可启停路由：未启用的账号不接收会话转发，照常签到、任务与续期。\n- 每日签到默认 `09:05`（北京时间）；被安全检查拦截时当日不再自动重试。批量任务在账号间随机等待（签到 1–5 分钟，其它 1–60 秒）。\n- **任务页精简**：自动签到 / 自动任务各一行；「自动分享技能」「旅行后自动开盲盒」「活动 App 对话」为可点亮芯片（默认关闭）。\n- **任务真正执行（0.4.27）**：成长 / 小程序 / 活动任务列表每 15 秒只读刷新，区分已领奖 / 已完成 / 可领奖 / 进行中 / 未接取 / 未解锁与需手动；未接取批量接取并回读复核，已完成先领奖，上报后轮询确认再领奖；`first_buddy` 走活跃上报 → 同意协议 → `buddy/first` 领养。**活动任务（国内版）**：查 `in_period`（结束 410/12331 跳过），带页面上下文上报小程序/桌面事件（对话、专家、技能、灵感），`viewed` 后领奖并回读 `claimed_at`；App 对话默认关闭，开启或二次确认后建 App 会话发「Hi」等 `end_turn`；邀请保持手动。可单任务 / 全部 / 活动 / 补领（支持搜索、查找），自动任务含活动任务。\n- 国际版不模拟成长任务上报；API Key 账号没有个人成长任务。\n\n### 模型目录、注入与中转端点\n\n- 安装即开本机监听（端口 `57675`）并注册两个聊天供应商；未登录挂占位 `workbuddy-login`。聊天目录只来自 `/v3/config`（每 60 分钟刷新，无静态表）加企业 `custom:` 模型；胶囊显示倍率、上下文、图片输入与推理档位。\n- **图片 / 视频 / 语音 / 嵌入模型**来自 `/v3/config`（按 tags 识别文生图 / 改图 / 视频）与 `workbuddy-tts`、`workbuddy-transcribe`、`bge-m3`，模型页两张卡片展示；**安装即注册 MCP 服务器 `workbuddy-media`**（`POST /mcp`，`extensions.register`，工具 `workbuddy_*`）；**0.4.25 起与聊天共用同一 OpenAI 兼容端口**，默认 `/v1/models` 同时列出聊天与媒体 / 语音 / 嵌入模型并标注 `type` / `capabilities`；端点：`/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/images/*`、`/v1/videos`、`/v1/audio/*`、`/v1/embeddings`、`/v1/media/models`。\n- 聊天请求按官方插件格式包装；聊天与媒体共用多账号路由（每请求最多 8 个），限流 / 余额 / 模型额度分别避让，账号级风控不换号。每账号可选桌面端 / VSCode / CLI 身份（国内版 CLI 有风控提示）；请求路由与路由账号行显示实际 UA。\n\n### 路由、用量、实时页与模型页\n\n- 「模型」页提供 15 种同模型多账号路由模式与手动指定；**只用官方 `/v3/config` 目录数据（倍率、上下文、免费、促销），已移除「用户配置」**；顺序与权重仅手动模式显示，路由账号行显示 UA。\n- **「用量」页签**：按北京时间自然日统计每账号、每模型（聊天 + 图片 / 改图 / 视频 / TTS / 转写 / 嵌入）的积分、次数、tokens、类型、HTTP / MCP 来源与近 14 天柱状图；未返回积分只计次数不编造。\n- 「实时」页可设保留条数（50–2000，默认 200，即时生效；写盘限 900 KB、失败退避），记录脱敏元数据（请求类型、路由决策、阶段耗时、上下文估算、缓存命中、tokens、积分来源），不存正文、请求头或令牌。\n- **模型额度按「账号 × 模型」隔离**：上游 6004 只暂停该账号的这个模型，按重置时刻恢复；实测上限窗口达 95% 时软排除保留 5%。已用单独持久化（`quota-usage`，不依赖实时记录，只在窗口重置清零）；上游限额而本地未达时显示满值 100% 并标上游限额。每账号预留 20 积分：低于 20 不再路由（`balance-reserve`），卡片提示「预留 20 积分 · 已暂停路由」。\n- 输入框下方的状态条条目（`statusbar.item`）显示总剩余积分（`text`：`剩余 11521.68`，未知 `—`，宽字符按 2 计 ≤18 单位）与今日已用积分（`value`：`今日已用 365.38`，≤24 字符；`tone: 'success'` 染绿，不用 emoji，无 `detail`；只读缓存、不含百分比，点击打开面板，每 60 秒刷新）；账号页「添加 API Key」旁的「固定到输入框下方」开关（默认开启）可隐藏或恢复该条目。\n\n### 本机与隐私\n\n- 令牌与 API Key 只保存在插件本机存储，不出现在面板、日志、通知、工具返回或实时记录中。\n- 请求只发往 `copilot.tencent.com`、`www.workbuddy.ai`、`www.workbuddy.cn`、`www.codebuddy.cn`、`open.workbuddy.cn` 五个官方域名；MCP 与局域网访问地址中的监听器路径不入日志、快照或存储。\n- **局域网访问与 Tier 3 原生伴随程序（0.5.0）**：设置页区块默认关闭，密钥可改 / 重新生成（旧密钥 401），列本机与局域网 Base URL 及全部接口。0.5.0 起插件自带 Go 原生伴随程序（`native` 高权限，安装时 Kettu 显示「自带程序」提示，更新程序需再次同意）：自动读取真实局域网 IPv4（主 IP + 全部网卡可切换，无需手填，可手动覆盖）；局域网访问开启时在固定端口提供不带随机段的 `http://<本机局域网IP>:<端口>/workbuddy/v1/...` + `Authorization: Bearer <密钥>`（`X-API-Key` 亦可，聊天流式 SSE 可用；只绑定局域网 IPv4 与私有来源，插件页宿主开关另控 Kettu 监听器自身绑定）；旧 `/<监听器密钥>/workbuddy/v1/...` 与 `/u/v1/...` 仍可用，随机段不写入日志或快照；面板可读取用户选择的本地账号导出文件（≤2 MB，只读）。伴随程序不可用时降级为 0.4.x 方式。`/health` 免鉴权。\n- 定时与「今天」统一按北京时间（UTC+8）。\n- 社区独立实现，不代表 WorkBuddy / 腾讯官方；参考项目与限制见 README；第三方许可声明见 THIRD_PARTY_NOTICES.md。"
+      "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+      "about": "每个账号在 WorkBuddy 官方页面授权一次，插件按账号续期，模型与任务共用该授权。点击登录会打开浏览器，并尝试自动复制一次该次授权网址。网址仅在发起登录的面板显示，请勿分享。国内目录和聊天按当前浏览器授权核对账号及企业归属，并标明插件名称和版本。目录不可用时保留勾选，不借用其他账号的权限。模型页区分目录鉴权失败、权限不足、空列表和响应格式异常。访问受限时请按官方提示操作。\n\n登录和模型请求按站点发往 copilot.tencent.com 或 www.workbuddy.ai。国内版通过共享账务服务 www.codebuddy.cn 查询积分和提交签到。首次安装需保存预填的回环地址。支持工具调用、内联图片、按站点慢速排队、临期积分优先、本机密钥路由顺序、只读试算与最近 24 小时统计。\n\n按北京时间自动签到，每 15 分钟巡检国内个人账号的任务与奖励。仅在上游确认资格后接取、领取、派出猫猫旅行、开盒、抽奖及兑换连签奖励，会消耗任务能量、机会、补签卡和连签券。支持快捷补签、失败重签与达标补领。媒体生成仅按显式请求提交，可能消耗积分。局域网访问默认关闭，开启后仅支持健康检查。\n\nWindows x64 原生伴随程序（Tier 3）提供安装检测、回环网络辅助和账号资料备份。加密的 .wbbackup 仅限原电脑同一 Windows 用户还原。选择文件限时 90 秒。旧版 v1 仅还原资料，新增账号需重新登录，已有账号不变。不读取应用登录数据，也不代办设备验证。\n\n设置 → 状态是 Kettu 原生状态视图。本机默认 127.0.0.1:57675。升级保留原地址、账号、设置与用量。/workbuddy 路径使用可改的访问密钥。/v1/models 按账号授权和选择列出模型。模型页支持搜索、查找。保留 20 积分和 5% 模型窗口预留，额度账本为 quota-usage。资源点与积分分开显示。可在会话侧栏的实时用量中选择「固定到输入框下方」，通过 statusbar.item 查看积分。"
     },
     "en": {
       "title": "WorkBuddy",
-      "description": "WorkBuddy accounts, tasks, models and relay",
-      "about": "## What it does\n\n**Connects Kettu to WorkBuddy (China / AI): multi-account sign-in, check-in, live tasks, relay, providers and a media MCP server.**\n\nTabs: **Accounts / Usage / Tasks / Models / Settings / Log / Live**. Side pane: **Plugins → WorkBuddy Live Usage**. Plugin page: Settings → Status is Kettu's native status view; add a \"/\" at the end and click elsewhere, models inject automatically. Under composer: remaining credits in `text` and today's used in `value` (`statusbar.item`, \"Pin under composer\"). MCP `workbuddy-media`; tools: `accounts`, `checkin`, `run_tasks`, `task_list`, `status`.\n\n### Accounts, tasks and check-in\n\n- **Add account** via browser; **Import accounts** reads exported JSON / text locally; **Add API key** takes `ck_`/`pt_`. Tokens renew near expiry; revoked marked expired once.\n- Accounts refresh hourly, on opening Accounts (60 s) and after actions; failed reads keep the last balance. Check-in `09:05` Beijing.\n- **Compact Tasks**: auto check-in / tasks one row each; share skill, Buddy boxes and campaign App chat are chips (off by default). **Live tasks** (15 s): Claimed / Completed / Claimable / In progress / Not accepted / Locked; pending accepted and read back; completed claimed; `first_buddy`: report → agreement → `buddy/first`. **Campaign tasks (China)**: `in_period` gate; mini-program / desktop events; `viewed`, claim; App chat opt-in; invite manual. One task, all, campaign or sweep; schedule rounds include campaigns.\n\n### Models, providers, MCP and relay\n\n- Install starts a loopback listener (port `57675`) and registers both chat providers; models: `/v3/config` (60 min, no static list) + enterprise `custom:`.\n- **Image / video / speech / embedding models** (`/v3/config` + `workbuddy-tts`, `workbuddy-transcribe`, `bge-m3`) show on Models in two cards and register as MCP `workbuddy-media` (`POST /mcp`, `extensions.register`); they share chat's port and `/v1/models` lists them (`type` / `capabilities`). HTTP: `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/images/*`, `/v1/videos`, `/v1/audio/*`, `/v1/embeddings`.\n- Chats use the official plugin format; 15-mode routing (max 8 accounts); restrictions never rotate accounts; identities Desktop / VSCode / CLI.\n\n### Routing, usage, Live and Models\n\n- **Model quota per account × model**: 6004 rests that model until reset; estimated windows soft-rest at 95%. Usage persists in `quota-usage`; upstream-limited shows full (100%). 20-credit reserve: under 20 not routed (`balance-reserve`), card \"Reserved 20 credits · routing paused\".\n- **Routing uses `/v3/config` data only**; order/weight: manual mode.\n- **Usage tab**: today's (Beijing) credits per account and model, calls, tokens, kinds, HTTP vs MCP, 14-day strip.\n- Live keeps `liveLimit` scrubbed records (50–2000); 0.5.1 caps storage at 900 KB, backs off failed writes.\n\n### Privacy\n\n- Tokens / API keys stay in local storage; MCP / LAN URLs never go to logs, snapshots or storage.\n- **LAN access + Tier 3 native companion (0.5.0)**: Settings lists the editable key (old 401), loopback / LAN base URLs and every endpoint. The plugin bundles a Go companion (`native`, high risk; Kettu shows its \"brings its own program\" notice; a changed program waits for your agreement): it reads the real LAN IPv4 (primary + every adapter, switchable, manual override kept) and, with LAN access on, serves the fixed port without the random segment `http://<LAN IP>:<port>/workbuddy/v1/...` + `Authorization: Bearer <key>` (X-API-Key too; SSE included; bound on the LAN IPv4, private sources only; the host switch separately controls Kettu's own listener). `/<listener secret>/workbuddy/v1/...` and `/u/v1/...` still work; the secret stays out of logs and snapshots. The panel can read a local export file you pick (≤2 MB, read-only). Without the companion it falls back to 0.4.x. `/health` public. Five WorkBuddy hosts only; Beijing time; MIT community code, not affiliated with WorkBuddy / Tencent; notices: THIRD_PARTY_NOTICES.md.\n"
+      "description": "WorkBuddy routing, tools, images and automatic check-in",
+      "about": "Sign in once per account on the official WorkBuddy page. Models and tasks share the same renewable grant. For China, catalogue and chat requests identify the plugin and use the signed-in account and its organization. A failed lookup keeps your selections and never grants access through another account. The Models page distinguishes authentication failures, denied access, empty lists and incompatible responses. Clicking Sign in opens the browser and attempts to copy the sign-in link once. Only the initiating panel can display it. Keep the URL private. Follow WorkBuddy’s instructions if verification is required.\n\nRequests use copilot.tencent.com or www.workbuddy.ai for the chosen site. The China edition uses www.codebuddy.cn for shared billing and check-in submissions. Save the prefilled loopback origin on first install. Use caller-executed tools, inline images, optional slow queues per site, expiring credits first, a separate routing order for the local key, read-only previews and 24-hour statistics.\n\nCheck-in uses Beijing time. Every 15 minutes the plugin checks eligible personal accounts in China for growth tasks and rewards. Cat trips, boxes, draws, makeup check-ins and streak rewards can spend energy, chances, makeup cards or vouchers. Retry failed check-ins or collect earned rewards by account. Explicit media requests can cost credits. LAN access defaults off and supports health checks only.\n\nThe Windows x64 native companion (Tier 3) checks installation metadata, supports local networking and backs up profiles. Encrypted .wbbackup files require the original PC and Windows user. The file picker times out after 90 seconds. Legacy v1 files restore profiles only. New accounts require WorkBuddy sign-in. Existing accounts are unchanged. The companion cannot read app logins or perform device checks.\n\nSettings → Status is Kettu's native status view. The loopback relay defaults to 127.0.0.1:57675. Upgrades keep addresses, accounts, settings and usage. The /workbuddy path requires the editable access key. /v1/models lists authorized selections. Routing reserves 20 credits and 5% of model windows tracked in quota-usage. Resource points are separate from credits. In Live Usage, choose Pin under composer for the Under composer credit summary (statusbar.item)."
     }
   },
   "extensions": {
@@ -42,30 +41,26 @@
         "zh-CN": "WorkBuddy"
       },
       "description": {
-        "zh": "WorkBuddy 多账号、签到、任务、全模型中转与供应商",
-        "zh-CN": "WorkBuddy 多账号、签到、任务、全模型中转与供应商",
-        "en": "WorkBuddy accounts, tasks, models and relay"
+        "zh": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+        "zh-CN": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+        "en": "WorkBuddy routing, tools, images and automatic check-in"
       },
       "category": "integration",
       "tags": [
         "workbuddy",
         "provider",
-        "checkin",
-        "tasks",
         "multi-account",
+        "checkin",
+        "relay",
         "media",
-        "speech",
-        "relay"
+        "usage"
       ],
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": [
         "network:copilot.tencent.com",
         "network:www.workbuddy.ai",
-        "network:www.workbuddy.cn",
         "network:www.codebuddy.cn",
-        "network:open.workbuddy.cn",
-        "network:*",
         "network.listen",
         "network.custom",
         "background",
@@ -105,9 +100,9 @@
             "zh-CN": "本机模型转发地址"
           },
           "description": {
-            "en": "Already filled in — no need to type it. On the plugin page → Settings, add a \"/\" at the end of the address and click anywhere else; the models are injected into Kettu automatically. Kettu asks you to edit this loopback address once before the WorkBuddy provider may reach the plugin relay; the port is pinned so the address does not change. If the WorkBuddy panel shows another origin, paste that one instead. All other settings are in the WorkBuddy panel (sidebar → WorkBuddy → Settings).",
-            "zh": "已经帮你填好，不用自己输。在插件页「设置」里给地址末尾加个 /，再点一下别处，模型就会自动注入到 Kettu（Kettu 要你亲手改一次本机地址，才放行 WorkBuddy 模型供应商访问插件的本机转发；端口固定，地址不会变）。如果 WorkBuddy 面板里显示的是别的地址，就填面板里的那个。其他设置都在左侧栏 WorkBuddy 面板里。",
-            "zh-CN": "已经帮你填好，不用自己输。在插件页「设置」里给地址末尾加个 /，再点一下别处，模型就会自动注入到 Kettu（Kettu 要你亲手改一次本机地址，才放行 WorkBuddy 模型供应商访问插件的本机转发；端口固定，地址不会变）。如果 WorkBuddy 面板里显示的是别的地址，就填面板里的那个。其他设置都在左侧栏 WorkBuddy 面板里。"
+            "en": "Already filled in. Kettu allows a plugin's model provider to reach a loopback address only after the user saves it once on this page, so press Save once after the first install (no typing needed). Later versions installed over this one keep the address and the accounts.",
+            "zh": "已经填好，不用输入。Kettu 要求本机回环地址由用户亲手保存一次，插件供应商才被允许注入；首次安装后在本页点一次「保存」即可。之后在同一条安装上覆盖升级会保留该地址与账号，不再询问。",
+            "zh-CN": "已经填好，不用输入。Kettu 要求本机回环地址由用户亲手保存一次，插件供应商才被允许注入；首次安装后在本页点一次「保存」即可。之后在同一条安装上覆盖升级会保留该地址与账号，不再询问。"
           }
         }
       ],
@@ -120,12 +115,13 @@
             "zh-CN": "WorkBuddy"
           },
           "description": {
-            "en": "Accounts, check-in, tasks and the WorkBuddy model provider",
-            "zh-CN": "账号、签到、任务与 WorkBuddy 模型供应商"
+            "en": "Accounts, routing, check-in, models and usage",
+            "zh-CN": "账号、路由调度、签到、模型与用量"
           },
           "icon": "sparkles",
           "entry": "./sh.kettu/ui/panel.html",
-          "fallback": "overview"
+          "fallback": "overview",
+          "pane": true
         },
         {
           "id": "live-usage",
@@ -192,8 +188,8 @@
             "zh-CN": "打开 WorkBuddy 面板"
           },
           "description": {
-            "en": "Shows WorkBuddy accounts, check-in, tasks and the model provider",
-            "zh-CN": "查看 WorkBuddy 账号、签到、任务与模型供应商"
+            "en": "Shows WorkBuddy accounts, check-in, usage and the model provider",
+            "zh-CN": "查看 WorkBuddy 账号、签到、用量与模型供应商"
           },
           "icon": "sparkles"
         }
@@ -207,8 +203,8 @@
             "zh-CN": "WorkBuddy"
           },
           "description": {
-            "en": "Accounts, check-in, tasks and the WorkBuddy model provider",
-            "zh-CN": "账号、签到、任务与 WorkBuddy 模型供应商"
+            "en": "Accounts, check-in, usage and the WorkBuddy model provider",
+            "zh-CN": "账号、签到、用量与 WorkBuddy 模型供应商"
           },
           "icon": "./sh.kettu/icon.svg",
           "view": "panel"
@@ -250,61 +246,11 @@
           }
         },
         {
-          "name": "run_tasks",
-          "description": "Start a WorkBuddy task round in the background and return at once. action: all (activity + growth tasks incl. campaign tasks + travel + benefits), tasks (growth list + campaign tasks), campaign (campaign portal only), sweep (claim only, growth + campaign), activity (streak), travel, bonus, compensation, night (23:00-08:00 task) or task (one task by code, with task: a growth code, a campaign task code like ai_chat or expert_chat, or <campaign>/<task>). Results appear in the panel and in status.",
-          "inputSchema": {
-            "type": "object",
-            "properties": {
-              "action": {
-                "type": "string",
-                "enum": [
-                  "all",
-                  "tasks",
-                  "campaign",
-                  "sweep",
-                  "activity",
-                  "travel",
-                  "bonus",
-                  "compensation",
-                  "night",
-                  "task"
-                ],
-                "description": "What to run. Defaults to all."
-              },
-              "account": {
-                "type": "string",
-                "description": "Only this account id or name; leave empty for every account."
-              },
-              "task": {
-                "type": "string",
-                "description": "Task code when action is task, such as chat_5, black_cat, or a campaign task code (ai_chat, expert, app, expert_chat, skill_use, desktop_same)."
-              }
-            }
-          }
-        },
-        {
           "name": "status",
-          "description": "Show the WorkBuddy plugin status: running job, recent results, next scheduled check-in and task times, and the registered model providers.",
+          "description": "Show account availability, recent check-in or refresh results, the next scheduled check-in and registered model providers.",
           "inputSchema": {
             "type": "object",
             "properties": {}
-          }
-        },
-        {
-          "name": "task_list",
-          "description": "Read the live WorkBuddy task list (growth tasks, mini-program tasks and campaign tasks) with progress, claimable / runnable / manual states, rewards and a classified failure reason per account. Read-only: never sends simulated events.",
-          "inputSchema": {
-            "type": "object",
-            "properties": {
-              "account": {
-                "type": "string",
-                "description": "Only this account id; leave empty for every account."
-              },
-              "fresh": {
-                "type": "boolean",
-                "description": "true forces a fresh read instead of the 15-second cache."
-              }
-            }
           }
         }
       ]

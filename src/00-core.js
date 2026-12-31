@@ -6,18 +6,8 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.1'
-const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
-const WB_CN_CLI_RISK = '国内版使用独立 CLI 身份存在被上游风控/强制重新登录的风险'
-
-function wbIdentityOf(account) {
-  return account && WB_IDENTITIES.indexOf(account.identity) >= 0 ? account.identity : 'desktop'
-}
-
-function wbIdentityRisk(account) {
-  return !!account && account.site === 'workbuddy' && wbIdentityOf(account) === 'cli'
-}
-const WB_FORWARD_LISTENER = 'WorkBuddy models'
+const WB_VERSION = '0.5.23'
+const WB_USER_AGENT = 'kettu-workbuddy/' + WB_VERSION
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
 const WB_MODEL_PLACEHOLDER_LOGIN = 'workbuddy-login'
@@ -39,26 +29,15 @@ const WB_SITES = {
     nameZh: 'WorkBuddy 国内版',
     short: '国内版',
     endpoint: 'https://copilot.tencent.com',
-    origin: 'https://www.workbuddy.cn',
+    loginHosts: ['copilot.tencent.com', 'www.workbuddy.cn', 'workbuddy.cn'],
+    // WorkBuddy's personal and enterprise resource meters share this billing origin.
     billing: 'https://www.codebuddy.cn',
     chatBase: 'https://copilot.tencent.com/v2',
     platform: 'workbuddy',
-    app: '5.13.2',
-    cli: '2.185.0',
-    appName: 'WorkBuddy',
-    build: {
-      app: '5.13.2',
-      commit: '396a5079cb16c7d9d49ab5d5883f41eebff8c92c',
-      releaseDate: 1798038537000,
-      dates: { 'win32-x64': '2026-12-16T13:08:03.995Z' },
-    },
     ai: false,
-    keysUrl: 'https://www.workbuddy.cn/profile/keys',
     billingLanguage: 'zh',
-    electron: { name: 'WorkBuddy', chrome: '138.0.7204.251', version: '37.10.3' },
     providerId: 'cn',
     providerName: 'WorkBuddy (国内版)',
-    keySetting: 'api_key_cn',
   },
   'workbuddy-ai': {
     id: 'workbuddy-ai',
@@ -66,33 +45,21 @@ const WB_SITES = {
     nameZh: 'WorkBuddy AI 国际版',
     short: '国际版',
     endpoint: 'https://www.workbuddy.ai',
-    origin: 'https://www.workbuddy.ai',
+    loginHosts: ['www.workbuddy.ai', 'workbuddy.ai'],
     billing: 'https://www.workbuddy.ai',
     chatBase: 'https://www.workbuddy.ai/v2',
     platform: 'workbuddy-ai',
-    app: '5.13.4',
-    cli: '2.185.0',
-    appName: 'workbuddy-ai',
-    build: {
-      app: '5.13.4',
-      commit: 'fa32a818e8923b79bf4e17240ef9391f9ed128cb',
-      releaseDate: 1797242457000,
-      dates: { 'win32-x64': '2026-12-14T16:40:20.316Z' },
-    },
     ai: true,
-    keysUrl: 'https://www.workbuddy.ai/profile/keys',
     billingLanguage: 'en',
-    electron: { name: 'WorkBuddyAI', chrome: '138.0.7204.251', version: '37.10.3' },
     providerId: 'ai',
     providerName: 'WorkBuddy AI (国际版)',
-    keySetting: 'api_key_ai',
   },
 }
 
 const WB_SITE_IDS = ['workbuddy', 'workbuddy-ai']
 
 function wbSite(id) {
-  return WB_SITES[id] || WB_SITES.workbuddy
+  return WB_SITE_IDS.includes(id) ? WB_SITES[id] : WB_SITES.workbuddy
 }
 
 function wbPad2(n) {
@@ -123,7 +90,7 @@ function wbBeijingMs(text) {
   return Number.isFinite(t) ? t : 0
 }
 
-/** Parses "09:15, 21:15" into sorted unique HH:MM list, at most 12 entries. */
+/** Parses "09:15, 21:15" into sorted unique HH:MM list, at most two entries. */
 function wbParseTimes(text) {
   const out = []
   const parts = String(text || '').split(/[,，;；\s]+/)
@@ -136,7 +103,7 @@ function wbParseTimes(text) {
     const value = wbPad2(h) + ':' + wbPad2(mi)
     if (out.indexOf(value) < 0) out.push(value)
   }
-  return out.sort().slice(0, 12)
+  return out.sort().slice(0, 2)
 }
 
 /** The HH:MM whose time has come on `day`, or '' when none is due yet. */
@@ -150,7 +117,7 @@ function wbDueSlot(times, now) {
 // Upstream HTTP 429 / code 14017: an international account has not finished its
 // region + trial activation yet (hub wb_accounts.py TRIAL_NOT_ACTIVATED_CODE).
 const WB_TRIAL_NOT_ACTIVATED_CODE = 14017
-const WB_TRIAL_ACTIVATION_COOLDOWN_MS = 600000
+const WB_TRIAL_REFUSAL_COOLDOWN_MS = 600000
 
 /** The numeric/string code of a JSON response envelope: top-level, error.code, error.data.code or data.code. */
 function wbResponseCode(env) {
@@ -203,7 +170,7 @@ function wbDropped(e) {
 function wbScrubText(text, account) {
   let s = String(text === undefined || text === null ? '' : text)
   if (account) {
-    for (const key of ['access', 'refresh']) {
+    for (const key of ['access', 'refresh', 'key', 'deviceToken', 'device_token']) {
       const value = account[key]
       if (typeof value === 'string' && value.length >= 8) s = s.split(value).join('[token]')
     }
@@ -242,6 +209,84 @@ function wbIsRestricted(status, payload) {
   if (code === '11-128' || /(?:\b11-128\b|\bunapproved channel\b)/i.test(message)) return true
   if (/(?:\baccount (?:is |has been )?(?:restricted|blocked|suspended|banned)\b|账号(?:存在异常行为|受限|已被限制|已被封禁))/.test(message)) return true
   return code.trim() === '11140' && /\b(?:request illegal|unusual activity)\b/i.test(message)
+}
+
+/** Upper bound of a valid X-Device-Token (hub v2.9.2: 128 KiB, single-line visible ASCII). */
+const WB_DEVICE_TOKEN_MAX_BYTES = 131072
+/** One-account pause after an unconfirmed 401 / 12153 refusal (never a batch expiry). */
+const WB_AUTH_PAUSE_MS = 5 * 60 * 1000
+/** New browser sign-ins start in an optional low-priority warm-up window (hub default: off). */
+const WB_LOGIN_WARMUP_MAX_MINUTES = 10080
+
+/** Validates an X-Device-Token: trimmed, at most 128 KiB, single-line visible ASCII. */
+function wbCleanDeviceToken(raw) {
+  if (typeof raw !== 'string') return ''
+  const token = raw.trim()
+  if (!token || token.length > WB_DEVICE_TOKEN_MAX_BYTES) return ''
+  for (let i = 0; i < token.length; i++) {
+    const code = token.charCodeAt(i)
+    if (code < 0x21 || code > 0x7e) return ''
+  }
+  return token
+}
+
+// Parse one Bearer challenge. A quoted description may itself contain commas.
+function wbInvalidBearer(headers) {
+  const value = wbRouteHeader(headers, 'www-authenticate').trim()
+  const scheme = /^Bearer[ \t]+/i.exec(value)
+  if (!scheme) return false
+  const param = /([\w.-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[\w.-]+)\s*(?:,\s*|$)/y
+  param.lastIndex = scheme[0].length
+  let found = false
+  while (param.lastIndex < value.length) {
+    const match = param.exec(value)
+    if (!match) return false
+    if (match[1].toLowerCase() === 'error') {
+      if (found || !/^(?:"invalid_token"|invalid_token)$/i.test(match[2])) return false
+      found = true
+    }
+  }
+  return found
+}
+
+function wbGatewayHtml(headers, body) {
+  return /text\/html/i.test(wbRouteHeader(headers, 'content-type')) || /^\s*</.test(String(body || ''))
+}
+
+function wbRevokedResponse(headers, body) {
+  if (wbGatewayHtml(headers, body)) return false
+  const parsed = wbJsonParse(body || '')
+  const env = parsed.value || {}
+  if (env.externalRevocation === true || env.data?.externalRevocation === true || env.error?.externalRevocation === true) return true
+  const code = wbResponseCode(env)
+  const why = parsed.ok ? [env.msg, env.message, env.error?.message, env.error_description, env.error?.code,
+    typeof env.error === 'string' ? env.error : '', code].filter(Boolean).join(' ') : body
+  return /\binvalid_grant\b/i.test(why) || wbAuthSignal(401, code, why, headers).gone
+}
+
+function wbCanRenewChallenge(headers, body) {
+  return !wbRouteHeader(headers, 'retry-after') && wbInvalidBearer(headers) && !wbGatewayHtml(headers, body) &&
+    !wbRevokedResponse(headers, body) && !wbVerificationError(wbJsonParse(body || '').value || {})
+}
+
+/**
+ * Classifies an upstream authentication refusal. Only explicit revocation wording means the
+ * sign-in is gone; a bare 401 or 12153 pauses the one affected account instead of expiring it.
+ */
+function wbAuthSignal(status, code, text, headers) {
+  const numeric = Number(status) || 0
+  const c = String(code === undefined || code === null ? '' : code).trim()
+  const said = String(text || '')
+  const external = /externalRevocation/i.test(said) && !/externalRevocation["']?\s*[:=]\s*(?:false|0)\b/i.test(said)
+  if ((c === '12153' && /invalid_grant|\brevoked\b|refresh token revoked/i.test(said)) ||
+      /refresh[ _-]?token[ _-]?revoked|refresh_token_revoked|token has been revoked/i.test(said) ||
+      external) {
+    return { kind: 'revoked', gone: true, status: numeric || 401, code: c }
+  }
+  if (numeric === 401 && wbInvalidBearer(headers)) return { kind: 'invalid_token', gone: false, status: 401, code: c }
+  if (c === '12153') return { kind: 'refresh_failed', gone: false, status: numeric || 401, code: c }
+  if (numeric === 401) return { kind: 'unauthorized', gone: false, status: 401, code: c }
+  return null
 }
 
 /** A stable id such as "wb_3f9a..." from Kettu's random bytes. */

@@ -29,7 +29,7 @@ const WB_VIDEO_POLL_GAP_MS = 10 * 1000
 const WB_TTS_PART_BYTES = 1000
 const WB_TTS_SAMPLE_RATE = 16000
 const WB_PCM_OUT_RATE = 24000
-const WB_SPEECH_FORMATS = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm']
+const WB_SPEECH_FORMATS = ['wav', 'pcm']
 const WB_HEARD_FORMATS = ['json', 'text']
 const WB_ASR_MAX_BYTES = 1024 * 1024
 
@@ -46,8 +46,7 @@ function wbMediaEnvelope(payload, what) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw wbMediaError('UPSTREAM', 'WorkBuddy 返回的不是 JSON 对象（' + what + '）', 502)
   const code = payload.code
   if (typeof code === 'number' && code !== 0) {
-    const msg = String(payload.msg || payload.message || 'unknown error')
-    throw wbMediaError('UPSTREAM', what + '失败（code ' + code + '）: ' + msg + (payload.request_id ? '（request_id ' + payload.request_id + '）' : ''), 502)
+    throw wbMediaError('UPSTREAM', what + '失败（code ' + code + '）', 502)
   }
   return payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : {}
 }
@@ -315,7 +314,7 @@ function wbBuildVideoBody(modelId, request, params) {
   if (!modelId) throw wbMediaError('INVALID_ARGS', 'model 必填', 400)
   const req = request || {}
   const p = params || {}
-  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: false }
+  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: req.watermark === true }
   const image = req.image || req.input_reference
   if (typeof image === 'string' && image) body.image_url = image
   if (typeof req.last_image === 'string' && req.last_image) body.last_image_url = req.last_image
@@ -346,12 +345,10 @@ function wbParseVideoTask(payload) {
   const out = { status: status, videos: videos }
   if (typeof usage.credit === 'number' && Number.isFinite(usage.credit)) out.credit = usage.credit
   const rawErr = data.error
-  if (rawErr && typeof rawErr === 'object') {
-    const message = rawErr.message || rawErr.msg || rawErr.error_message || rawErr.detail || JSON.stringify(rawErr).slice(0, 300)
-    out.error = String(message)
-    if (rawErr.code !== undefined) out.errorCode = String(rawErr.code)
-  } else if (typeof rawErr === 'string' && rawErr) out.error = rawErr
-  else if (typeof data.error_message === 'string' && data.error_message) out.error = data.error_message
+  if (rawErr || data.error_message) {
+    out.error = 'WorkBuddy 视频任务失败'
+    if (/^\d{1,10}$/.test(String(rawErr?.code || ''))) out.errorCode = String(rawErr.code)
+  }
   return out
 }
 
@@ -386,15 +383,10 @@ function wbPublicMediaTask(task) {
 
 /** Classifies a non-2xx media response into {code, status, message}; phase 'submit' maps 4xx to rejected (no credit spent). */
 function wbMediaFailure(status, text, phase) {
-  let message = String(text || '').trim()
-  try {
-    const parsed = JSON.parse(message)
-    if (parsed && typeof parsed === 'object') {
-      const msg = parsed.msg || parsed.message || (parsed.error && parsed.error.message) || ''
-      if (msg) message = (parsed.code !== undefined && parsed.code !== null && parsed.code !== 0 ? 'code ' + parsed.code + ': ' : '') + msg
-    }
-  } catch (e) {}
-  message = wbScrubText(message.slice(0, 400))
+  // Preserve actionable categories and numeric service codes, not upstream text.
+  const env = wbJsonParse(text || '').value || {}
+  const code = wbResponseCode(env)
+  const message = wbVerificationError(env) || (/^\d{1,10}$/.test(code) ? 'code ' + code : '请检查服务状态')
   if (status === 401 || status === 403) return { code: 'AUTH', status: status, message: '凭据被上游拒绝（HTTP ' + status + '）：' + message }
   if (status === 402) return { code: 'NO_CREDIT', status: status, message: '积分不足（HTTP 402）：' + message }
   if (status === 429) return { code: 'RATE_LIMIT', status: 429, message: '触发上游限流（HTTP 429）：' + message }
@@ -440,8 +432,12 @@ function wbSpokenParts(text) {
 function wbSpeechAsk(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'send {"model", "input"} as JSON, as OpenAI\'s /v1/audio/speech takes it' }
   if (typeof body.input !== 'string' || !body.input.trim()) return { error: 'input is the text to read aloud, and it is empty' }
-  const format = body.response_format === undefined || body.response_format === null ? 'mp3' : String(body.response_format).toLowerCase()
-  if (WB_SPEECH_FORMATS.indexOf(format) < 0) return { error: 'response_format is one of ' + WB_SPEECH_FORMATS.join(', ') + ', not ' + format }
+  if (body.stream_format != null && (typeof body.stream_format !== 'string' || !['', 'audio'].includes(body.stream_format.trim().toLowerCase()))) {
+    return { error: 'Unsupported stream_format. Only audio is supported.' }
+  }
+  const requested = body.response_format
+  const format = requested === undefined ? 'wav' : typeof requested === 'string' ? requested.toLowerCase() : ''
+  if (!WB_SPEECH_FORMATS.includes(format)) return { error: 'Unsupported response_format; use wav (default) or pcm' }
   return { parts: wbSpokenParts(body.input), format: format }
 }
 
@@ -453,7 +449,7 @@ function wbSpokenPcm(sse) {
     if (!type) return null
     const t = type, d = data
     type = ''; data = ''
-    if (t === 'error') return { error: d || "WorkBuddy couldn't read it aloud" }
+    if (t === 'error') return { error: /invalid voice/i.test(d) ? 'invalid voice' : 'speech generation failed' }
     if (t === 'audio' && d) {
       const clean = d.replace(/\s+/g, '')
       const bytes = wbBase64ToBytes(clean)
@@ -554,18 +550,8 @@ function wbWavHeader(pcmLength, rate) {
 
 /** The OpenAI-shaped response bytes for a TTS clip: pcm at 24 kHz for "pcm", WAV (16 kHz) for every other format. */
 function wbTtsAnswer(pcm, format) {
-  if (format === 'pcm') return { bytes: wbResamplePcm(pcm, WB_TTS_SAMPLE_RATE, WB_PCM_OUT_RATE), contentType: 'audio/pcm' }
-  const header = wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE)
-  return { bytes: header.concat(pcm), contentType: 'audio/wav' }
-}
-
-function wbTtsHeaders(account, site) {
-  const h = { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + (account.access || ''), 'User-Agent': 'node', 'Accept-Language': '*', 'Sec-Fetch-Mode': 'cors' }
-  if (account.source === 'key') h['X-API-Key'] = account.key || account.access
-  if (account.uid) h['X-User-Id'] = account.uid
-  Object.assign(h, wbEnterpriseHeaders(account))
-  if (account.source !== 'key' && account.domain) h['X-Domain'] = account.domain
-  return h
+  if (format === 'pcm') return wbResamplePcm(pcm, WB_TTS_SAMPLE_RATE, WB_PCM_OUT_RATE)
+  return wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE).concat(pcm)
 }
 
 const WB_AUDIO_REQUEST_CODES = { 10000: true, 15053: true }
@@ -583,7 +569,7 @@ function wbIsAudioRequestError(code, message) {
  * multipart/form-data is not parsed in the QuickJS sandbox (1 MiB decode limit); callers get a clear 400.
  */
 function wbParseAsrInput(event, rawBody) {
-  const ctype = String((event && event.headers && (event.headers['content-type'] || event.headers['Content-Type'])) || '').toLowerCase()
+  const ctype = wbRouteHeader(event && event.headers, 'content-type').toLowerCase()
   if (ctype.indexOf('multipart/form-data') === 0) {
     return { error: 'multipart/form-data 上传在沙盒版插件里不支持（QuickJS 无法解析二进制表单）；请改用 JSON：{"audio": "<base64 音频>", "filename": "audio.wav", "response_format": "json"}，或以 Content-Type: audio/wav 直接发送原始音频字节' }
   }
@@ -599,9 +585,9 @@ function wbParseAsrInput(event, rawBody) {
     const bytes = wbBase64ToBytes(clean)
     if (!bytes || !bytes.length) return { error: 'audio 不是合法的 base64 音频' }
     if (bytes.length > WB_ASR_MAX_BYTES) return { error: '音频超过 ' + (WB_ASR_MAX_BYTES / 1048576) + ' MB 上限', status: 413 }
-    const mime = typeof body.mime === 'string' && body.mime ? body.mime : 'audio/wav'
+    const mime = typeof body.mime === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(body.mime) ? body.mime : 'audio/wav'
     const filename = typeof body.filename === 'string' && body.filename ? body.filename.replace(/["\r\n]/g, '_') : 'audio.wav'
-    return { bytes: bytes, mime: mime, filename: filename, responseFormat: fmt }
+    return { bytes: bytes, mime: mime, filename: filename, responseFormat: fmt, model: body.model }
   }
   if (ctype.indexOf('audio/') === 0 || ctype.indexOf('application/octet-stream') === 0) {
     const bytes = rawBody && rawBody.bytes ? rawBody.bytes : wbBase64ToBytes(String(rawBody && rawBody.base64 || ''))
@@ -629,7 +615,7 @@ function wbParseAsrResponse(payload) {
   if ((code !== undefined && code !== null && Number(code) !== 0) || typeof payload.text !== 'string') {
     const message = String(payload.msg || payload.message || 'ASR recognition failed')
     const status = String(code) === '15052' ? 413 : wbIsAudioRequestError(code, message) ? 400 : 502
-    return { error: message + (code ? ' (code ' + code + ')' : ''), status: status }
+    return { error: 'ASR recognition failed' + (/^\d{1,10}$/.test(code) ? ' (code ' + code + ')' : ''), status }
   }
   return { text: payload.text }
 }
@@ -662,8 +648,8 @@ function wbParseEmbeddingResponse(raw, want, requestedModel) {
   if (code !== undefined && code !== null && Number(code) !== 0) {
     const msg = String(raw.msg || raw.message || '')
     if (Number(code) === 11351) throw wbMediaError('MODEL_NOT_FOUND', '上游没有这个嵌入模型；目前唯一实测可用的是 ' + WB_EMBEDDING_MODEL, 404)
-    if (/11140|restricted|banned|suspended|abnormal/i.test(msg + ' ' + code)) throw wbMediaError('RESTRICTED', '上游账号级限制：' + (msg || 'code ' + code), 403)
-    throw wbMediaError('UPSTREAM', '上游嵌入失败：' + (msg || 'code ' + code), 502)
+    if (/11140|restricted|banned|suspended|abnormal/i.test(msg + ' ' + code)) throw wbMediaError('RESTRICTED', '上游账号受限', 403)
+    throw wbMediaError('UPSTREAM', '上游嵌入失败' + (/^\d{1,10}$/.test(code) ? ' (code ' + code + ')' : ''), 502)
   }
   const data = raw.data
   if (!Array.isArray(data)) throw wbMediaError('UPSTREAM', '上游响应缺 data 数组', 502)
@@ -673,10 +659,9 @@ function wbParseEmbeddingResponse(raw, want, requestedModel) {
   for (let i = 0; i < data.length; i++) {
     const item = data[i]
     const vector = item && typeof item === 'object' && !Array.isArray(item) ? item.embedding : item
-    let index = item && typeof item === 'object' && !Array.isArray(item) ? item.index : undefined
+    const index = item?.index ?? i
     if (!Array.isArray(vector) || !vector.length) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条向量为空或不是数组', 502)
-    if (index === undefined || index === null) index = i
-    else if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= want || seen[index]) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条的 index 非法', 502)
+    if (!Number.isInteger(index) || index < 0 || index >= want || seen[index]) throw wbMediaError('UPSTREAM', '第 ' + i + ' 条的 index 非法', 502)
     seen[index] = true
     items.push({ object: 'embedding', index: index, embedding: vector })
   }

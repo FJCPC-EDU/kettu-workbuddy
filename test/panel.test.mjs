@@ -9,10 +9,9 @@ const panelFetch = async (url) => {
   const path = pathOf(url)
   if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: false })
   if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 25, streak_days: 2 })
-  if (path === '/v2/report') return apiResponse({})
   if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 4 } })
   if (path === '/activity/growth/heatmap') return apiResponse({ today: { is_active: true } })
-  if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: 'https://copilot.tencent.com/login?panel=1' })
+  if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: new URL(url).origin + '/login?panel=1' })
   if (path === '/v2/plugin/auth/token') return apiResponse({ accessToken: 'panel-access-token', refreshToken: 'panel-refresh-token', expiresIn: 3600 })
   if (path === '/v2/plugin/login/account') return apiResponse({ uid: 'u-panel', nickname: '面板账号', type: 'personal' })
   return apiResponse({})
@@ -60,22 +59,6 @@ test('checkin.run starts a job for all accounts and reports per-account results'
   assert.ok(plugin.notifications[0].title.includes('签到完成'))
 })
 
-test('tasks.run starts a background job and rejects unknown actions', async () => {
-  const plugin = loadPlugin({ storage: storageWithAccounts([makeAccount()]), fetch: panelFetch })
-  await plugin.settle()
-  const bad = await plugin.sendFromPanel({ type: 'tasks.run', action: 'nope' }, (m) => m.type === 'error')
-  assert.ok(bad.message.includes('未知的任务动作'))
-  const badTask = await plugin.sendFromPanel({ type: 'tasks.run', action: 'task' }, (m) => m.type === 'error')
-  assert.ok(badTask.message.includes('任务码'))
-  const started = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity' }, (m) => m.type === 'job.started')
-  assert.equal(started.job.action, 'activity')
-  const done = await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done' && job.finishedAt ? job : null
-  })
-  assert.ok(done.message.includes('连登活跃：连续 4 天'), done.message)
-})
-
 test('account.remove removes one account and login.start / login.cancel manage a pending sign-in', async () => {
   const cn = makeAccount({ id: 'wb_cn' })
   const ai = makeAccount({ id: 'wb_ai', site: 'workbuddy-ai', name: '国际账号' })
@@ -87,8 +70,11 @@ test('account.remove removes one account and login.start / login.cancel manage a
 
   const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy-ai' }, (m) => m.type === 'login.started')
   assert.equal(started.login.site, 'workbuddy-ai')
-  assert.ok(started.login.url.startsWith('https://copilot.tencent.com/login?panel=1'))
+  assert.equal(started.login.url, 'https://www.workbuddy.ai/login?panel=1')
+  assert.equal(started.copied, true)
+  assert.deepEqual(plugin.clipboard, [started.login.url])
   assert.ok(plugin.opened.includes(started.login.url))
+  assert.equal(plugin.snapshot().logins[0].url, undefined)
   const snap2 = await plugin.sendFromPanel({ type: 'login.cancel', id: started.login.id }, (m) => m.type === 'snapshot')
   assert.equal(snap2.data.logins.length, 0)
 
@@ -151,24 +137,17 @@ test('account.toggle persists routingEnabled while preserving order and weight (
   assert.equal(savedOff.accounts.wb_cn.enabled, false)
   assert.equal(savedOff.accounts.wb_cn.order, 3)
   assert.equal(savedOff.accounts.wb_cn.weight, 7)
-  // User supplied per-model facts were removed in 0.4.24: old stored maps are dropped, routing uses /v3/config only.
-  assert.equal(savedOff.accounts.wb_cn.models, undefined)
+  // Preserve user preferences on disk while ignoring retired model facts in routing.
+  assert.equal(savedOff.accounts.wb_cn.models['glm-5.3'].price, 1.5)
+  assert.equal(offSnap.data.settings.routing.accounts.wb_cn.models, undefined)
 
   const toolText = await plugin.exports.accounts({})
-  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/任务/续签）'), toolText)
+  assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/刷新/续签）'), toolText)
   assert.ok(toolText.includes('国际辅号') && toolText.includes('已启用路由'), toolText)
 
-  // Check-in and tasks still run for the routing-disabled account.
+  // Check-in still runs for the routing-disabled account.
   const checkinRes = await plugin.exports.checkin({ account: 'wb_cn' })
   assert.ok(checkinRes.includes('签到成功，+25 积分'), checkinRes)
-  const started = await plugin.sendFromPanel({ type: 'tasks.run', action: 'activity', id: 'wb_cn' }, (m) => m.type === 'job.started')
-  assert.equal(started.job.progress.total, 1)
-  const done = await plugin.waitFor(() => {
-    const job = plugin.store.get('job')
-    return job && job.state === 'done' && job.finishedAt ? job : null
-  })
-  assert.ok(done.message.includes('连登活跃：连续 4 天'), done.message)
-
   // Toggling back on restores routingEnabled while keeping routing config intact.
   const onSnap = await plugin.sendFromPanel({ type: 'account.toggle', id: 'wb_cn', enabled: true }, (m) => m.type === 'snapshot')
   assert.equal(onSnap.data.accounts.find((a) => a.id === 'wb_cn').routingEnabled, true)
