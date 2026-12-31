@@ -1605,7 +1605,8 @@ async function wbChatRefusalAnswer(account, original, res, control) {
   const text = await wbForwardReadAll(res.handle, 256 * 1024).catch(() => null)
   const refusal = wbRouteRefusal(res.status, res.headers || {}, text || '')
   if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
-  else if (text !== null && !control.cancelled && res.status === 401 && refusal?.reason === 'authentication') {
+  else if (text !== null && !control.cancelled && res.status === 401 && refusal?.reason === 'authentication' &&
+      wbModelChallengeAllowed(wbJsonParse(text).value, account)) {
     if (wbSameCredentials(account, original) && wbRefreshable(account)) {
       try {
         await wbEnsureFresh(account, { force: true })

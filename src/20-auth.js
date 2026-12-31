@@ -887,6 +887,17 @@ async function wbPollPendingLogins(now) {
 
 // ---- authenticated reads --------------------------------------------------
 
+// A top-level 401 must not override a more specific refusal or a different owner.
+function wbModelChallengeAllowed(env, account) {
+  return [env, env?.error, env?.data, env?.data?.error, env?.error?.data].every(part => {
+    if (!part || typeof part !== 'object') return true
+    const code = String(part.code ?? '')
+    return (!code || /^(?:0|401|invalid_token|token_expired|expired_token)$/i.test(code)) &&
+      !(part.status >= 400 && Number(part.status) !== 401) && !wbVerificationError(part) &&
+      !wbIsRestricted(401, part) && wbCatalogAllowed(part, account)
+  })
+}
+
 // Only a required chat preflight can renew a challenged catalogue read.
 // Background catalogue sync and tasks must not spend a whole pool's grants.
 async function wbRequest(account, method, path, options = {}) {
@@ -931,7 +942,7 @@ async function wbRequest(account, method, path, options = {}) {
     // The official AuthenticationHttpInterceptor recognizes a JSON 401.
     // A bare gateway status, HTML, device check or explicit hold is final.
     const challenge = productConfig && options.chatCatalog && !site.ai && attempt === 0 && status === 401 &&
-      !revoked && !verification && code !== 12153 && !wbIsRestricted(status, env) &&
+      !revoked && wbModelChallengeAllowed(env, a) &&
       !wbRouteHeader(res.headers, 'retry-after') && !wbGatewayHtml(res.headers, res.body) &&
       (wbInvalidBearer(res.headers) || (env.code === 401 && !wbRouteHeader(res.headers, 'www-authenticate')))
     if (catalog) {

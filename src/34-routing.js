@@ -82,33 +82,38 @@ function wbFinishChatSlot(live, result) {
 }
 
 function wbMatchesOwner(a, owner) {
+  // Keep legacy bindings until they expire, but never infer their UID or tenant from a reused card.
   return a.id === owner.id && a.site === owner.site && (a.loginAt || 0) === owner.loginAt &&
-    (!owner.loginHash || owner.loginHash === wbOwnerHashes.get(wbLoginKey(a)))
+    !!owner.loginHash && owner.loginHash === wbOwnerHashes.get(wbLoginKey(a))
 }
 
 // Recheck the selected login and the user's route just before exposing a prompt.
 async function wbClaimChat(live, account) {
   return wbRouteAtomic(async d => {
-    const [latest, prefs] = await Promise.all([wbLoadAccount(account.id, true), wbLoadPrefs(true)])
-    const p = prefs.routing, now = Date.now()
     const slot = wbChatActive.get(live), ticket = wbRoutingRequests.get(live)
     const reject = () => { throw wbErr('WorkBuddy 账号或路由已变化，请核对后重试', { status: 409 }) }
-    if (!slot || slot.sent || !ticket || !wbMatchesOwner(account, slot) || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
+    if (!slot || slot.sent || !ticket || !wbMatchesOwner(account, slot)) reject()
+    if (slot.check && slot.check.grant !== await wbChatCatalogGrant(account)) reject()
+    if (await wbRouteApplyQuotaReserves(d, [account], slot.site, slot.model, Date.now())) await wbRoutePersist(d)
+    // No further awaits between reading the current grant and preferences and committing the turn.
+    const [latest, prefs] = await Promise.all([wbLoadAccount(account.id, true), wbLoadPrefs(true)])
+    const p = prefs.routing, now = Date.now()
+    if (wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
         wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
-        !wbRouteAllowsModel(prefs, latest, slot.model) || (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
+        !wbRouteAllowsModel(prefs, latest, slot.model) || wbRouteBlocked(d, latest, slot.model, now) ||
+        (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
     const modelFallback = ticket.model !== slot.model, realmFallback = ticket.site !== slot.site
     const row = wbRouteModels(d, latest, now)?.find(m => m.id === slot.model)
     if ((ticket.requireListed || slot.check) && !row) reject()
-    if (slot.check && (now >= slot.check.validUntil || slot.check.grant !== await wbChatCatalogGrant(latest))) reject()
+    if (slot.check && (now >= slot.check.validUntil || account.expires !== latest.expires || account.tier?.paid !== latest.tier?.paid ||
+        wbBrowserDeviceToken(account) !== wbBrowserDeviceToken(latest))) reject()
     if (slot.reused && (d.catalogs[latest.id] !== slot.entry || !wbChatCatalogRecent(slot.check, now) ||
-        wbCatalogReads.has(wbLoginKey(latest)))) reject()
+        wbCatalogReads.has(wbLoginKey(latest)) || wbRefreshing.has(wbLoginKey(latest)) || wbRenewalHold(latest))) reject()
     if (modelFallback || realmFallback) {
       const source = Object.keys(p.modelFallbacks).find(id => id.toLowerCase() === ticket.model.toLowerCase())
       if (!slot.backup || p.mode === 'manual' || (realmFallback && !p.realmFallback) ||
           (modelFallback && !p.modelFallbacks[source]?.includes(slot.model)) || wbRouteBackupReason(row, slot.model, now)) reject()
     }
-    if (await wbRouteApplyQuotaReserves(d, [latest], slot.site, slot.model, now)) await wbRoutePersist(d)
-    if (wbChatActive.get(live) !== slot || wbRouteBlocked(d, latest, slot.model, now)) reject()
     ticket.modelFallback = modelFallback
     ticket.realmFallback = realmFallback
     slot.sent = true
@@ -1123,7 +1128,7 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
         const a = target.account
         const slot = { id: a.id, site: a.site, loginAt: a.loginAt || 0, loginHash, turn: turnKey, session, sent: false,
           model: target.model, slow: ctx.slow, backup: target.backup }
-        if (ctx.slow && !owner) channel.lock = { id: slot.id, site: slot.site, loginAt: slot.loginAt }
+        if (ctx.slow && !owner) channel.lock = { id: slot.id, site: slot.site, loginAt: slot.loginAt, loginHash }
         wbChatActive.set(live, slot)
         wbSlowDequeue(ticket)
       }

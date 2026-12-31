@@ -257,7 +257,7 @@ function wbRevokedResponse(headers, body) {
   if (wbGatewayHtml(headers, body)) return false
   const parsed = wbJsonParse(body || '')
   const env = parsed.value || {}
-  if (env.externalRevocation === true || env.data?.externalRevocation === true || env.error?.externalRevocation === true) return true
+  if ([env, env.data, env.error, env.data?.error, env.error?.data].some(part => part?.externalRevocation === true)) return true
   const code = wbResponseCode(env)
   const why = parsed.ok ? [env.msg, env.message, env.error?.message, env.error_description, env.error?.code,
     typeof env.error === 'string' ? env.error : '', code].filter(Boolean).join(' ') : body

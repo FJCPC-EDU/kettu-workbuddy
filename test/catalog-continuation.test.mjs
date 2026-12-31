@@ -172,6 +172,42 @@ for (const change of [{ loginAt: now + 1 }, { uid: 'reassigned-user' }, { enterp
   })
 }
 
+test('legacy and malformed owners cannot transfer a conversation or retry to a reused account card', async () => {
+  const { p, send } = await boot()
+  await send()
+  for (const change of [{ uid: b.uid }, { enterpriseId: 'other-tenant' }, { createdAt: now }]) {
+    const saved = structuredClone(Object.fromEntries(p.store))
+    Object.assign(saved['account:' + a.id], change)
+    delete saved['workbuddy-chat-owners'].sessions[0][1].loginHash
+    saved['workbuddy-chat-owners'].turns[0][1].loginHash = 'bad'
+    const after = await boot({ storage: saved })
+    assert.equal((await after.send(true)).status, 409)
+    assert.equal((await after.send()).status, 409)
+    assert.equal(after.sent.length, 0)
+    assert.equal((await after.send(false, 'new-thread')).status, 200)
+  }
+})
+
+for (const change of ['deadline', 'login', 'credential', 'revoked', 'model', 'tier']) test('submission checks ' + change +
+  ' after the last asynchronous grant check', async () => {
+  const { p, sent, send, reads } = await boot()
+  await send()
+  p.clock.now += 29999
+  const call = p.kettu.call
+  let grants = 0
+  p.kettu.call = async (name, ...args) => {
+    if (name === 'crypto.sha256' && args[0].data.includes(a.access) && ++grants === 2) {
+      const updates = { login: { uid: b.uid }, credential: { credentialRevision: 5 }, revoked: { expired: true }, tier: { tier: { paid: false } } }
+      if (change === 'deadline') p.clock.now++
+      else if (change === 'model') p.store.set('prefs', { ...p.store.get('prefs'), models: { workbuddy: [] } })
+      else p.store.set('account:' + a.id, { ...p.store.get('account:' + a.id), ...updates[change] })
+    }
+    return call(name, ...args)
+  }
+  assert.equal((await send(true)).status, 409)
+  assert.deepEqual([grants, reads.length, sent.length], [2, 2, 1])
+})
+
 test('normal near-expiry rotation on the second turn rechecks the catalogue and uses the renewed grant', async () => {
   const { p, reads, sent, rotations, send, account } = await boot({ accounts: [{ ...a, expires: now + 61000 }] })
   await send()
@@ -242,6 +278,10 @@ for (const [kind, failure, renewals, expired] of [
   ['HTML challenge', { ...challenge, body: '<html>unauthorized</html>' }, 0, false],
   ['retry-after', { ...challenge, headers: { ...challenge.headers, 'retry-after': '31' } }, 0, false],
   ['conflicting auth scheme', { ...apiError(401, { code: 401 }), headers: { 'www-authenticate': 'Basic realm="fixture"' } }, 0, false],
+  ['nested denial', apiError(401, { code: 401, data: { allowed: false } }), 0, false],
+  ['nested restriction', apiError(401, { code: 401, data: { restricted: true } }), 0, false],
+  ['nested hold', apiError(401, { code: 401, error: { code: 12153 } }), 0, false],
+  ['nested permission code', { ...apiError(401, { code: 401, data: { error: { code: 403 } } }), headers: challenge.headers }, 0, false],
   ['revoked with a bearer challenge', { ...revoked, headers: challenge.headers }, 0, true],
   ['nested revocation', { ...apiError(401, { code: 401, data: { error: { externalRevocation: true } } }), headers: challenge.headers }, 0, true],
   ['device check', { ...challenge, body: '{"error":{"code":"device_verification_required"}}' }, 0, false],
@@ -279,6 +319,15 @@ for (const [why, rejection, renewals] of [['challenge', challenge, 1], ['revocat
     assert.equal(p.store.get('account:second').access, b.access)
   })
 }
+
+for (const [why, error, expired] of [['revocation', { externalRevocation: true }, true], ['denial', { code: 403 }, false]]) test(
+  'chat ' + why + ' takes precedence over a Bearer renewal challenge', async () => {
+  const refusal = { ...apiError(401, { code: 401, data: { error } }), headers: challenge.headers }
+  const { send, sent, account, rotations } = await boot({ reply: () => refusal })
+  assert.equal((await send()).status, 401)
+  assert.equal(account().expired, expired)
+  assert.deepEqual([rotations.length, sent.length], [0, 1])
+})
 
 test('native Messages cannot replay its POST when a rejected token is renewed', async () => {
   const { p, sent, rotations } = await boot({ reply: () => challenge,
