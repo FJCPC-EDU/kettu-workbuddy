@@ -528,11 +528,6 @@ function wbVerificationError(env) {
     ? '需要 WorkBuddy 官方设备验证，插件无法代办，请在官方客户端完成' : ''
 }
 
-function wbLoginUrlAllowed(url) {
-  return typeof url === 'string' && /^https:\/\/[\w.-]+(?::443)?(?:[/?#]|$)/i.test(url) &&
-    !/[\s\\]/.test(url) && !/[?#&](?:(?:access|refresh|device)_?)?token=/i.test(url)
-}
-
 function wbLoginAccountRemoved(account) {
   for (const job of wbLoginBusy.values()) if (job.site === account.site) job.removed.add(account.uid)
 }
@@ -541,15 +536,28 @@ function wbLoginStart(siteId, target) {
   if (!WB_SITE_IDS.includes(siteId)) throw wbErr('未知的 WorkBuddy 版本')
   // Double clicks and multiple panels share the pending approval for this build.
   const key = JSON.stringify([siteId, target || ''])
-  if (wbLoginStarts.has(key)) return wbLoginStarts.get(key)
-  const task = wbBeginLogin(wbSite(siteId), target).then(async login => {
+  const previous = wbLoginStarts.get(key)
+  if (previous && !previous.cancelled && (!previous.login || previous.login.expiresAt > Date.now())) return previous.promise
+  const launch = { action: ++wbLoginAction }
+  launch.promise = wbBeginLogin(wbSite(siteId), target).then(async ({ login, created }) => {
+    launch.id = login.id
+    launch.login = login
+    if (!await wbLoginForPanel(login.id, login) || launch.cancelled) return { login: null }
     let opened = false
-    try { opened = await kettu.call('system.open', login.url) !== false } catch (e) {}
+    if (launch.action === wbLoginAction) {
+      try { opened = await kettu.call('system.open', login.url) !== false } catch (e) {}
+    }
+    // A later click owns the clipboard. Reusing an existing pending login or
+    // opening its link again must not repeat an automatic copy attempt.
+    const copied = created && !launch.cancelled && launch.action === wbLoginAction && await wbCopyLoginLink(login.id, launch)
+    if (launch.cancelled || login.expiresAt <= Date.now()) return { login: null }
     await wbLog('开始登录 ' + wbSite(login.site).nameZh + (opened ? '（已在浏览器打开登录页）' : '（请重试打开登录页）'), 'info')
-    return { login, opened }
-  }).finally(() => wbLoginStarts.delete(key))
-  wbLoginStarts.set(key, task)
-  return task
+    return { login, opened, copied }
+  }).finally(() => {
+    if (wbLoginStarts.get(key) === launch) wbLoginStarts.delete(key)
+  })
+  wbLoginStarts.set(key, launch)
+  return launch.promise
 }
 
 // Re-read the indexed row before opening, polling, and finally committing.
@@ -573,7 +581,7 @@ async function wbBeginLogin(site, accountId) {
   const pending = logins.find(l => l.site === site.id && l.expiresAt > Date.now() && l.accountId === accountId)
   if (pending) {
     await wbCheckLoginAccount(pending)
-    if (pending.status !== 'exchanging' || wbLoginBusy.has(pending.id)) return pending
+    if (pending.status !== 'exchanging' || wbLoginBusy.has(pending.id)) return { login: pending, created: false }
     await wbRemoveLogin(pending.id)
   }
   wbLimitLogin(expected?.uid, true)
@@ -587,7 +595,7 @@ async function wbBeginLogin(site, accountId) {
     headers: headers,
     body: {},
   })
-  if (!state || !wbCredential(state.state) || !wbLoginUrlAllowed(state.authUrl)) throw wbErr(site.name + ' 未返回有效的 HTTPS 登录地址')
+  if (!state || !wbCredential(state.state) || !wbLoginUrlAllowed(state.authUrl, site.id)) throw wbErr(site.name + ' 未返回有效的官方 HTTPS 登录地址')
   const now = Date.now()
   const login = {
     id: await wbNewId('lg_'),
@@ -600,7 +608,7 @@ async function wbBeginLogin(site, accountId) {
     status: 'pending',
   }
   await wbSaveLogin(login)
-  return login
+  return { login, created: true }
 }
 
 async function wbEnterpriseOf(site, token, who) {

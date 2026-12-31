@@ -86,7 +86,10 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
   await plugin.settle()
 
   const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, (m) => m.type === 'login.started')
-  assert.equal(started.login.url, undefined)
+  assert.equal(started.login.url, 'https://copilot.tencent.com/login?from=test')
+  assert.equal(started.copied, true)
+  assert.deepEqual(plugin.clipboard, [started.login.url])
+  assert.equal(plugin.snapshot().logins[0].url, undefined)
   assert.equal(started.opened, true)
   assert.equal(plugin.opened.length, 1)
   assert.equal(plugin.opened[0], 'https://copilot.tencent.com/login?from=test')
@@ -104,6 +107,7 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
   assert.equal(snap.accounts[0].credits.total, 12.5)
   assert.equal(snap.accounts[0].expired, false)
   assert.equal(snap.logins.length, 0)
+  assert.equal(plugin.clipboard.length, 1)
 
   const stored = plugin.store.get('account:' + snap.accounts[0].id)
   assert.equal(stored.access, token)

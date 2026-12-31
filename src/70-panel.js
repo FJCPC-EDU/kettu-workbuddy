@@ -308,18 +308,30 @@ async function wbHandleUiMessage(message, frame) {
     return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   }
 
-  if (type === 'login.start') {
-    const { login, opened } = await wbLoginStart(msg.site, wbLoginTarget(msg))
-    await reply({ type: 'login.started', login: wbPublicLogin(login), opened: opened })
-    return await snapReply()
-  }
-
-  if (type === 'login.open') {
-    const login = await wbLoadLogin(msg.id, true)
-    if (!login) return await reply({ type: 'error', message: '登录已结束，请重新开始添加账号' })
-    if (Date.now() >= login.expiresAt) return await reply({ type: 'error', message: '登录已超时，请重新开始添加账号' })
+  if (['login.start', 'login.open', 'login.copy', 'login.link'].includes(type)) {
+    // A view-wide fallback would send the authorization page to other frames.
+    if (typeof frame !== 'string' || !frame.trim() || 'url' in msg || 'authUrl' in msg) {
+      return await reply({ type: 'error', message: '请从 WorkBuddy 账号面板发起登录' })
+    }
+    const privateReply = async payload => {
+      try {
+        await kettu.call('ui.postMessage', { ...payload, ...(requestId === undefined ? {} : { requestId }) }, { view: 'panel', frame })
+      } catch (e) { throw wbErr('无法回复当前登录面板，请重新打开面板') }
+    }
+    if (type === 'login.start') {
+      const { login, opened, copied } = await wbLoginStart(msg.site, wbLoginTarget(msg))
+      const current = login && await wbLoginForPanel(login.id, login)
+      if (current) await privateReply({ type: 'login.started', login: { ...wbPublicLogin(current), url: current.url }, opened, copied })
+      else await privateReply({ type: 'login.gone' })
+      return await snapReply()
+    }
+    const id = msg.id
+    if (typeof id !== 'string' || !WB_LOGIN_ID.test(id)) return await reply({ type: 'error', message: '登录请求无效' })
+    if (type === 'login.copy') return await privateReply({ type: 'login.copied', id, copied: await wbCopyLoginLink(id) })
+    const login = await wbLoginForPanel(id)
+    if (type === 'login.link') return await privateReply({ type, id, url: login?.url || '' })
+    if (!login) return await reply({ type: 'error', message: '登录已过期或结束，请重新登录' })
     try {
-      await wbCheckLoginAccount(login)
       if (await kettu.call('system.open', login.url) === false) throw wbErr('无法打开浏览器')
     } catch (e) {
       return await reply({ type: 'error', message: '无法打开浏览器，请重试登录' })

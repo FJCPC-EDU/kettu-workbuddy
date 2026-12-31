@@ -368,8 +368,9 @@ function wbSetLoginPolling(login, polling, retryAt = 0) {
 async function wbLoadLogin(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
   const login = await wbStoreGet('login:' + id, null, strict)
-  return login && login.id === id && WB_SITE_IDS.includes(login.site) && typeof login.state === 'string' &&
-    login.state && Number.isFinite(login.expiresAt) && wbLoginUrlAllowed(login.url) ? login : null
+  return login && login.id === id && WB_SITE_IDS.includes(login.site) && wbCredential(login.state) &&
+    Number.isFinite(login.createdAt) && Number.isFinite(login.expiresAt) && login.expiresAt > login.createdAt &&
+    login.expiresAt <= login.createdAt + WB_LOGIN_TTL_MS && wbLoginUrlAllowed(login.url, login.site) ? login : null
 }
 
 async function wbListLogins() {
@@ -378,15 +379,18 @@ async function wbListLogins() {
 }
 
 async function wbRemoveLoginLocked(id) {
+  wbCancelLoginLinks(id)
   const ids = await wbLoginIds(true)
   if (!ids.includes(id)) return
   if (!await wbStoreDel('login:' + id) || !await wbStoreSet('login-index', ids.filter(x => x !== id))) throw wbErr('无法清除登录请求')
 }
 
 function wbRemoveLogin(id) {
+  wbClosingLogins.add(id)
+  wbCancelLoginLinks(id)
   const job = wbLoginBusy.get(id)
   if (job && !job.committed) job.cancelled = true
-  return wbAccountWrite(() => wbRemoveLoginLocked(id))
+  return wbAccountWrite(() => wbRemoveLoginLocked(id)).finally(() => wbClosingLogins.delete(id))
 }
 
 // ---- job record --------------------------------------------------------------
