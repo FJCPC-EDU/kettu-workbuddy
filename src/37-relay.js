@@ -20,9 +20,15 @@ const wbVideoSubmissions = new Map()
 const wbMediaTrackingPending = new Set()
 let wbMediaWrite = Promise.resolve()
 
-function wbAnthropicError(status, message, type) {
+function wbAnthropicError(status, message, type, extra) {
   const t = type || (status === 401 ? 'authentication_error' : status === 429 ? 'rate_limit_error' : status >= 500 ? 'api_error' : 'invalid_request_error')
-  return { status: status, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'error', error: { type: t, message: String(message || 'WorkBuddy error') } }) }
+  return { status: status, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'error', error: { type: t, message: String(message || 'WorkBuddy error'), ...extra } }) }
+}
+
+function wbMessagesError(answer) {
+  const { message, code, retry_after, reset_at } = wbJsonParse(answer.body).value?.error || {}
+  const result = wbAnthropicError(answer.status, message, undefined, { code, retry_after, reset_at })
+  return { ...answer, body: result.body }
 }
 
 function wbMediaJson(status, payload, extraHeaders) {
@@ -246,7 +252,7 @@ async function wbRelayMessages(event, body, control) {
       control.messages = true
       const result = await wbForwardChat(event, chat, control)
       if (result.status < 400) return result
-      return { ...result, body: wbAnthropicError(result.status, wbRelayAnswerError(result)).body }
+      return wbMessagesError(result)
     } catch (e) {
       return wbAnthropicError(e.status || 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
     }
@@ -348,7 +354,7 @@ async function wbRelayMessages(event, body, control) {
     try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
     const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
     if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
-    const answer = wbAnthropicError(res.status, wbJsonParse(wbUpstreamError(res.status, res.headers, errText).body).value.error.message, res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
+    const answer = wbMessagesError(wbUpstreamError(res.status, res.headers, errText))
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
     if (refusal) await wbChatRefused(account, target.model, refusal, answer)
@@ -384,6 +390,7 @@ function wbAnthropicJoinEvent(st, ev) {
   } else if (ev.type === 'content_block_stop' && st.blocks[ev.index] && st.blocks[ev.index].type === 'tool_use') {
     const block = st.blocks[ev.index]
     if (block.partial_json !== undefined) {
+      if (!wbMessagesObject(block.input) || Object.keys(block.input).length) throw wbErr('WorkBuddy 工具参数冲突')
       if (!wbFunctionArgs(block.partial_json)) throw wbErr('WorkBuddy 工具参数不完整')
       block.input = JSON.parse(block.partial_json)
       delete block.partial_json
@@ -397,7 +404,8 @@ function wbAnthropicJoinEvent(st, ev) {
     if (ev.usage) {
       // These are cumulative snapshots; omitted counters keep their earlier values.
       for (const key of ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']) {
-        if (typeof ev.usage[key] === 'number') st.usage[key] = ev.usage[key]
+        const n = ev.usage[key]
+        if (Number.isSafeInteger(n) && n >= 0) st.usage[key] = Math.max(wbLiveNumber(st.usage[key]) || 0, n)
       }
     }
   }
@@ -425,7 +433,7 @@ function wbRelayStreamRespond(event, opts, account, live) {
   const streaming = opts.streaming
   const pump = async () => {
     const join = wbAnthropicJoinState(opts.model)
-    const blocks = new Set(), seen = new Set(), tools = new Set()
+    const blocks = new Map(), seen = new Set(), tools = new Set()
     let started = false, stopped = false, rest = '', tail = '', size = 0, disconnected = false, failure = ''
     let readDone = false
     try {
@@ -444,22 +452,28 @@ function wbRelayStreamRespond(event, opts, account, live) {
           const frame = text.slice(from, boundary.lastIndex)
           from = boundary.lastIndex
           const payload = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
+          const kind = /^event:(.*)$/m.exec(frame)?.[1].trim()
+          if (kind === 'error') wbStreamError(join, wbJsonParse(payload).value || {})
           if (payload) {
             const ev = wbJsonParse(payload).value
+            if (wbStreamFailed(ev)) wbStreamError(join, ev)
             if (!ev || typeof ev.type !== 'string') throw wbErr('WorkBuddy 返回无效的流事件')
-            if (ev.type === 'error' || ev.error) throw wbErr('WorkBuddy 返回流内错误')
+            if (kind && kind !== ev.type) throw wbErr('WorkBuddy 消息类型不匹配')
+            wbStreamCredits(join, ev)
             if (ev.type !== 'ping') {
               if (stopped || (!started && ev.type !== 'message_start')) throw wbErr('WorkBuddy 返回无效的消息顺序')
               if (ev.type === 'message_start') {
-                if (started || !ev.message || ev.message.content?.length) throw wbErr('WorkBuddy 返回无效的消息开头')
+                if (started || !wbMessagesObject(ev.message) || ev.message.content?.length ||
+                    (ev.message.role && ev.message.role !== 'assistant')) throw wbErr('WorkBuddy 返回无效的消息开头')
+                wbStreamCredits(join, ev.message)
                 started = true
               } else if (ev.type.startsWith('content_block_')) {
-                if (!Number.isInteger(ev.index) || ev.index < 0 || ev.index >= 10000) throw wbErr('WorkBuddy 返回无效的内容索引')
+                if (join.stopReason || !Number.isInteger(ev.index) || ev.index < 0 || ev.index >= 10000) throw wbErr('WorkBuddy 返回无效的内容索引')
                 if (ev.type === 'content_block_start') {
-                  if (seen.has(ev.index) || !ev.content_block) throw wbErr('WorkBuddy 返回无效的内容开头')
+                  if (seen.has(ev.index) || !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(ev.content_block?.type)) throw wbErr('WorkBuddy 返回无效的内容开头')
                   seen.add(ev.index)
-                  blocks.add(ev.index)
                   const block = ev.content_block
+                  blocks.set(ev.index, block.type)
                   if (block.type === 'tool_use') {
                     const choice = opts.choice
                     if (!opts.names.has(block.name) || !wbCredential(block.id) || opts.ids.has(block.id) ||
@@ -470,20 +484,27 @@ function wbRelayStreamRespond(event, opts, account, live) {
                   }
                 } else if (!blocks.has(ev.index)) throw wbErr('WorkBuddy 内容不完整')
                 else if (ev.type === 'content_block_stop') blocks.delete(ev.index)
-                else if (ev.type !== 'content_block_delta' ||
-                    (tools.has(ev.index) ? ev.delta?.type !== 'input_json_delta' || typeof ev.delta.partial_json !== 'string'
-                      : ev.delta?.type === 'input_json_delta')) throw wbErr('WorkBuddy 返回无效的内容片段')
+                else {
+                  const kind = blocks.get(ev.index), delta = ev.delta
+                  if (ev.type !== 'content_block_delta' || !(kind === 'tool_use' && delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string' ||
+                      kind === 'text' && (delta?.type === 'text_delta' && typeof delta.text === 'string' || delta?.type === 'citations_delta') ||
+                      kind === 'thinking' && ['thinking_delta', 'signature_delta'].includes(delta?.type))) throw wbErr('WorkBuddy 返回无效的内容片段')
+                }
+              } else if (ev.type === 'message_delta') {
+                const reason = ev.delta?.stop_reason
+                if (reason != null && (join.stopReason || blocks.size ||
+                    !['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'pause_turn', 'refusal', 'model_context_window_exceeded'].includes(reason))) throw wbErr('WorkBuddy 消息异常结束')
               } else if (ev.type === 'message_stop') {
                 if (blocks.size || !join.stopReason || (join.stopReason === 'tool_use') !== (tools.size > 0) ||
                     (!tools.size && ['tool', 'any'].includes(opts.choice.type))) throw wbErr('WorkBuddy 消息不完整')
                 stopped = true
-              }
+              } else throw wbErr('WorkBuddy 返回无效的消息事件')
               if (!streaming || tools.has(ev.index) || ev.type === 'message_start' || ev.type === 'message_delta') wbAnthropicJoinEvent(join, ev)
             }
           }
           if (!streaming) continue
           // Hold tool blocks until their IDs, names, arguments and terminator are complete.
-          if (stopped || tools.size) {
+          if (join.stopReason || tools.size) {
             tail += frame
             if (tail.length > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 流尾过大')
           } else send += frame
@@ -500,15 +521,17 @@ function wbRelayStreamRespond(event, opts, account, live) {
       if (result.writeError) { disconnected = true; throw result.writeError }
       if (result.finishError && !wbForwardHandleGone(result.finishError.message)) { disconnected = true; throw result.finishError }
     } catch (e) {
-      failure = wbScrubText('relay: ' + (e.message || String(e)), account)
+      failure = disconnected ? 'relay: Response delivery failed' : wbScrubText('relay: ' + (e.message || String(e)), account)
       if (!readDone && opts.upstreamHandle) await kettu.call('network.close', opts.upstreamHandle).catch(() => {})
       if (!disconnected) {
-        const error = wbAnthropicError(502, failure).body
+        const error = wbAnthropicError(e.streamCode === '429' || e.streamCode === '6004' ? 429 : 502, failure, undefined, { code: e.streamCode }).body
         await wbForwardWriteTailThenFinish(event.id, streaming ? 'event: error\ndata: ' + error + '\n\n' : error)
       }
     } finally {
       const usage = wbAnthropicLocalUsage(join.usage)
-      wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage })
+      wbStreamRefusal(join.refusal, account, opts.model, live)
+      const charge = join.credits == null ? {} : { credits: join.credits, creditSource: 'upstream' }
+      wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage, ...charge })
       if (failure) { wbForwardCountFailure(live); wbForwardStats.lastError = failure }
       else { wbForwardStats.finished++; wbForwardStats.lastError = '' }
     }
