@@ -31,7 +31,7 @@ async function boot({ accounts = [], storage, prefs, answer } = {}) {
         case '/v2/plugin/auth/token': return apiResponse(grant)
         case '/v2/plugin/login/account': return apiResponse(profile)
         case '/v3/config': return apiResponse(catalog)
-        case '/billing/meter/get-user-resource': return apiResponse({ Accounts: [{ CapacityRemain: 80 }] })
+        case '/v2/billing/meter/get-user-resource': return apiResponse({ Accounts: [{ CapacityRemain: 80 }] })
         case '/v2/billing/meter/checkin-activity-status': return apiResponse({ active: true, today_checked_in: false })
         case '/v2/activity/growth/tasks': return apiResponse({ tasks: [] })
         default: return apiResponse({})
@@ -248,7 +248,11 @@ async function panel(p, message, frame = 'account-panel') {
   const replies = p.posted.slice(from).filter(item => item.message.requestId === id)
   assert.ok(replies.length, message.type + ' reply must echo requestId')
   assert.ok(replies.every(item => item.to?.frame === frame))
-  assert.doesNotMatch(JSON.stringify(replies), /private-state-|copilot\.tencent\.com\/login|fixture-browser-|"expected":/)
+  assert.doesNotMatch(JSON.stringify(replies), /private-state-|fixture-browser-|"expected":/)
+  for (const { message: m } of replies) {
+    if (m.type === 'login.started') assert.equal(m.login.url, 'https://copilot.tencent.com/login')
+    else assert.doesNotMatch(JSON.stringify(m), /copilot\.tencent\.com\/login/)
+  }
   return replies.map(item => item.message)
 }
 
@@ -289,7 +293,9 @@ test('panel login request IDs distinguish start, reopen, pending, cancellation, 
     assert.equal(accountId, legacy.id)
     assert.notEqual(id, legacy.id)
     assert.equal(snap.data.logins[0].accountId, legacy.id)
-    assert.deepEqual(snap.data.logins[0], started.login)
+    const { url, ...safe } = started.login
+    assert.equal(url, p.clipboard.at(-1))
+    assert.deepEqual(snap.data.logins[0], safe)
     assert.equal((await panel(p, { type: 'login.open', id }))[0].type, 'toast')
     const [pending] = await panel(p, { type: 'login.poll', id })
     assert.equal(pending.type, 'login.pending')
@@ -299,6 +305,11 @@ test('panel login request IDs distinguish start, reopen, pending, cancellation, 
     assert.deepEqual(cancelled.data.logins, [])
     assert.equal((await panel(p, { type: 'login.poll', id }))[0].type, 'login.gone')
   }
+  const [limited] = await panel(p, card)
+  assert.equal(limited.type, 'error')
+  assert.match(limited.message, /30 分钟/)
+  assert.equal(p.opened.length, 6)
+  p.clock.now += 30 * 60000
   const [started] = await panel(p, card)
   p.clock.now = started.login.expiresAt
   const [expired, snap] = await panel(p, { type: 'login.poll', id: started.login.id })
@@ -361,17 +372,19 @@ for (const action of ['cancel', 'expire', 'remove', 'relogin', 'change-site', 'c
   })
 }
 
-test('panel retains the target after a transient error and confirms the correct account on retry', async () => {
+test('panel retains the target after an unsent request and confirms the correct account on retry', async () => {
   let attempts = 0
   const p = await boot({ accounts: [legacy], answer: path => {
-    if (path === '/v2/plugin/auth/token' && !attempts++) throw Error('private-state-hidden')
+    if (path === '/v2/plugin/auth/token' && !attempts++) throw Object.assign(Error('private-state-hidden'), { code: 'ENOTFOUND' })
   } })
   const [started] = await panel(p, card)
   const pollRequest = { type: 'login.poll', id: started.login.id }
   const [error, retained] = await panel(p, pollRequest)
   assert.equal(error.type, 'login.error')
   assert.equal(error.retryable, true)
-  assert.deepEqual(retained.data.logins, [started.login])
+  const { url, ...safe } = started.login
+  assert.equal(url, p.clipboard[0])
+  assert.deepEqual(retained.data.logins, [safe])
   const [done, snap] = await panel(p, pollRequest)
   assert.equal(done.type, 'login.done')
   assert.equal(done.id, started.login.id)

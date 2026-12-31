@@ -78,12 +78,12 @@ async function wbRewardExecute(a, row, section, source, day, result) {
   const account = await wbTaskAccount(a)
   let data, failure
   try {
-    data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, base, body })
+    data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, taskDay: day, base, body })
   } catch (e) {
     failure = e
     if (e.signInGone) await wbNoteAccountError(a, e)
     wbPauseTaskAuth(row, e)
-    if ([400, 401, 403, 409, 429].includes(e.status)) fresh.pending.pop()
+    if (e.notSent || [400, 401, 403, 409, 429].includes(e.status)) fresh.pending.pop()
   }
   if (failure && wbTaskStop(failure)) {
     await wbTaskSave(a, row)

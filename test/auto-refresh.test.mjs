@@ -130,8 +130,15 @@ test('hourly refresh handles several accounts sequentially and one failure never
   })
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
-  // The failed account tries both resource hosts; the healthy account is still refreshed once.
-  assert.equal(calls, 3, 'both accounts were attempted')
+  // The failed account stays on its billing origin. The next account gets its own read.
+  assert.equal(calls, 2, 'both accounts were attempted once')
+  const meters = plugin.requests.filter(r => isCredits(pathOf(r.url)))
+  assert.deepEqual(meters.filter(r => !r.init.headers['X-No-Enterprise-Id']).map(r => [r.url, r.init.headers.Authorization]), [
+    ['https://www.codebuddy.cn/v2/billing/meter/get-user-resource', 'Bearer ' + a.access],
+    ['https://www.codebuddy.cn/v2/billing/meter/get-user-resource', 'Bearer ' + b.access],
+  ])
+  assert.ok(meters.filter(r => r.init.headers['X-No-Enterprise-Id']).every(r =>
+    r.url === 'https://www.codebuddy.cn/billing/meter/get-user-resource' && r.init.method === 'POST' && r.init.body === '{}'))
   assert.equal(maxInFlight, 1, 'refreshes are sequential, not a burst')
   assert.equal(plugin.store.get('account:wb_b').credits.total, 56, 'the other account still refreshed')
   assert.equal(plugin.store.get('account:wb_a').credits, undefined, 'the failed account has no fake zero balance')

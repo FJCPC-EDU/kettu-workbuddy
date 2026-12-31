@@ -143,7 +143,8 @@ async function wbAccountIds(strict = false) {
 async function wbLoadAccount(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
   const a = await wbStoreGet('account:' + id, null, strict)
-  return a && typeof a === 'object' && a.id === id ? a : null
+  if (!a || typeof a !== 'object' || a.id !== id) return null
+  return wbRestoreGrant(a)
 }
 
 async function wbListAccounts(strict = false) {
@@ -188,6 +189,28 @@ function wbRemoveAccount(id) {
   })
 }
 
+function wbAccountTags(value, accounts, strict = false) {
+  const out = new Set()
+  if (!Array.isArray(value)) {
+    if (strict) throw wbErr('账号标签格式不正确')
+    return []
+  }
+  for (const raw of value) {
+    const tag = typeof raw === 'string' ? raw.trim() : ''
+    if (typeof raw !== 'string' || Array.from(tag).length > 32 || /[\x00-\x1f\x7f]/.test(tag) ||
+        wbScrubText(wbLiveRedact(tag, accounts)) !== tag.replace(/\s+/g, ' ')) {
+      if (strict) throw wbErr('请检查账号标签，单个标签最多 32 个字符，不能包含敏感信息')
+      continue
+    }
+    if (tag) out.add(tag)
+    if (out.size > 20) {
+      if (strict) throw wbErr('每个账号最多 20 个标签')
+      break
+    }
+  }
+  return [...out].slice(0, 20)
+}
+
 /** What the panel, tools and notifications may see of an account. No tokens. */
 function wbPublicAccount(a, accounts = [a]) {
   const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
@@ -203,6 +226,15 @@ function wbPublicAccount(a, accounts = [a]) {
   }
   const expired = !wbAccessValid(a)
   const needsLogin = !wbCanAuthorize(a)
+  const credits = fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at'])
+  if (credits && Number.isFinite(a.credits.resourcePointsRemain) && a.credits.resourcePointsRemain >= 0) {
+    credits.resourcePointsRemain = a.credits.resourcePointsRemain
+  }
+  if (credits && Array.isArray(a.credits.dailySlicePackages)) {
+    credits.dailySlicePackages = a.credits.dailySlicePackages.filter(p => Number.isFinite(p?.remain) && p.remain >= 0)
+      .slice(0, WB_SLICE_LIMIT).map(p => ({ name: typeof p.name === 'string' ? clean(p.name).slice(0, 80) : '', remain: p.remain,
+        expiresAt: Number.isFinite(p.expiresAt) && p.expiresAt > 0 ? p.expiresAt : null }))
+  }
   return {
     id: a.id,
     site: a.site,
@@ -211,19 +243,23 @@ function wbPublicAccount(a, accounts = [a]) {
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
     name: wbDisplayName(a, accounts),
+    tags: wbAccountTags(a.tags, accounts),
     uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
+    disabled: wbAccountDisabled(a),
     authPaused: wbAuthPaused(a),
+    taskPauseUntil: a.taskPauseUntil > Date.now() ? a.taskPauseUntil : 0,
     enterpriseName: clean(a.enterpriseName),
     expired,
     needsLogin,
-    expiredReason: !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
+    expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
+      a.uncertainRefreshDigest ? WB_REFRESH_UNKNOWN :
       wbWorkBuddyGrant(a) && a.expiredReason ? wbScrubText(a.expiredReason, a) : '需要登录 WorkBuddy',
     expiresAt: Number(a.expires) || 0,
     hasRefresh: wbRefreshable(a),
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
-    credits: fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at']),
+    credits,
     checkin: fields(a.checkin, ['day', 'outcome', 'credit', 'streak', 'at', 'source', 'authRefused', 'message']),
     streak: fields(a.streak, ['days', 'nextTier', 'remaining', 'makeup', 'active', 'at']),
     lastError: clean(a.lastError),
@@ -301,6 +337,10 @@ function wbSaveLogin(login) {
     await wbCheckLoginAccount(login)
     const ids = await wbLoginIds(true)
     if (ids.includes(login.id) || await wbStoreGet('login:' + login.id, null, true)) throw wbErr('请重新开始登录')
+    for (const id of ids) {
+      const pending = await wbLoadLogin(id, true)
+      if (pending?.state === login.state && pending.site === login.site) throw wbErr('此授权已在处理中，请勿重复登录')
+    }
     if (!await wbStoreSet('login:' + login.id, login)) throw wbErr('无法保存登录请求')
     if (!await wbStoreSet('login-index', ids.concat(login.id))) {
       await wbStoreDel('login:' + login.id)
@@ -309,11 +349,28 @@ function wbSaveLogin(login) {
   })
 }
 
+// A restart during an exchange must not spend the state again. Only a definite
+// pending answer or an unsent request can return the state to the poll queue.
+function wbSetLoginPolling(login, polling, retryAt = 0) {
+  return wbAccountWrite(async () => {
+    const current = await wbLoadLogin(login.id, true)
+    if (!current || current.state !== login.state || current.site !== login.site || current.createdAt !== login.createdAt) {
+      throw wbErr('登录已取消', { status: 410, cancelled: true })
+    }
+    if (polling && current.status === 'exchanging') throw wbErr('登录确认已中断，请重新登录', { status: 409 })
+    current.status = polling ? 'exchanging' : 'pending'
+    if (retryAt) current.retryAt = retryAt
+    else delete current.retryAt
+    if (!await wbStoreSet('login:' + login.id, current)) throw wbErr('无法保存登录状态，请重新登录', { status: 500 })
+  })
+}
+
 async function wbLoadLogin(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
   const login = await wbStoreGet('login:' + id, null, strict)
-  return login && login.id === id && WB_SITE_IDS.includes(login.site) && typeof login.state === 'string' &&
-    login.state && Number.isFinite(login.expiresAt) && wbLoginUrlAllowed(login.url) ? login : null
+  return login && login.id === id && WB_SITE_IDS.includes(login.site) && wbCredential(login.state) &&
+    Number.isFinite(login.createdAt) && Number.isFinite(login.expiresAt) && login.expiresAt > login.createdAt &&
+    login.expiresAt <= login.createdAt + WB_LOGIN_TTL_MS && wbLoginUrlAllowed(login.url, login.site) ? login : null
 }
 
 async function wbListLogins() {
@@ -322,15 +379,18 @@ async function wbListLogins() {
 }
 
 async function wbRemoveLoginLocked(id) {
+  wbCancelLoginLinks(id)
   const ids = await wbLoginIds(true)
   if (!ids.includes(id)) return
   if (!await wbStoreDel('login:' + id) || !await wbStoreSet('login-index', ids.filter(x => x !== id))) throw wbErr('无法清除登录请求')
 }
 
 function wbRemoveLogin(id) {
+  wbClosingLogins.add(id)
+  wbCancelLoginLinks(id)
   const job = wbLoginBusy.get(id)
   if (job && !job.committed) job.cancelled = true
-  return wbAccountWrite(() => wbRemoveLoginLocked(id))
+  return wbAccountWrite(() => wbRemoveLoginLocked(id)).finally(() => wbClosingLogins.delete(id))
 }
 
 // ---- job record --------------------------------------------------------------

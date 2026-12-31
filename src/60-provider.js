@@ -167,10 +167,31 @@ function wbPlaceholderModels(kind) {
   return [{ id: WB_MODEL_PLACEHOLDER_LOGIN, name: '请先在 WorkBuddy 面板登录', contextWindow: 128000 }]
 }
 
-// A catalogue belongs to a particular set of WorkBuddy logins. The key contains
-// only local account IDs and login timestamps. A token renewal keeps this scope.
+// Cache membership uses the site and local login generation. A refresh keeps
+// the same scope. A new browser login, even on the same card, starts a new one.
 function wbCatalogScope(accounts, site) {
-  return JSON.stringify(accounts.filter(a => a.site === site && wbCanAuthorize(a)).map(a => [a.id, a.loginAt || 0]))
+  return JSON.stringify([site, ...accounts.filter(a => a.site === site && wbCanAuthorize(a)).map(a => [a.id, a.createdAt || 0, a.loginAt || 0])])
+}
+
+// Do not put a UID, tenant identifier or credential into the provider cache.
+// Even a restored card with a reused local ID must prove the same ownership.
+async function wbCatalogOwners(accounts) {
+  if (!accounts.length) return ''
+  const digest = await kettu.call('crypto.sha256', { data: JSON.stringify(accounts.map(wbLoginKey)) })
+  if (!/^[a-f0-9]{64}$/i.test(digest?.hex)) throw wbErr('无法核对目录归属')
+  return digest.hex
+}
+
+function wbCatalogReadError(e) {
+  if (e.authChanged) return '授权已变化，请重新读取目录'
+  if (e.renewalFailed) return '账号续期未完成，无法读取目录'
+  if (e.network) return '目录网络请求失败'
+  const http = e.upstreamStatus || e.status
+  const status = Number.isInteger(http) && http >= 100 && http <= 599 ? 'HTTP ' + http : ''
+  const code = Number.isSafeInteger(e.code) && e.code ? 'code ' + e.code : e.businessError ? '业务码异常' : ''
+  const reason = e.redirect ? '目录请求被重定向，已停止' : e.signInGone ? '登录已失效' : e.verification ? '需要官方设备验证' : e.catalogAuthRefusal ? '目录鉴权失败' : '目录请求失败'
+  const detail = [status, code].filter(Boolean).join('，')
+  return reason + (detail ? '（' + detail + '）' : '')
 }
 
 function wbMergeModelRows(rows, incoming) {
@@ -206,15 +227,17 @@ async function wbSyncProviders(opts) {
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
   const accounts = await wbListAccounts(true)
   const now = Date.now()
-  const result = {}
+  const result = {}, scopes = {}
   // options.refreshSite limits an explicit catalogue refresh to one build ('' or missing = both).
   const refreshSite = options.refreshCatalog ? String(options.refreshSite || '') : ''
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
-    const usable = accounts.filter(a => a.site === siteId && wbCanAuthorize(a))
+    let usable = accounts.filter(a => a.site === siteId && wbCanAuthorize(a))
     const scope = wbCatalogScope(usable, siteId)
+    const owners = await wbCatalogOwners(usable)
+    scopes[siteId] = { scope, owners }
     const saved = state[siteId] || {}
-    const record = saved.scope === scope ? saved : { registered: saved.registered }
+    const record = saved.scope === scope && saved.owners === owners ? saved : { registered: saved.registered }
     if (options.loginId && siteId === refreshSite && (!settings.registerProviders || wbForwardBlocked() || !wbRelayBaseUrl(site))) {
       const account = usable.find(a => a.id === options.loginId)
       if (account) await wbModelCatalogAll(account).catch(() => {})
@@ -224,7 +247,7 @@ async function wbSyncProviders(opts) {
         try {
           await kettu.call('providers.unregister', site.providerId)
         } catch (e) {
-          console.error('providers.unregister ' + site.providerId + ': ' + (e && e.message))
+          console.error('providers.unregister ' + site.providerId + ' failed')
         }
       }
       result[siteId] = {
@@ -269,24 +292,46 @@ async function wbSyncProviders(opts) {
     const wantRefresh = due || (options.refreshCatalog === true && (!refreshSite || refreshSite === siteId))
     let catalogError = ''
     let attempted = false
+    let stale = false
     if (usable.length && wantRefresh) {
       attempted = true
-      const models = new Map(), media = new Map()
+      const models = new Map(), media = new Map(), fresh = new Map()
       for (const acc of usable) {
         try {
           const full = await wbModelCatalogAll(acc)
-          wbMergeModelRows(models, full.rows)
-          for (const row of full.media) if (!media.has(row.id)) media.set(row.id, row)
+          if (full.catalogError) {
+            catalog = null
+            catalogError = full.catalogError
+          }
+          fresh.set(acc, full)
         } catch (e) {
-          if (e.signInGone || e.authChanged || e.catalogAuthRefusal) catalog = null
-          catalogError = wbScrubText(e.message || String(e), acc)
+          // Only a transient transport/server failure can preserve a prior
+          // catalogue. An explicit denial, redirect or empty list invalidates it.
+          if ((!e.network && !(e.status >= 500)) || e.redirect || e.renewalFailed || e.restricted || e.catalogAuthRefusal) catalog = null
+          catalogError = wbCatalogReadError(e)
         }
+      }
+      const current = await wbListAccounts(true)
+      const remaining = usable.filter(a => current.some(b => wbSameLogin(a, b) && wbCanAuthorize(b)))
+      if (remaining.length !== usable.length) {
+        usable = remaining
+        scopes[siteId] = { scope: wbCatalogScope(usable, siteId), owners: await wbCatalogOwners(usable) }
+        catalog = null
+        if (!catalogError) catalogError = '授权已变化，请重新读取目录'
+      }
+      for (const a of usable) {
+        const full = fresh.get(a)
+        if (!full) continue
+        wbMergeModelRows(models, full.rows)
+        for (const row of full.media) if (!media.has(row.id)) media.set(row.id, row)
       }
       if (models.size || media.size) {
         catalog = { models: wbFinishCatalog([...models.values()]), media: [...media.values()], at: now }
-      } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
+      } else if (!catalogError) catalogError = '未返回聊天模型目录'
+      else stale = !!catalog?.models?.length
     } else if (usable.length && record.catalogError) {
       catalogError = String(record.catalogError)
+      stale = record.catalogStale === true
     }
     const available = usable.length && catalog && catalog.models && catalog.models.length ? catalog.models : []
     const selection = settings.models[siteId]
@@ -299,8 +344,8 @@ async function wbSyncProviders(opts) {
     } else if (!available.length) {
       // No real catalogue yet (failed read, empty config, or no account reached it):
       // never write a made-up model list; Kettu still needs at least one model.
-      chosen = wbPlaceholderModels(catalogError ? 'error' : 'no-model')
-      placeholder = catalogError ? 'error' : 'no-model'
+      chosen = wbPlaceholderModels('error')
+      placeholder = 'error'
     } else if (!chosen.length) {
       chosen = wbPlaceholderModels('no-model')
       placeholder = 'no-model'
@@ -314,7 +359,8 @@ async function wbSyncProviders(opts) {
     }
     const catalogAt = catalog ? catalog.at || 0 : 0
     const catalogAttemptAt = attempted ? now : usable.length ? record.catalogAttemptAt || 0 : 0
-    const errorText = catalogError ? (catalog ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) : ''
+    const errorText = catalogError ? (stale ? '模型目录读取失败，正显示上次读取的目录：' + catalogError : '模型目录读取失败：' + catalogError) :
+      placeholder === 'no-model' ? (selection?.length ? '已勾选的模型不在当前目录中' : '未勾选聊天模型') : ''
     try {
       if (record.registered) {
         try {
@@ -339,14 +385,14 @@ async function wbSyncProviders(opts) {
         catalogAt: catalogAt,
         catalogAttemptAt: catalogAttemptAt,
         catalogError: catalogError,
+        catalogStale: stale,
         catalog: catalog,
         lastError: errorText,
         needsRelayOrigin: false,
         relayConflict: false,
       }
     } catch (e) {
-      const message = wbScrubText(e.message || String(e), null)
-      const originRejected = /private network|network\.custom|url setting|not among the domains/i.test(message)
+      const originRejected = /private network|network\.custom|url setting|not among the domains/i.test(e.message || '')
       result[siteId] = Object.assign({}, record, {
         registered: false,
         baseUrl: baseUrl,
@@ -357,15 +403,16 @@ async function wbSyncProviders(opts) {
         catalogAt: catalogAt,
         catalogAttemptAt: catalogAttemptAt,
         catalogError: catalogError,
+        catalogStale: stale,
         catalog: catalog,
-        lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：' + message : message,
+        lastError: originRejected ? '模型供应商转发地址未被 Kettu 允许：请在插件设置中保存回环地址' : '模型供应商注册失败，请重试',
         needsRelayOrigin: originRejected,
         relayConflict: false,
       })
     }
   }
   const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
-  for (const siteId of WB_SITE_IDS) next[siteId] = { ...result[siteId], scope: wbCatalogScope(accounts, siteId) }
+  for (const siteId of WB_SITE_IDS) next[siteId] = { ...result[siteId], ...scopes[siteId] }
   await wbStoreSet(WB_PROVIDER_STATE_KEY, next)
   return next
 }
@@ -395,8 +442,9 @@ async function wbReconcileProviders(refreshCatalog, refreshSite, loginId) {
         continue
       }
       // A signed-in account appeared or expired: the model list must follow.
-      const hasAccounts = accounts.some(a => a.site === siteId && wbCanAuthorize(a))
-      if (record.scope !== wbCatalogScope(accounts, siteId) || !!record.hasAccounts !== hasAccounts) {
+      const usable = accounts.filter(a => a.site === siteId && wbCanAuthorize(a))
+      const hasAccounts = usable.length > 0
+      if (record.scope !== wbCatalogScope(accounts, siteId) || !!record.hasAccounts !== hasAccounts || record.owners !== await wbCatalogOwners(usable)) {
         need = true
         // A new signed-in account reads the catalogue once right away.
         if (hasAccounts) refreshNow = true
@@ -414,17 +462,18 @@ async function wbReconcileProviders(refreshCatalog, refreshSite, loginId) {
   try {
     return await wbSyncProviders({ loginId, settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
   } catch (e) {
-    console.error('provider sync failed: ' + (e && e.message))
+    console.error('provider sync failed')
     return state
   }
 }
 
-function wbProviderPublic(state, settings, now) {
+function wbProviderPublic(state, settings, now, accounts) {
   const at = now === undefined ? Date.now() : now
   const out = {}
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
-    const record = (state && state[siteId]) || {}
+    const saved = (state && state[siteId]) || {}
+    const record = !accounts || saved.scope === wbCatalogScope(accounts, siteId) ? saved : {}
     out[siteId] = {
       site: siteId,
       name: site.providerName,
@@ -438,12 +487,12 @@ function wbProviderPublic(state, settings, now) {
       models: Number(record.models) || 0,
       available: Array.isArray(record.available) ? record.available.map((row) => wbModelOption(row, at)).filter(Boolean) : [],
       availableAt: Number(record.availableAt !== undefined ? record.availableAt : record.catalogAt) || 0,
-      selected: record.selected === null || record.selected === undefined ? null : record.selected,
+      selected: settings.models[siteId],
       source: record.source || '',
       catalogAt: Number(record.catalogAt) || 0,
       catalogAttemptAt: Number(record.catalogAttemptAt) || 0,
       catalogError: record.catalogError ? String(record.catalogError) : '',
-      catalogStale: !!(record.catalogError && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.length),
+      catalogStale: !!record.catalogStale,
       catalogTtlMinutes: Math.round(WB_CATALOG_TTL_MS / 60000),
       updatedAt: Number(record.updatedAt) || 0,
       lastError: record.lastError ? String(record.lastError) : '',

@@ -182,7 +182,7 @@ test('per-account catalogues expose the union and route images and tools to an e
   const p = await boot({ providers: true, fetch: async (_, init) => {
     const enabled = init.headers['X-User-Id'] === pair[1].uid
     const id = enabled ? 'second-only' : 'first-only'
-    return apiResponse({ agents: [{ name: 'workbuddy', models: [model, id] }, { name: 'cli', models: ['obsolete'] }],
+    return apiResponse({ agents: [{ name: 'workbuddy', models: ['obsolete'] }, { name: 'cli', models: [model, id] }],
       models: [{ id: model, supportsImages: enabled, supportsToolCall: enabled }, { id }] })
   } })
   assert.deepEqual(p.providers.get('cn').models.map(m => m.id), [model, 'first-only', 'second-only'])

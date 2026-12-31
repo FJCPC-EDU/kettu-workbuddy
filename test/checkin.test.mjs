@@ -79,7 +79,7 @@ test('credits read personal packages and the enterprise allowance', async () => 
   const team = makeAccount({ id: 'wb_e', uid: 'u-2', name: '企业号', enterpriseId: 'ent-1', credits: undefined })
   const fetch = async (url) => {
     const path = pathOf(url)
-    if (path === '/billing/meter/get-user-resource') {
+    if (path === '/v2/billing/meter/get-user-resource') {
       return apiResponse({
         Response: {
           Data: {
@@ -153,8 +153,9 @@ test('legacy false cannot disable automatic check-in', async () => {
     storage: storageWithAccounts([account]),
     now: Date.parse('2026-12-24T23:00:00+08:00'),
     prefs: { autoCheckin: false, registerProviders: false },
-    fetch: async () => {
+    fetch: async url => {
       calls++
+      if (pathOf(url) === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: false })
       return apiResponse({})
     },
   })
@@ -163,6 +164,8 @@ test('legacy false cannot disable automatic check-in', async () => {
   await new Promise((resolve) => setTimeout(resolve, 40))
   await plugin.waitFor(() => plugin.store.get('job')?.state === 'done')
   assert.ok(calls > 0)
+  assert.ok(plugin.requests.some(r => r.url === 'https://copilot.tencent.com/v2/billing/meter/checkin-activity-status'))
+  assert.ok(!plugin.requests.some(r => r.url.endsWith('/daily-checkin')))
 })
 
 test('the pending browser sign-in finishes on a background wake when the panel is closed', async () => {
@@ -236,6 +239,7 @@ for (const mode of ['travel', 'spend', 'unknown']) test('scheduled rewards follo
   const plugin = loadPlugin({ storage: storageWithAccounts([account]), now,
     prefs: { autoCheckin: true, autoTravel: mode !== 'spend', checkinTime: '09:05,18:00', registerProviders: false }, fetch: async (url, init) => {
       const path = pathOf(url).split('/').pop()
+      if (init.method === 'POST' && url === 'https://www.codebuddy.cn/billing/meter/get-user-resource-summary') return apiResponse({ Packages: [] })
       const data = {
         'checkin-activity-status': { active: true, today_checked_in: false }, tasks: { tasks: [{ task_code: 'expert', status: growth }] },
         info: { buddy: { name: 'Mimi' } }, status: { state, daily_limit_reached: mode === 'unknown' ? undefined : false },
@@ -270,6 +274,9 @@ for (const mode of ['travel', 'spend', 'unknown']) test('scheduled rewards follo
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
   await plugin.waitFor(() => plugin.store.get('job')?.state === 'done', 5000)
+  assert.deepEqual(plugin.requests.filter(r => r.url.endsWith('/get-user-resource-summary')).map(r => [r.init.method, r.url, r.init.body]), [
+    ['POST', 'https://www.codebuddy.cn/billing/meter/get-user-resource-summary', '{}'],
+  ])
   const middle = [
     ...(mode === 'travel' ? ['claim'] : []),
     ...(mode === 'unknown' ? [] : ['redeem', 'draw']),

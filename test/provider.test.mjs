@@ -157,14 +157,14 @@ test('without a running relay the providers are not injected and the error names
 test('the panel gets developer, rate, context and live 新 / 限时 / 免费 badges from /v3/config', async () => {
   const account = makeAccount()
   const richConfig = {
-    agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'step-5', 'space-bunny'] }],
+    agents: [{ name: 'cli', models: ['deepseek-v4.1-flash', 'kimi-k3.2-flash', 'hy4.1-flash', 'hy4.1-flash-paid', 'hy4std', 'fast-model', 'speedy', 'step-5', 'space-bunny'] }],
     models: [
       { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', credits: 'x0.11', maxInputTokens: 1000000, maxOutputTokens: 128000, descriptionZh: 'DeepSeek 旗舰' },
       { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', credits: 'x0.10', maxInputTokens: 1000000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.00', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', credits: 'x0.03', maxInputTokens: 960000, tags: ['badge:new:#FF8C00'] },
       { id: 'hy4std', name: 'Hy4', credits: 'x0.29', maxInputTokens: 960000 },
-      { id: 'fast-model', name: '快速', credits: 'x0.15', maxInputTokens: 300000 },
+      { id: 'speedy', name: '快速', credits: 'x0.15', maxInputTokens: 300000 },
       { id: 'step-5', name: 'Step-5', credits: 'x0.40', maxInputTokens: 1000000 },
       { id: 'space-bunny', name: 'Space-Bunny', credits: 'x0.08', maxInputTokens: 1000000 },
     ],
@@ -203,9 +203,10 @@ test('the panel gets developer, rate, context and live 新 / 限时 / 免费 bad
   // Names that do not spell their id carry the id as a muted sub label.
   assert.equal(byId.hy4std.title, 'Hy4')
   assert.equal(byId.hy4std.sub, 'hy4std')
-  assert.equal(byId['fast-model'].title, '快速')
-  assert.equal(byId['fast-model'].sub, 'fast-model')
-  assert.equal(byId['fast-model'].dev, 'other')
+  assert.equal(byId['fast-model'], undefined, 'a virtual alias is not a real chat model')
+  assert.equal(byId.speedy.title, '快速')
+  assert.equal(byId.speedy.sub, 'speedy')
+  assert.equal(byId.speedy.dev, 'other')
   // A dated-free promotion makes a priced model free; an expired one adds no badge.
   assert.equal(byId['step-5'].free, true)
   assert.deepEqual(byId['step-5'].tags, [])

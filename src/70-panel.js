@@ -145,7 +145,7 @@ async function wbBuildSnapshot() {
   const quotaNames = {}
   for (const siteId of WB_SITE_IDS) {
     const rec = providerState && providerState[siteId]
-    const rows = rec && rec.catalog && Array.isArray(rec.catalog.models) ? rec.catalog.models : []
+    const rows = rec?.scope === wbCatalogScope(rawAccounts, siteId) && Array.isArray(rec.catalog?.models) ? rec.catalog.models : []
     const map = {}
     for (const row of rows) if (row && row.id) map[row.id] = row.title || row.name || row.id
     quotaNames[siteId] = map
@@ -164,7 +164,7 @@ async function wbBuildSnapshot() {
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
   const job = wbPublicJob(wbJob || savedJob)
-  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
+  const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now, rawAccounts))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
   const workbuddyStatus = await wbWorkBuddyStatus()
@@ -309,18 +309,30 @@ async function wbHandleUiMessage(message, frame) {
     return await reply({ type: 'live', rows: [], creditUsage: wbCreditPublic(), usage: wbUsageReport(wbCreditPublic(), wbLiveAccountsCache), liveLimit: wbLiveLimit() })
   }
 
-  if (type === 'login.start') {
-    const { login, opened } = await wbLoginStart(msg.site, wbLoginTarget(msg))
-    await reply({ type: 'login.started', login: wbPublicLogin(login), opened: opened })
-    return await snapReply()
-  }
-
-  if (type === 'login.open') {
-    const login = await wbLoadLogin(msg.id, true)
-    if (!login) return await reply({ type: 'error', message: '登录已结束，请重新开始添加账号' })
-    if (Date.now() >= login.expiresAt) return await reply({ type: 'error', message: '登录已超时，请重新开始添加账号' })
+  if (['login.start', 'login.open', 'login.copy', 'login.link'].includes(type)) {
+    // A view-wide fallback would send the authorization page to other frames.
+    if (typeof frame !== 'string' || !frame.trim() || 'url' in msg || 'authUrl' in msg) {
+      return await reply({ type: 'error', message: '请从 WorkBuddy 账号面板发起登录' })
+    }
+    const privateReply = async payload => {
+      try {
+        await kettu.call('ui.postMessage', { ...payload, ...(requestId === undefined ? {} : { requestId }) }, { view: 'panel', frame })
+      } catch (e) { throw wbErr('无法回复当前登录面板，请重新打开面板') }
+    }
+    if (type === 'login.start') {
+      const { login, opened, copied } = await wbLoginStart(msg.site, wbLoginTarget(msg))
+      const current = login && await wbLoginForPanel(login.id, login)
+      if (current) await privateReply({ type: 'login.started', login: { ...wbPublicLogin(current), url: current.url }, opened, copied })
+      else await privateReply({ type: 'login.gone' })
+      return await snapReply()
+    }
+    const id = msg.id
+    if (typeof id !== 'string' || !WB_LOGIN_ID.test(id)) return await reply({ type: 'error', message: '登录请求无效' })
+    if (type === 'login.copy') return await privateReply({ type: 'login.copied', id, copied: await wbCopyLoginLink(id) })
+    const login = await wbLoginForPanel(id)
+    if (type === 'login.link') return await privateReply({ type, id, url: login?.url || '' })
+    if (!login) return await reply({ type: 'error', message: '登录已过期或结束，请重新登录' })
     try {
-      await wbCheckLoginAccount(login)
       if (await kettu.call('system.open', login.url) === false) throw wbErr('无法打开浏览器')
     } catch (e) {
       return await reply({ type: 'error', message: '无法打开浏览器，请重试登录' })
@@ -345,7 +357,6 @@ async function wbHandleUiMessage(message, frame) {
     } catch (e) {
       const text = wbScrubText((e && (e.said || e.message)) || String(e), null)
       const dropped = wbDropped(e)
-      if (!dropped) await wbRemoveLogin(login.id)
       await wbLog('登录失败：' + text, 'error')
       await reply({ type: 'login.error', id: login.id, message: text, retryable: dropped })
       return await snapReply()
@@ -380,6 +391,19 @@ async function wbHandleUiMessage(message, frame) {
       await wbEnsureProviders(true).catch(() => {})
     }
     return await snapReply()
+  }
+
+  if (type === 'account.tags') {
+    const accounts = await wbListAccounts(true)
+    const account = accounts.find(a => a.id === msg.id)
+    if (!account) return await reply({ type: 'error', message: '账号不存在' })
+    const tags = wbAccountTags(msg.tags, accounts, true)
+    const saved = await wbUpdateAccount(account.id, latest => {
+      if (!wbSameLogin(latest, account)) return false
+      latest.tags = tags
+    })
+    if (!saved) return await reply({ type: 'error', message: '账号已变化或无法保存标签，请刷新' })
+    return await snapReply({ saved: type })
   }
 
   if (type === 'account.toggle') {
@@ -439,6 +463,14 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'workbuddyStatus.refresh') {
     await wbWorkBuddyStatus(true)
     return await snapReply({ saved: 'workbuddyStatus.refresh' })
+  }
+  if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible') {
+    try {
+      await wbRunPanelTasks(msg, reply)
+    } catch (e) {
+      return await reply({ type: 'error', message: wbScrubText(e.message) })
+    }
+    return await snapReply({ saved: type })
   }
   if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {
