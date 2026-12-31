@@ -32,19 +32,67 @@ let wbRouteData = null
 const wbRouteTurns = new Map()
 const wbChatActive = new Map()
 const wbChatSessions = new Map()
-// Refresh from the same account snapshot used for selection. A previous login's
-// slow response must not overwrite a newer session or its gateway result.
+const WB_CHAT_AFFINITY_MS = 30 * 60000
+const WB_CHAT_OWNERS = 'workbuddy-chat-owners'
+let wbOwnersLoaded = false
 let wbChatLogins = new Map()
+
+// Only salted digests, local account IDs and login times survive a restart.
+// Old transports' turn bindings can never authorize a WorkBuddy request.
+async function wbLoadChatOwners(now) {
+  if (!wbOwnersLoaded) {
+    const saved = await wbStoreGet(WB_CHAT_OWNERS, {}, true)
+    for (const [field, map] of [['turns', wbRouteTurns], ['sessions', wbChatSessions]]) {
+      for (const row of Array.isArray(saved[field]) ? saved[field].slice(-512) : []) {
+        if (!Array.isArray(row) || !/^[0-9a-f]{32}$/.test(row[0])) continue
+        const owner = row[1]
+        if (typeof owner?.id === 'string' && WB_SITE_IDS.includes(owner.site) && Number.isFinite(owner.at)) {
+          map.set(row[0], { id: owner.id, site: owner.site, loginAt: owner.loginAt || 0, at: owner.at })
+        }
+      }
+    }
+    wbOwnersLoaded = true
+  }
+  for (const map of [wbRouteTurns, wbChatSessions]) {
+    for (const [key, entry] of map) if (now - entry.at >= WB_CHAT_AFFINITY_MS) map.delete(key)
+  }
+}
+
+function wbRememberChatOwner(map, key, slot) {
+  if (!key) return
+  map.delete(key)
+  map.set(key, { id: slot.id, site: slot.site, loginAt: slot.loginAt, at: Date.now() })
+  if (map.size > 512) map.delete(map.keys().next().value)
+}
 
 function wbFinishChatSlot(live, result) {
   const slot = wbChatActive.get(live)
   if (!slot) return
   wbChatActive.delete(live)
-  if ((slot.loginAt || 0) < (wbChatLogins.get(slot.id) || 0)) return
-  if (!slot.session || result.state !== 'done' || result.stage !== 'complete' || result.status !== 200) return
-  wbChatSessions.delete(slot.session)
-  wbChatSessions.set(slot.session, { id: slot.id, at: Date.now(), loginAt: slot.loginAt })
-  if (wbChatSessions.size > 512) wbChatSessions.delete(wbChatSessions.keys().next().value)
+  if (!slot.sent || slot.loginAt !== wbChatLogins.get(slot.id)) return
+  // Retries of a submitted turn stay with its owner even on delivery failure.
+  wbRememberChatOwner(wbRouteTurns, slot.turn, slot)
+  if (result.state === 'done' && result.stage === 'complete' && result.status === 200) {
+    wbRememberChatOwner(wbChatSessions, slot.session, slot)
+  }
+  wbRouteAtomic(() => wbStoreSet(WB_CHAT_OWNERS, { turns: [...wbRouteTurns], sessions: [...wbChatSessions] })).catch(() => {})
+}
+
+function wbMatchesOwner(a, owner) {
+  return a.id === owner.id && a.site === owner.site && (a.loginAt || 0) === owner.loginAt
+}
+
+// Recheck the selected login and the user's route just before exposing a prompt.
+async function wbClaimChat(live, account) {
+  const slot = wbChatActive.get(live)
+  const [latest, prefs] = await Promise.all([wbLoadAccount(account.id, true), wbLoadPrefs(true)])
+  const p = prefs.routing
+  if (!slot || wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
+      wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
+      (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) {
+    throw wbErr('WorkBuddy 账号或路由已变化，请核对后重试', { status: 409 })
+  }
+  slot.sent = true
 }
 const wbChatHealth = new Map()
 let wbChatHealthSeeded = false
@@ -53,7 +101,7 @@ const WB_CHAT_SUCCESS_MS = 2 * 60 * 60000
 // Only completed chats establish a preference. HTML 401 stays diagnostic. Never
 // infer chat health from a catalogue, task, interrupted stream or HTTP 200 alone.
 function wbObserveChat(row) {
-  if (!row || !row.accountId || !row.model || row.diagnostic || !String(row.path).endsWith('/chat/completions')) return
+  if (!row || !row.accountId || !row.model || row.diagnostic || !/(?:chat\/completions|responses|messages)\/?$/.test(row.path)) return
   if ((row.startedAt || 0) < (wbChatLogins.get(row.accountId) || 0)) return
   const ok = row.status === 200 && row.state === 'done' && row.stage === 'complete'
   if (!ok) return
@@ -69,7 +117,7 @@ function wbObserveChat(row) {
 function wbRouteAtomic(fn) {
   const task = wbRouteQueue.then(async () => {
     if (!wbRouteData) {
-      const saved = await wbStoreGet('routing-state', {})
+      const saved = await wbStoreGet('routing-state', {}, true)
       wbRouteData = { blocks: saved.blocks || {}, cursors: {}, catalogs: saved.catalogs || {}, speed: saved.speed || {}, capAliases: saved.capAliases || {}, quotaResets: saved.quotaResets || {} }
     }
     return fn(wbRouteData)
@@ -128,9 +176,11 @@ async function wbRouteCatalog(account, models, aliasGroups) {
   if (!account || !account.id) return
   const list = Array.isArray(models) ? models : []
   return wbRouteAtomic(async (d) => {
+    const latest = await wbLoadAccount(account.id, true)
+    if (!wbSameLogin(account, latest) || !wbAccessValid(latest)) return false
     let changed = false
     if (list.length) {
-      d.catalogs[account.id] = { at: Date.now(), identity: wbIdentityOf(account), models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
+      d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
       changed = true
     }
     if (Array.isArray(aliasGroups)) {
@@ -150,6 +200,7 @@ async function wbRouteCatalog(account, models, aliasGroups) {
       } catch (e) {}
     }
     if (changed) await wbRoutePersist(d)
+    return true
   })
 }
 
@@ -231,8 +282,8 @@ function wbRouteRefusal(status, headers, text) {
   const now = Date.now(), retry = wbRouteHeader(headers, 'retry-after')
   const reset = wbRoutePickReset(parsed.ok ? parsed.value : null, now) || wbRouteResetFromText(text || '', now)
   const until = (retry && Number.isFinite(Number(retry)) ? now + Math.max(0, Number(retry)) * 1000 : wbRouteReset(retry, now)) || reset
+  if (status >= 400 && wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
   if (status === 401) {
-    if (wbRevokedResponse(headers, text)) return { reason: 'revoked', until: 0, scope: 'account', safe: false, revoked: true }
     if (retry && until > now) return { reason: 'rate-limit', until, scope: 'model', safe: false }
     if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
     return null
@@ -675,9 +726,9 @@ async function wbQuotaUsageSnapshot(accounts, required) {
 async function wbRouteBlock(account, model, refusal, kind) {
   if (!refusal) return
   // A revoked sign-in stays off for routing (persisted in prefs) until the user signs in again.
-  if (refusal.reason === 'revoked' && account && account.id) {
-    await wbRouteSetAutoDisabled(account.id, true, 'revoked')
-    await wbNoteAccountError(account, wbErr('登录被 WorkBuddy 撤销', { status: 401, signInGone: true })).catch(() => {})
+  if (refusal.reason === 'revoked') {
+    await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
+    return
   }
   return wbRouteAtomic(async (d) => {
     const aliases = d.capAliases && typeof d.capAliases === 'object' ? d.capAliases : {}
@@ -713,19 +764,20 @@ function wbRevokedReason(text) {
  * with an `autoDisabled` flag; `disabled = false` restores routing only when that flag is set
  * (a manual off switch is never turned back on by signing in).
  */
-async function wbRouteSetAutoDisabled(accountId, disabled, reason) {
+async function wbRouteSetAutoDisabled(accountId, disabled, reason, expected) {
   if (!accountId) return false
   let changed = false
-  await wbSavePrefs((current) => {
+  await wbSavePrefs(async current => {
+    if (expected && !wbSameLogin(expected, await wbLoadAccount(accountId, true))) return null
     const routing = wbRoutePrefs(current.routing)
     const prev = routing.accounts[accountId] || { enabled: true, order: 0, weight: 1 }
     if (disabled) {
       // Already off (either auto-disabled earlier or manually switched off): leave the flag as it is.
-      if (prev.enabled === false) return { routing: routing }
+      if (prev.enabled === false) return null
       routing.accounts[accountId] = Object.assign({}, prev, { enabled: false, autoDisabled: true, autoDisabledReason: String(reason || 'revoked').slice(0, 120), autoDisabledAt: Date.now() })
       changed = true
     } else {
-      if (prev.autoDisabled !== true) return { routing: routing }
+      if (prev.autoDisabled !== true) return null
       const next = Object.assign({}, prev, { enabled: true })
       delete next.autoDisabled
       delete next.autoDisabledReason
@@ -747,7 +799,6 @@ const WB_ROUTE_REASON_LABELS = {
   'model-quota-reserve': '模型额度预留（剩 5%）',
   'model-offline': '模型已下线',
   authentication: '登录凭证失效',
-  'chat-gateway': '聊天网关暂时拒绝此模型',
   revoked: '会话已吊销',
   restricted: '账号受限',
   'quota-state-capacity': '额度状态容量上限',
@@ -769,7 +820,7 @@ function wbRouteActiveBlocks(routingState, accounts, now) {
       const cut = key.indexOf('|')
       if (cut < 0 || key.slice(0, cut) !== a.id) continue
       const b = blocks[key]
-      if (!b || typeof b !== 'object') continue
+      if (!b || typeof b !== 'object' || b.reason === 'chat-gateway') continue
       const model = key.slice(cut + 1)
       if (b.until && now >= b.until) continue
       if ((a.loginAt || 0) > (b.loginAt || 0)) continue
@@ -814,7 +865,7 @@ function wbRouteCheckBlocked(d, a, model, now) {
     if (!b) continue
     const balance = a.credits || {}
     const recovered = b.reason === 'balance-exhausted' && balance.at > b.balanceAt && balance.at >= b.at && balance.total > 0
-    if ((b.until && now >= b.until) || recovered || (a.loginAt || 0) > (b.loginAt || 0)) { delete d.blocks[key]; changed = true; continue }
+    if (b.reason === 'chat-gateway' || (b.until && now >= b.until) || recovered || (a.loginAt || 0) > (b.loginAt || 0)) { delete d.blocks[key]; changed = true; continue }
     return { block: b, changed: changed }
   }
   return { block: null, changed: changed }
@@ -872,12 +923,12 @@ async function wbNormalizeRevokedAccounts() {
   try {
     const accounts = await wbListAccounts()
     for (const a of accounts) {
-      if (!a || !a.expired) continue
+      if (!wbWorkBuddyGrant(a) || !a.expired) continue
       if (!wbRevokedReason(String(a.expiredReason || '') + ' ' + String(a.lastError || ''))) continue
       const prefs = await wbLoadPrefs()
       const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
       if (opt && opt.enabled === false && opt.autoDisabled === true) continue
-      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked')
+      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked', a)
     }
   } catch (e) {
     console.error('normalize revoked accounts: ' + (e && e.message))
@@ -895,7 +946,7 @@ function wbChatModelLike(model) {
 }
 
 function wbRouteDefaultSite(all, p) {
-  return all.some((a) => a.site === 'workbuddy' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && !a.expired && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && !a.expired) ? 'workbuddy' : 'workbuddy-ai'
+  return all.some((a) => a.site === 'workbuddy' && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy' : all.some((a) => a.site === 'workbuddy-ai' && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)) ? 'workbuddy-ai' : all.some((a) => a.site === 'workbuddy' && wbCanAuthorize(a)) ? 'workbuddy' : 'workbuddy-ai'
 }
 
 async function wbRouteSelect(body, path, tried, turnKey, opts) {
@@ -905,7 +956,7 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
   // plain video model ids) are not chat models: they skip the chat catalogue checks.
   const synthetic = options.ignoreCatalog === true || !wbChatModelLike(picked.model)
   return wbRouteAtomic(async (d) => {
-    const [all, prefs] = await Promise.all([wbListAccounts(), wbLoadPrefs()])
+    const [all, prefs] = await Promise.all([wbListAccounts(true), wbLoadPrefs(true)])
     if (options.chat) {
       wbChatLogins = new Map(all.map(a => [a.id, a.loginAt || 0]))
       if (!wbChatHealthSeeded) {
@@ -915,16 +966,24 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       }
     }
     const p = prefs.routing, now = Date.now()
-    // An unqualified model resolves its build once; subsequent attempts pass an explicit build.
-    const site = picked.siteId || wbRouteDefaultSite(all, p)
-    const model = picked.model, pool = all.filter((a) => a.site === site), candidates = [], skips = []
-    const smartChat = options.chat && p.mode === 'smart'
+    // A retry, tool result or continuation belongs to one login, independent
+    // of routing mode, model, or the chat API used for the next message.
+    const session = options.conversation
     const busy = new Map()
-    if (smartChat) {
-      // Re-selection after a safe quota refusal releases only this request's slot.
+    if (options.chat) {
+      await wbLoadChatOwners(now)
       wbChatActive.delete(options.live)
       for (const slot of wbChatActive.values()) busy.set(slot.id, (busy.get(slot.id) || 0) + 1)
     }
+    const active = [...wbChatActive.values()]
+    let retry = turnKey && (wbRouteTurns.get(turnKey) || active.find(s => s.turn === turnKey))
+    // A standalone first message may be reused after an explicit re-login.
+    if (retry && !options.continuation && wbChatLogins.get(retry.id) > retry.loginAt) retry = null
+    const bound = options.continuation && session && (wbChatSessions.get(session) || active.find(s => s.session === session))
+    const owner = retry || bound
+    const site = picked.siteId || owner?.site || wbRouteDefaultSite(all, p)
+    const model = picked.model, pool = all.filter(a => a.site === site), candidates = [], skips = []
+    const smartChat = options.chat && p.mode === 'smart'
     let next = 0, routeDirty = false
     // Per-model quota reserve: if local usage reached 95% of a measured model window, keep the
     // last 5% by resting that model on that account until the window resets (persisted block).
@@ -934,7 +993,9 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     for (const a of pool) {
       const opt = p.accounts[a.id] || { enabled: true, order: 0, weight: 1 }
       const cat = d.catalogs[a.id]
-      const known = !synthetic && cat && cat.identity === wbIdentityOf(a) && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
+      const current = cat && ((cat.site === a.site && cat.loginAt === (a.loginAt || 0)) ||
+        (!a.source && cat.identity === 'desktop' && cat.at >= (a.loginAt || 0)))
+      const known = !synthetic && current && now - cat.at < WB_CATALOG_TTL_MS ? cat.models : null
       const row = known && known.find((m) => m.id === model)
       // Only real catalogue facts: context window from /v3/config; no user supplied values.
       const capacity = synthetic ? 0 : (row && row.contextWindow) || 0
@@ -942,10 +1003,18 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
       if (checked.changed) routeDirty = true
       const block = checked.block
       const balance = a.credits && Number.isFinite(a.credits.total) ? a.credits.total : null
-      // API-key accounts have no known balance and no chat catalogue.
-      const keyAccount = wbIsKeyAccount(a)
-      // An explicit reset lifts a quota block even when the previous balance snapshot was zero.
-      const reason = a.expired ? 'expired' : !opt.enabled ? 'disabled' : block ? block.reason : tried.has(a.id) ? 'already-attempted' : !synthetic && !keyAccount && balance !== null && balance <= 0 ? 'balance-empty' : balance !== null && balance < WB_BALANCE_RESERVE ? 'balance-reserve' : !synthetic && known && !row ? 'model-unavailable' : capacity && capacity < needed ? 'context-too-small' : p.mode === 'manual' && a.id !== p.manual[site] ? 'manual-other' : ''
+      let reason = ''
+      if (!wbCanAuthorize(a)) reason = 'expired'
+      else if (wbAuthPaused(a)) reason = 'authentication'
+      else if (!opt.enabled) reason = 'disabled'
+      else if (block) reason = block.reason
+      else if (tried.has(a.id)) reason = 'already-attempted'
+      else if (!synthetic && balance !== null && balance <= 0) reason = 'balance-empty'
+      else if (balance !== null && balance < WB_BALANCE_RESERVE) reason = 'balance-reserve'
+      else if (known && !row) reason = 'model-unavailable'
+      else if (wbChatUnsupported(row, options)) reason = 'unsupported-content'
+      else if (capacity && capacity < needed) reason = 'context-too-small'
+      else if (p.mode === 'manual' && a.id !== p.manual[site]) reason = 'manual-other'
       if (reason) {
         skips.push({ account: a.name || a.id, reason, until: block ? block.until : 0 })
         if (block && block.until && (!next || block.until < next)) next = block.until
@@ -975,17 +1044,14 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     const order = (a, b) => a.opt.order - b.opt.order || pool.indexOf(a.a) - pool.indexOf(b.a)
     const smart = (a, b) => asc(a.expiry || null, b.expiry || null) || order(a, b)
     candidates.sort(order)
-    for (const [k, v] of wbRouteTurns) if (now - v.at > 30 * 60000) wbRouteTurns.delete(k)
-    const stickyKey = key + '|' + turnKey
-    const sticky = turnKey && wbRouteTurns.get(stickyKey)
-    const session = smartChat && options.conversation && key + '|' + options.conversation
-    const bound = session && options.continuation && wbChatSessions.get(session)
-    // A client's retry of the refused turn must not transfer its payload to a peer.
-    let chosen = sticky && candidates.find((c) => c.a.id === sticky.id)
-    if (chosen) trace.reason = 'same-turn'
-    if (!chosen && bound && now - bound.at < 30 * 60000) {
-      chosen = candidates.find(c => c.a.id === bound.id && c.a.loginAt === bound.loginAt)
-      if (chosen) trace.reason = 'same-session'
+    let chosen
+    if (owner) {
+      chosen = candidates.find(c => (!retry || wbMatchesOwner(c.a, retry)) && (!bound || wbMatchesOwner(c.a, bound)))
+      if (!chosen) {
+        trace.reason = 'session-unavailable'
+        return { siteId: site, model, trace, conflict: true, error: '原会话的 WorkBuddy 账号不可用，请恢复原账号或新建会话' }
+      }
+      trace.reason = retry ? 'same-turn' : 'same-session'
     }
     if (!chosen && ['drain', 'pace-drain'].includes(p.mode)) chosen = candidates.find((c) => c.a.id === cursor.current)
     if (chosen && !trace.reason) trace.reason = 'continue-until-unavailable'
@@ -1029,8 +1095,9 @@ async function wbRouteSelect(body, path, tried, turnKey, opts) {
     if (dimension && candidates.every((c) => c[dimension] === null || c[dimension] === undefined || (['expiry', 'capacity', 'freeUntil'].includes(dimension) && !c[dimension]) || (dimension === 'free' && !c.hasFree))) trace.note = 'insufficient-data'
     else if (dimension && candidates.length > 1 && candidates.every((c) => c[dimension] === candidates[0][dimension])) trace.note = 'same-model-no-difference'
     cursor.current = chosen.a.id
-    if (smartChat && options.live?.state === 'running') wbChatActive.set(options.live, { id: chosen.a.id, session, loginAt: chosen.a.loginAt })
-    if (turnKey) { wbRouteTurns.delete(stickyKey); wbRouteTurns.set(stickyKey, { id: chosen.a.id, at: now }); while (wbRouteTurns.size > 512) wbRouteTurns.delete(wbRouteTurns.keys().next().value) }
+    if (options.chat && options.live?.state === 'running') {
+      wbChatActive.set(options.live, { id: chosen.a.id, site, turn: turnKey, session, loginAt: chosen.a.loginAt || 0, sent: false })
+    }
     while (Object.keys(d.cursors).length > 256) delete d.cursors[Object.keys(d.cursors)[0]]
     return { account: chosen.a, siteId: site, model, trace }
   })

@@ -280,7 +280,7 @@ test('tier 2 degradation: when native.start fails (no program / older Kettu) LAN
   const [ans] = await p.emit('network.request', { id: 'deg-1', listener: 'WorkBuddy models', method: 'GET', path: '/v1/models' })
   assert.equal(ans.status, 200)
   await p.sendFromPanel({ type: 'access.detect' }, (m) => m.type === 'toast' && /未读到局域网 IP/.test(m.message || ''))
-  await p.sendFromPanel({ type: 'account.importPath', path: 'C:/tmp/x.json' }, (m) => m.type === 'error' && /无法读取账号文件/.test(m.message || ''))
+  assert.equal(snap.data.workbuddyStatus.nativeLoginSupported, false)
 })
 
 test('tier 2 degradation: the harness hook nativeUnavailable skips native.start entirely', async () => {
@@ -306,26 +306,16 @@ test('silent companion: runs but never says hello -> degrades and is not started
   assert.equal(native.starts, starts, 'silent companion is not started again in a loop')
 })
 
-test('importPath: the companion reads a local account export file; tokens never reach logs or messages', async () => {
+test('obsolete file-login messages do not read any file through the companion', async () => {
   const native = fakeNative()
-  const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1LTEifQ.sig'
-  const exportText = JSON.stringify({ accounts: [{ site: 'workbuddy', name: 'NAS账号', uid: 'u-2001', access: jwt, refresh: 'refresh-secret-value-123456', expires: Date.now() + 86400000 }] })
-  native.importResult = { path: 'C:/fixtures/wb-accounts.json', name: 'wb-accounts.json', size: exportText.length, text: exportText }
   const { p } = await boot({ native })
-  const reply = await p.sendFromPanel({ type: 'account.importPath', path: 'C:/fixtures/wb-accounts.json' }, (m) => m.type === 'toast' && m.tone === 'ok')
-  assert.match(reply.message, /导入/)
-  assert.equal(native.importCalls.length, 1)
-  assert.equal(native.importCalls[0].path, 'C:/fixtures/wb-accounts.json')
-  assert.equal(native.importCalls[0].maxBytes, 2 * 1024 * 1024)
-  const accounts = await p.exports.accounts()
-  assert.match(accounts, /NAS账号/)
-  assert.ok(!accounts.includes(jwt), 'tokens never in tool output')
-  const logs = JSON.stringify(p.store.get('log') || [])
-  assert.ok(!logs.includes(jwt) && !logs.includes('refresh-secret-value-123456'), 'tokens never in logs')
-  const posted = JSON.stringify(p.posted.map((x) => x.message))
-  assert.ok(!posted.includes(jwt), 'tokens never in panel messages')
-  const err = await p.sendFromPanel({ type: 'account.importPath', path: '' }, (m) => m.type === 'error')
-  assert.match(err.message, /请选择/)
+  const ids = p.store.get('account-index')
+  for (const path of ['C:/fixtures/wb-accounts.json', '']) {
+    const reply = await p.sendFromPanel({ type: 'account.importPath', path }, m => m.type === 'error')
+    assert.match(reply.message, /未知操作/)
+  }
+  assert.equal(native.importCalls.length, 0)
+  assert.deepEqual(p.store.get('account-index'), ids)
 })
 
 test('status output mentions the auto-detected LAN IP and fixed address when LAN access is on', async () => {

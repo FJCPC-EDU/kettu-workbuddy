@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadPlugin, makeAccount, storageWithAccounts, apiResponse, fakeJwt } from './helpers.mjs'
+import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
 
 const now = Date.now(), hour = 3600000
 const accounts = [0, 1, 2].map(i => makeAccount({ id: 'a' + i, uid: 'u' + i, name: 'Account ' + i, access: 'secret-access-' + i, refresh: 'secret-refresh-' + i, expires: now + 86400000 }))
@@ -242,7 +242,7 @@ test('missing facts stay unknown, a real catalogue rate zero is free, catalogue 
   assert.equal((await live(p))[0].routing.note || '', '', 'a real catalogue rate zero is data, not missing')
 })
 
-test('drain does not return to the first account when it recovers; rotate keeps tool results but advances new turns', async () => {
+test('drain respects recovery and rotate keeps tool results and continuation on their owner', async () => {
   const p = await boot('drain')
   await send(p, 'first')
   const a = p.store.get('account:a0'); p.store.set('account:a0', { ...a, credits: { total: 0, at: now } })
@@ -255,7 +255,8 @@ test('drain does not return to the first account when it recovers; rotate keeps 
   await send(q, 'anchor', { messages: first })
   await send(q, 'tool', { messages: [...first, { role: 'assistant', content: '', tool_calls: [{ id: 'c', type: 'function', function: { name: 't', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'c', content: 'private result' }] })
   await send(q, 'next', { messages: [...first, { role: 'assistant', content: 'done' }, { role: 'user', content: 'next turn' }] })
-  assert.deepEqual(users(q), ['u0', 'u0', 'u1'])
+  await send(q, 'new-independent')
+  assert.deepEqual(users(q), ['u0', 'u0', 'u0', 'u1'])
 })
 
 test('429 selects the next account once and a later request skips its persisted cooldown; no cross-build fallback', async () => {
@@ -496,22 +497,31 @@ test('same-turn optional config 401 cannot spend a refresh token or drain four a
   assert.equal(new Set(users(p)).size, 1)
 })
 
-test('explicit config revocation survives a generic route error and identical import; fresh credentials restore chat', async () => {
+async function authorize(p, site) {
+  const start = await p.sendFromPanel({ type: 'login.start', site }, m => m.type === 'login.started')
+  await p.sendFromPanel({ type: 'login.poll', id: start.login.id }, m => m.type === 'login.done')
+}
+
+test('only a new WorkBuddy browser grant restores a revoked account', async () => {
   const a = accounts[0]
   let refused = true
-  const p = await boot('smart', { fetch: async url => refused && url.endsWith('/v3/config') ? revoked : apiResponse({}) }, [a])
+  const p = await boot('smart', { fetch: async url => {
+    if (url.includes('/auth/state')) return apiResponse({ state: 'pending', authUrl: 'https://copilot.tencent.com/login' })
+    if (url.includes('/auth/token?')) return apiResponse({ accessToken: 'replacement-access-token', expiresIn: 3600 })
+    if (url.includes('/login/account')) return apiResponse({ uid: a.uid, type: 'personal' })
+    return refused && url.endsWith('/v3/config') ? revoked : apiResponse({})
+  } }, [a])
   const stored = () => p.store.get('account:' + a.id)
   const routing = () => p.store.get('prefs').routing.accounts[a.id]
-  const reimport = async data => p.sendFromPanel({ type: 'account.import', kind: 'file', text: JSON.stringify(data) }, m => m.type === 'snapshot' && m.saved === 'account.import')
   assert.equal((await send(p, 'gone')).status, 401)
   assert.equal(users(p).length, 0)
   assert.match(stored().expiredReason, /invalid_grant/)
   assert.equal(routing().autoDisabled, true)
-  await reimport(a)
+  await p.sendFromPanel({ type: 'account.import', text: JSON.stringify(a) }, m => m.type === 'error')
   assert.equal(stored().expired, true)
   assert.equal(routing().autoDisabled, true)
   refused = false
-  await reimport({ uid: a.uid, site: a.site, access: 'replacement-access-token' })
+  await authorize(p, a.site)
   assert.equal(stored().refresh, '')
   assert.equal(stored().refreshExpiresAt, 0)
   assert.equal(stored().expired, false)
@@ -540,23 +550,28 @@ test('chat challenge still renews once after optional config challenge and prese
   assert.equal(p.store.get('account:a0').refresh, 'rotated-refresh-token')
 })
 
-test('a late revoked response cannot disable an imported refresh rotation with unchanged access', async () => {
+test('late revocation cannot disable a new browser login with unchanged access', async () => {
   let release
   const a = { ...accounts[0], accessIssuedAt: now }
   const p = await boot('smart', {
-    fetch: async url => url.endsWith('/auth/token/refresh') ? new Promise(resolve => { release = resolve }) : apiResponse({}),
+    timeoutCap: 200,
+    fetch: async url => {
+      if (url.includes('/auth/state')) return apiResponse({ state: 'pending', authUrl: 'https://copilot.tencent.com/login' })
+      if (url.includes('/auth/token?')) return apiResponse({ accessToken: a.access, refreshToken: 'replacement-refresh-token', expiresIn: 3600 })
+      if (url.includes('/login/account')) return apiResponse({ uid: a.uid, type: 'personal' })
+      return url.endsWith('/auth/token/refresh') ? new Promise(resolve => { release = resolve }) : apiResponse({})
+    },
     open: async () => release ? { status: 200, handle: 'up' } : { ...challenge, handle: 'denied' },
     read: async handle => ({ data: handle === 'denied' ? '{}' : sse({}), done: true })
   }, [a])
   const pending = send(p, 'rotate')
   await p.waitFor(() => release)
-  const reimport = data => p.sendFromPanel({ type: 'account.import', kind: 'file', text: JSON.stringify(data) }, m => m.type === 'snapshot' && m.saved === 'account.import')
-  await reimport({ ...a, refresh: 'replacement-refresh-token' })
+  const replacement = authorize(p, a.site)
+  await p.waitFor(() => p.store.get('account:a0').refresh === 'replacement-refresh-token')
   release(revoked)
+  await replacement
   assert.equal((await pending).status, 401, 'unchanged access cannot recover this request')
   assert.equal(users(p).length, 1)
-  const sec = Math.floor(now / 1000)
-  await reimport({ ...a, access: fakeJwt({ iat: sec - 600, exp: sec + 3600 }) })
   const stored = p.store.get('account:a0')
   assert.equal(stored.refresh, 'replacement-refresh-token')
   assert.equal(stored.expired, false)
@@ -631,7 +646,7 @@ test('a saved HTML 401 never blocks chat after restart', async () => {
   assert.deepEqual(users(p), ['u0'])
 })
 
-test('two long-lived logins keep their credentials across 105 minutes, device renewal and restart', async () => {
+test('two long-lived logins ignore stale device push data across 105 minutes and restart', async () => {
   const day = 24 * hour
   const pair = accounts.slice(0, 2).map(a => ({ ...a, loginAt: now, accessIssuedAt: now, accessLifeMs: 28 * day, expires: now + 28 * day }))
   const device = (at, token) => ({ global: { token, at, expiresAt: at + 14 * 60000 } })
@@ -641,7 +656,7 @@ test('two long-lived logins keep their credentials across 105 minutes, device re
     assert.ok(owner)
     return apiResponse({ accessToken: owner.access + '-new', refreshToken: owner.refresh + '-new', expiresIn: 28 * 86400 })
   } }, pair)
-  const exercise = async (p, tag, proof, suffix = '') => {
+  const exercise = async (p, tag, suffix = '') => {
     const before = p.requests.length
     const replies = await Promise.all(pair.map(a => send(p, tag + a.id)))
     assert.deepEqual(replies.map(r => r.status), [200, 200])
@@ -651,21 +666,21 @@ test('two long-lived logins keep their credentials across 105 minutes, device re
     for (const a of pair) {
       const h = headers.find(h => h['X-User-Id'] === a.uid)
       assert.equal(h?.Authorization, 'Bearer ' + a.access + suffix)
-      assert.equal(h['X-Device-Token'], proof)
+      assert.equal(h['X-Device-Token'], undefined)
     }
   }
   const p = await start(now, { ...storageWithAccounts(pair), 'device-tokens': device(now, 'device-before') })
-  await exercise(p, 'first', 'device-before')
+  await exercise(p, 'first')
   p.clock.now += 105 * 60000
   p.store.set('device-tokens', device(p.clock.now, 'device-after'))
-  await exercise(p, 'later', 'device-after')
+  await exercise(p, 'later')
   assert.equal(p.requests.filter(r => r.url.endsWith('/auth/token/refresh')).length, 0)
   const q = await start(p.clock.now, Object.fromEntries(p.store))
-  await exercise(q, 'restart', 'device-after')
+  await exercise(q, 'restart')
   q.clock.now = now + day + 1
   q.store.set('device-tokens', device(q.clock.now, 'device-next-day'))
   await q.emit('background.wake')
   assert.equal(q.requests.filter(r => r.url.endsWith('/auth/token/refresh')).length, 2)
   for (const a of pair) assert.equal(q.store.get('account:' + a.id).refresh, a.refresh + '-new')
-  await exercise(q, 'renewed', 'device-next-day', '-new')
+  await exercise(q, 'renewed', '-new')
 })

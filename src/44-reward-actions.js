@@ -74,8 +74,8 @@ async function wbRewardExecute(a, row, section, source, day, result) {
   if (section === 'travel' && row.sections.box) row.sections.box.blocked = true
   fresh.pending.push(item)
   wbRewardMarkPending(fresh)
-  await wbTaskSave(a.id, row)
-  const account = await wbTaskAccount(a.id)
+  await wbTaskSave(a, row)
+  const account = await wbTaskAccount(a)
   let data, failure
   try {
     data = await wbRequest(account, 'POST', path, { ...WB_TASK_WRITE, base, body })
@@ -86,7 +86,7 @@ async function wbRewardExecute(a, row, section, source, day, result) {
     if ([400, 401, 403, 409, 429].includes(e.status)) fresh.pending.pop()
   }
   if (failure && wbTaskStop(failure)) {
-    await wbTaskSave(a.id, row)
+    await wbTaskSave(a, row)
     throw failure
   }
   await wbRewardGap()

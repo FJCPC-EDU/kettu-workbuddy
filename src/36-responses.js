@@ -3,6 +3,18 @@
 
 const WB_RESPONSES_SSE = { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }
 
+function wbResponsesContent(value, allowImages) {
+  if (typeof value === 'string') return value
+  if (!Array.isArray(value) || !value.length) wbInvalidContent('Invalid Responses content')
+  const parts = value.map(p => {
+    if (typeof p === 'string') return { type: 'text', text: p }
+    if (['input_text', 'output_text', 'text'].includes(p?.type) && typeof p.text === 'string') return { type: 'text', text: p.text }
+    if (allowImages && ['input_image', 'image_url'].includes(p?.type)) return wbInlineImage(p)
+    wbInvalidContent('Unsupported Responses content')
+  })
+  return parts.every(p => p.type === 'text') ? parts.map(p => p.text).join('') : parts
+}
+
 function wbResponsesToChat(body) {
   const invalid = (message) => { throw wbErr(message, { status: 400 }) }
   if (!body || typeof body.model !== 'string' || !body.model.trim()) invalid('model is required')
@@ -35,8 +47,8 @@ function wbResponsesToChat(body) {
     }
     if (type === 'function_call_output') {
       calls = null
-      if (typeof item.output !== 'string' || !pending.delete(item.call_id)) invalid('function_call_output must be text and match a pending call_id')
-      messages.push({ role: 'tool', tool_call_id: item.call_id, content: item.output })
+      if (!pending.delete(item.call_id)) invalid('function_call_output must match a pending call_id')
+      messages.push({ role: 'tool', tool_call_id: item.call_id, content: wbResponsesContent(item.output, true) })
       continue
     }
     if (type !== 'message') invalid('Unsupported Responses input item type')
@@ -44,17 +56,7 @@ function wbResponsesToChat(body) {
     const role = item.role === 'developer' ? 'system' : item.role
     const sameAssistant = calls && role === 'assistant'
     if (pending.size && !sameAssistant) invalid('Provide results for all pending function calls before another message')
-    let content = item.content
-    if (Array.isArray(content) && content.length) {
-      const parts = content.map((p) => {
-        if (typeof p === 'string') return { type: 'text', text: p }
-        if (p && ['input_text', 'output_text', 'text'].includes(p.type) && typeof p.text === 'string') return { type: 'text', text: p.text }
-        const url = p && (p.type === 'input_image' ? p.image_url : p.type === 'image_url' ? (typeof p.image_url === 'string' ? p.image_url : p.image_url?.url) : null)
-        if (role === 'user' && typeof url === 'string' && url) return { type: 'image_url', image_url: { url, ...(typeof p.detail === 'string' ? { detail: p.detail } : {}) } }
-        return invalid('Unsupported Responses message content')
-      })
-      content = parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('') : parts
-    } else if (typeof content !== 'string') invalid('Message content must be text or supported content parts')
+    const content = wbResponsesContent(item.content, role === 'user')
     if (sameAssistant) {
       const last = messages[messages.length - 1]
       last.content = (last.content || '') + content
@@ -64,7 +66,7 @@ function wbResponsesToChat(body) {
     }
   }
   if (pending.size) invalid('Provide function_call_output for every pending call_id')
-  const chat = { model: body.model, messages, stream: body.stream === true }
+  const chat = { model: body.model, messages, stream: body.stream === true, conversation_id: body.conversation_id, reasoning: body.reasoning }
   for (const [key, dst] of [['max_output_tokens', 'max_tokens'], ['temperature', 'temperature'], ['top_p', 'top_p']]) if (typeof body[key] === 'number') chat[dst] = body[key]
   if (body.tools !== undefined && body.tools !== null) {
     if (!Array.isArray(body.tools)) invalid('tools must be an array')
@@ -77,7 +79,9 @@ function wbResponsesToChat(body) {
   }
   if (body.tool_choice != null) {
     if (['auto', 'none', 'required'].includes(body.tool_choice)) chat.tool_choice = body.tool_choice
-    else if (body.tool_choice.type === 'function') invalid('Named function tool_choice is not supported by the WorkBuddy Responses bridge; use auto, none, or required')
+    else if (body.tool_choice.type === 'function' && typeof body.tool_choice.name === 'string') {
+      chat.tool_choice = { type: 'function', function: { name: body.tool_choice.name } }
+    }
     else invalid('Unsupported Responses tool_choice')
   }
   if (typeof body.parallel_tool_calls === 'boolean') chat.parallel_tool_calls = body.parallel_tool_calls
@@ -94,7 +98,7 @@ function wbResponsesFailure(answer) {
   return wbResponsesFrame('error', { sequence_number: 0, code: String(error?.code || 'server_error'), message: error?.message || 'WorkBuddy request failed', param: error?.param ?? null })
 }
 
-function wbResponsesOutput(model, messageId, streaming, names) {
+function wbResponsesOutput(model, messageId, streaming) {
   const root = 'resp_' + messageId
   const output = [], tools = new Map()
   const resp = { id: root, object: 'response', created_at: Math.floor(Date.now() / 1000), status: 'in_progress', model, output: [], output_text: '', usage: null, error: null }
@@ -117,7 +121,7 @@ function wbResponsesOutput(model, messageId, streaming, names) {
     row.started = true
     // Reserve the index when the item can be announced, not on its first fragment.
     add(row, 'fc_')
-    row.item.name = names.get(row.name) || row.name
+    row.item.name = row.name
     return event('response.output_item.added', { output_index: row.index, item: row.item })
   }
   const chunk = (packet) => {
@@ -180,7 +184,6 @@ function wbResponsesOutput(model, messageId, streaming, names) {
         frames += event('response.function_call_arguments.done', { item_id: item.id, output_index: row.index, name: item.name, arguments: item.arguments })
       } else {
         const part = item.content[0]
-        if (!streaming) part.text = wbUnsaid(part.text)
         frames += event('response.output_text.done', { item_id: item.id, output_index: row.index, content_index: 0, text: part.text })
         frames += event('response.content_part.done', { item_id: item.id, output_index: row.index, content_index: 0, part })
         resp.output_text = part.text

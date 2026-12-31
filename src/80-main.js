@@ -104,7 +104,7 @@ function wbBuildStatusView(snap, locale) {
   let credits = 0
   let knownCredits = false
   for (const a of accounts) {
-    if (!a.credits || !Number.isFinite(Number(a.credits.total))) continue
+    if (a.expired || !a.credits || !Number.isFinite(Number(a.credits.total))) continue
     credits += Number(a.credits.total)
     knownCredits = true
   }
@@ -233,7 +233,7 @@ async function wbStatusSlotItem(request) {
     if (prefs.statusbarPin === false) return null
     const [accounts, credit] = await Promise.all([wbListAccounts(), wbCreditTodayLight()])
     if (!accounts.length) return null
-    const leftValue = wbStatusSlotCredits(accounts)
+    const leftValue = wbStatusSlotCredits(accounts.filter(wbAccessValid))
     const left = leftValue === null ? '—' : String(leftValue)
     const used = String(Math.round((Number(credit && credit.total) || 0) * 100) / 100)
     // Kettu draws one tone per row and only colours `value` and the icon, so `tone: 'success'`
@@ -333,7 +333,6 @@ kettu.on('ui.message', async ({ view, message, frame }) => {
 kettu.on('background.wake', async () => {
   try {
     await wbTick()
-    wbAutoDeviceTokenEnsure(false).catch(() => {})
   } catch (e) {
     console.error('wake: ' + (e && e.message))
   }
@@ -386,9 +385,8 @@ function wbToolAccountsText(accounts) {
   if (!accounts.length) return '还没有登录任何 WorkBuddy 账号。请在 Kettu 左侧栏的 WorkBuddy 面板添加账号。'
   return accounts
     .map((a) => {
-      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? '已过期，需要重新登录' : '登录正常']
-      parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
-      parts.push('identity: ' + a.identity + '（' + ({ desktop: '桌面端', vscode: 'VSCode 扩展', cli: '独立 CLI' }[a.identity]) + '）')
+      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? a.expiredReason : '登录正常']
+      if (!a.expired) parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
       if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))
@@ -422,7 +420,7 @@ exports.accounts = async () => {
 
 exports.checkin = async (args) => {
   const accounts = await wbResolveAccounts({ account: args && args.account })
-  const usable = accounts.filter((a) => !a.expired && !wbIsKeyAccount(a))
+  const usable = accounts.filter((a) => wbCanAuthorize(a) && !a.enterpriseId)
   if (!usable.length) return '没有可签到的 WorkBuddy 账号（或在查找条件下不存在）。'
   if (!wbTryJobLock()) return '已有任务正在运行，请稍后再试'
   try {
@@ -431,7 +429,7 @@ exports.checkin = async (args) => {
       const account = usable[i]
       try {
         const fresh = await wbLoadAccount(account.id)
-        if (!fresh || fresh.expired || wbIsKeyAccount(fresh)) throw wbErr('账号已移除或不可用，未执行')
+        if (!wbSameLogin(fresh, account) || !wbCanAuthorize(fresh) || fresh.enterpriseId) throw wbErr('账号已移除或不可用，未执行')
         const rec = await wbCheckin(fresh)
         // Refresh the balance, streak and check-in card right away, persisted with the account.
         await wbRefreshAfterAction(fresh)
@@ -491,17 +489,14 @@ exports.status = async () => {
 wbStoreSet('boot-version', WB_VERSION).catch(() => {})
 wbBootJobPending = wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message))).finally(() => { wbBootJobPending = null })
 wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
-// The native companion starts first so an empty new install can adopt the previous install's
-// accounts; then the listener opens, because providers.register validates its baseUrl.
-wbNativeStart()
-  .catch((e) => console.error('native boot: ' + (e && e.message)))
-  .then(() => wbForwardStart())
+// Browser authorization and the loopback listener work independently of the
+// optional companion. Register providers after Kettu assigns the listener URL.
+wbEnsureAccessKey().catch(() => console.error('access key unavailable'))
+wbForwardStart()
   .then(() => wbEnsureProviders(true).then(() => wbMcpEnsureRegistered()))
   .catch((e) => {
     console.error('boot forwarder: ' + (e && e.message))
     return wbEnsureProviders(false)
   })
-  .then(() => wbNativeRefreshNet(false))
   .then(() => wbReverseSync())
   .catch((e) => console.error('native sync: ' + (e && e.message)))
-  .then(() => wbEnsureAccessKey().catch((e) => console.error('access key: ' + (e && e.message))))

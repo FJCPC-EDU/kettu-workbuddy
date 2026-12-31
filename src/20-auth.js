@@ -37,12 +37,19 @@ async function wbHttp(url, init, account) {
     held = true
   }
   try {
+    // A queued control request may outlive its login or a token rotation.
+    if (account) {
+      const latest = await wbLoadAccount(account.id, true)
+      if (!wbSameCredentials(account, latest) || wbAuthPaused(latest) || !(gated ? wbAccessValid(latest) : wbRefreshable(latest))) {
+        throw wbErr('WorkBuddy 登录已变化，请刷新后重试', { status: 409, authChanged: true })
+      }
+    }
     let res
     try {
       res = await kettu.call('network.fetch', url, init)
     } catch (e) {
-      const msg = e && e.message ? e.message : String(e)
-      throw wbErr('网络请求失败：' + msg, { network: true })
+      // Transport errors can include the login URL or headers.
+      throw wbErr('WorkBuddy 网络请求失败，请重试', { status: 502, network: true })
     }
     return res || { status: 0, headers: {}, body: '' }
   } finally {
@@ -57,7 +64,7 @@ function wbParseEnvelope(res) {
 
 function wbDomainOf(account) {
   const site = wbSite(account && account.site)
-  return (account && account.domain) || wbHostOf(site.endpoint)
+  return wbHostOf(site.endpoint)
 }
 
 function wbEnterpriseHeaders(account) {
@@ -65,37 +72,36 @@ function wbEnterpriseHeaders(account) {
   return id ? { 'X-Enterprise-Id': id, 'X-Tenant-Id': id } : {}
 }
 
-function wbCliAgent(site) {
-  return 'WorkBuddy/' + site.app + ' ' + site.appName + '/' + site.app + ' CLI/' + site.cli
-}
-
-function wbCheckinAgent(site) {
-  const e = site.electron
-  const names = e.name.toLowerCase() === site.appName.toLowerCase() ? e.name + '/' + site.app : e.name + '/' + site.app + ' ' + site.appName + '/' + site.app
-  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' + names + ' Chrome/' + e.chrome + ' Electron/' + e.version + ' Safari/537.36'
+// The caller selects a WorkBuddy build through its official authorization path.
+// Identify the plugin honestly. Never manufacture device or application metadata.
+function wbSignedHeaders(site, account) {
+  return {
+    Authorization: 'Bearer ' + account.access,
+    'X-User-Id': account.uid,
+    'X-Domain': wbHostOf(site.endpoint),
+    'X-Product': 'SaaS',
+    'User-Agent': WB_USER_AGENT,
+    ...wbEnterpriseHeaders(account),
+  }
 }
 
 /** Calls the plugin API of a build (login, renewal). Answers {code, msg, data}. */
 async function wbPluginApi(site, method, path, opts) {
   const options = opts || {}
   const headers = Object.assign(
-    { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'WorkBuddy/' + site.app },
+    { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': WB_USER_AGENT },
     options.headers || {},
   )
   const init = { method: method, headers: headers, timeoutMs: options.timeoutMs || 20000 }
   if (options.body !== undefined) init.body = JSON.stringify(options.body)
   const res = await wbHttp(site.endpoint + path, init, options.account || null)
   const env = wbParseEnvelope(res)
-  const code = env.code !== undefined ? Number(env.code) : 0
-  if (res.status >= 400 || (code && !Number.isNaN(code))) {
-    const why = env.msg || env.message || (env.error && env.error.message) || 'HTTP ' + res.status
-    const revoked = env.externalRevocation === true || (env.data && env.data.externalRevocation === true) || /refresh token revoked|refresh_token_revoked|invalid_grant/i.test(why) || undefined
-    throw wbErr(site.name + ': ' + why + ' (HTTP ' + res.status + (env.code !== undefined && env.code !== 0 ? ', code ' + env.code : '') + ')', {
-      status: res.status,
-      code: env.code !== undefined ? env.code : undefined,
-      said: why,
-      headers: res.headers || {},
-      revoked: revoked,
+  const code = Number(env.code) || 0
+  const revoked = wbRevokedResponse(res.headers, res.body)
+  if (res.status < 200 || res.status >= 300 || code || env.error || revoked) {
+    const why = revoked ? '登录已被撤销，请重新登录' : wbVerificationError(env) || '授权失败，请重试'
+    throw wbErr(site.name + ' ' + why + '（HTTP ' + res.status + (code ? '，code ' + code : '') + '）', {
+      status: res.status, code, revoked, headers: res.headers || {},
     })
   }
   return env.data !== undefined ? env.data : env
@@ -103,16 +109,23 @@ async function wbPluginApi(site, method, path, opts) {
 
 // ---- token freshness ---------------------------------------------------------
 
-const wbRefreshing = new Map() // account id -> Promise<account> while a renewal is in flight
+const wbRefreshing = new Map()
 
-function wbSameCredentials(a, b) {
-  return a.access === b.access && a.refresh === b.refresh
+function wbLoginKey(a) {
+  return JSON.stringify([a.id, a.site, a.uid, a.enterpriseId || '', a.createdAt || 0, a.loginAt || 0])
 }
 
-// Only a changed access token for the same principal can recover a refused request.
+function wbSameLogin(a, b) {
+  return !!a && !!b && wbLoginKey(a) === wbLoginKey(b)
+}
+
+function wbSameCredentials(a, b) {
+  return wbSameLogin(a, b) && a.access === b.access && a.refresh === b.refresh
+}
+
+// A renewal may recover a refused request. A different browser login may not.
 function wbRecoveredAccess(sent, fresh) {
-  return fresh.access && fresh.access !== sent.access && fresh.id === sent.id && fresh.uid === sent.uid &&
-    fresh.site === sent.site && (fresh.enterpriseId || '') === (sent.enterpriseId || '')
+  return wbSameLogin(sent, fresh) && wbAccessValid(fresh) && fresh.access !== sent.access
 }
 
 function wbSignInGone(e) {
@@ -125,34 +138,77 @@ function wbSignInGone(e) {
   return /invalid_grant|refresh token revoked|refresh_token_revoked|token has been revoked/i.test(said) || (e.status === 401 && /refresh token revoked/i.test(said))
 }
 
-/** API-key accounts: an X-API-Key (ck_/pt_ or other build key) instead of an OAuth sign-in. Never renewed. */
-function wbIsKeyAccount(account) {
-  return !!(account && (account.source === 'key' || account.kind === 'key'))
+// Keep historical records in place. Older browser logins have no source field.
+function wbIsKeyAccount(a) {
+  return !!a && (a.source === 'key' || a.kind === 'key' || !!a.key)
 }
 
-/** Only ck_ / pt_ keys read /v3/config for their models (WorkBuddy CLI shouldLoadRemoteConfig). */
-function wbCatalogCapable(account) {
-  if (!account) return false
-  if (!wbIsKeyAccount(account)) return true
-  const key = String(account.key || account.access || '')
-  return /^(ck_|pt_)/.test(key)
+function wbCredential(value) {
+  return typeof value === 'string' && /^[\x21-\x7e]+$/.test(value)
 }
 
-function wbKeyHeaders(account) {
-  if (!wbIsKeyAccount(account)) return {}
-  const key = String(account.key || account.access || '')
-  return key ? { 'X-API-Key': key } : {}
+function wbWorkBuddyGrant(a) {
+  return !!a && WB_SITE_IDS.includes(a.site) && !wbIsKeyAccount(a) &&
+    (!a.source || a.source === 'workbuddy' || a.source === 'browser') &&
+    (!a.kind || a.kind === 'browser' || a.kind === 'workbuddy') && (!a.tokenType || /^bearer$/i.test(a.tokenType)) &&
+    wbCredential(a.uid) && wbCredential(a.access) && !/^(ck_|pt_|sk-)/.test(a.access)
+}
+
+function wbAccessValid(a) {
+  return wbWorkBuddyGrant(a) && !a.expired && Number.isFinite(Number(a.expires)) && Number(a.expires) > Date.now()
+}
+
+// An elapsed access token may only reach the renewal endpoint. Every business
+// request calls wbEnsureFresh before constructing its authorization header.
+function wbCanAuthorize(a) {
+  return wbAccessValid(a) || wbRefreshable(a)
+}
+
+function wbDisplayName(a) {
+  if (!wbWorkBuddyGrant(a) && a.source && !wbIsKeyAccount(a)) return 'WorkBuddy · ' + wbTail(a.uid || a.id, 6)
+  return wbScrubText(a.name || 'WorkBuddy', a)
+}
+
+/** An instant in ms from seconds, milliseconds, numeric text or an ISO date; 0 if unreadable. */
+function wbAuthTime(value) {
+  if (value === undefined || value === null || value === '') return 0
+  let n = NaN
+  if (typeof value === 'number') n = value
+  else {
+    const s = String(value).trim()
+    if (/^\d+(?:\.\d+)?$/.test(s)) n = Number(s)
+    else {
+      const at = Date.parse(s)
+      return Number.isFinite(at) && at > 0 ? at : 0
+    }
+  }
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.floor(n < 1e12 ? n * 1000 : n)
 }
 
 async function wbMergeToken(account, got) {
+  if (!wbCredential(got.accessToken) || (got.refreshToken && !wbCredential(got.refreshToken)) ||
+      (got.tokenType && !/^bearer$/i.test(got.tokenType)) || (got.uid && account.uid && String(got.uid) !== account.uid)) {
+    throw wbErr('WorkBuddy 授权信息不完整或账号不匹配，请重新登录', { status: 502 })
+  }
   const next = Object.assign({}, account)
   const now = Date.now()
   next.access = got.accessToken
   if (got.refreshToken) next.refresh = got.refreshToken
   if (got.domain) next.domain = got.domain
   if (got.tokenType) next.tokenType = got.tokenType
-  const expiresAt = wbImportTime(got.expiresAt)
-  const refreshExpiresAt = wbImportTime(got.refreshExpiresAt)
+  // A device proof is optional and belongs to the issuing browser grant.
+  // Never derive a device identifier from an installation, account or salt.
+  if (got.deviceToken !== undefined || got.device_token !== undefined) {
+    next.deviceToken = wbCleanDeviceToken(got.deviceToken || got.device_token)
+    next.deviceTokenExpiresAt = wbAuthTime(got.deviceTokenExpiresAt || got.device_token_expires_at)
+    if (!next.deviceToken || next.deviceTokenExpiresAt <= now) {
+      delete next.deviceToken
+      delete next.deviceTokenExpiresAt
+    }
+  }
+  const expiresAt = wbAuthTime(got.expiresAt)
+  const refreshExpiresAt = wbAuthTime(got.refreshExpiresAt)
   if (expiresAt) next.expires = expiresAt
   else if (Number(got.expiresIn) > 0) next.expires = now + Number(got.expiresIn) * 1000
   if (refreshExpiresAt) next.refreshExpiresAt = refreshExpiresAt
@@ -163,6 +219,8 @@ async function wbMergeToken(account, got) {
     const exp = Number(claims && claims.exp)
     if (exp > 0) next.refreshExpiresAt = exp * 1000
     else delete next.refreshExpiresAt
+  // A shorter explicit expiry always wins, including a past JWT expiry.
+  if (exp > 0) next.expires = Math.min(next.expires || Infinity, exp * 1000)
   }
   // Remember how long the access token was minted to live, for the ahead-renewal rule (long-lived
   // browser sign-ins: renew with 10 days left, or once a day old; magpie README "Signing in").
@@ -173,6 +231,7 @@ async function wbMergeToken(account, got) {
     if (exp > 0) next.expires = exp * 1000
     else if (next.access !== account.access) delete next.expires
   }
+  if (!(next.expires > now) || !Number.isFinite(next.expires)) throw wbErr('WorkBuddy 未返回有效登录期限，请重新登录', { status: 502 })
   if (iat > 0 && exp > iat) next.accessLifeMs = (exp - iat) * 1000
   else if (Number(got.expiresIn) > 0) next.accessLifeMs = Number(got.expiresIn) * 1000
   else if (expiresAt > now) next.accessLifeMs = expiresAt - now
@@ -198,7 +257,8 @@ function wbAheadDue(account, now) {
 }
 
 function wbRefreshable(account) {
-  return !!account.refresh && !(account.refreshExpiresAt && Date.now() >= account.refreshExpiresAt)
+  return wbWorkBuddyGrant(account) && !account.expired && wbCredential(account.refresh) &&
+    (!account.refreshExpiresAt || Number(account.refreshExpiresAt) > Date.now())
 }
 
 /** True while one account's authentication pause window (CN 401 / 12153) is active. */
@@ -211,7 +271,7 @@ function wbAuthPausedError(account, now) {
   const until = Number(account && account.authPauseUntil) || 0
   const at = now === undefined ? Date.now() : now
   const when = until ? (wbDay(until) === wbDay(at) ? wbClock(until) : wbDay(until) + ' ' + wbClock(until)) : ''
-  const hint = account && wbSite(account.site).ai ? '' : '；国内版请确认 X-Device-Token 有效后重新登录'
+  const hint = account && wbSite(account.site).ai ? '' : '，请在浏览器重新登录 WorkBuddy'
   return wbErr('账号鉴权暂时失败，已暂停至 ' + when + '（' + String((account && account.authPauseReason) || '401/12153') + '）' + hint, { status: 401, paused: true, code: 12153 })
 }
 
@@ -222,7 +282,7 @@ function wbAuthPausedError(account, now) {
  * a fresh re-login.
  */
 async function wbPauseAccountAuth(account, kind, detail) {
-  if (!account || !account.id || wbIsKeyAccount(account)) return false
+  if (!wbWorkBuddyGrant(account) || !account.id) return false
   const now = Date.now()
   const reason = wbScrubText(detail || kind || '401/12153', account).slice(0, 200)
   let until = 0
@@ -236,9 +296,6 @@ async function wbPauseAccountAuth(account, kind, detail) {
     current.authPauseAt = now
     current.lastError = reason
     current.lastErrorAt = now
-    current.heartbeatStopped = true
-    current.sessionState = 'paused'
-    current.nextHeartbeatAt = 0
     current.updatedAt = now
   })
   if (!latest) return false
@@ -249,9 +306,11 @@ async function wbPauseAccountAuth(account, kind, detail) {
 const wbExpiring = new Map()
 
 async function wbMarkExpired(account, reason) {
-  if (wbExpiring.has(account.id)) return wbExpiring.get(account.id)
-  const task = wbMarkExpiredOnce(account, reason).finally(() => wbExpiring.delete(account.id))
-  wbExpiring.set(account.id, task)
+  if (!wbWorkBuddyGrant(account)) return
+  const key = wbLoginKey(account)
+  if (wbExpiring.has(key)) return wbExpiring.get(key)
+  const task = wbMarkExpiredOnce(account, reason).finally(() => wbExpiring.delete(key))
+  wbExpiring.set(key, task)
   return task
 }
 
@@ -265,9 +324,6 @@ async function wbMarkExpiredOnce(account, reason) {
       current.expiredAt = current.expiredAt || Date.now()
       if (!wbRevokedReason(current.expiredReason)) current.expiredReason = wbScrubText(reason || '登录已过期', account)
       current.expiredNotifiedAt = current.expiredNotifiedAt || Date.now()
-      current.heartbeatStopped = true
-      current.sessionState = 'revoked'
-      current.nextHeartbeatAt = 0
       delete current.authPauseUntil
       delete current.authPauseReason
       delete current.authPauseAt
@@ -277,7 +333,7 @@ async function wbMarkExpiredOnce(account, reason) {
     // A sign-in revoked upstream (invalid_grant / refresh token revoked / 12153 revoked) also
     // switches the account's chat routing off persistently, so it is not retried every request.
     if (wbRevokedReason(String(reason || '') + ' ' + String(latest.lastError || ''))) {
-      await wbRouteSetAutoDisabled(latest.id, true, latest.expiredReason || reason || 'revoked').catch(() => {})
+      await wbRouteSetAutoDisabled(latest.id, true, latest.expiredReason || reason || 'revoked', latest).catch(() => {})
     }
     if (notify) await wbNotify('WorkBuddy 账号已过期', wbScrubText(
       (latest.name || latest.id) + '（' + wbSite(latest.site).nameZh + '，插件 ' + WB_VERSION + '）：' + latest.expiredReason, latest),
@@ -288,68 +344,38 @@ async function wbMarkExpiredOnce(account, reason) {
 }
 
 function wbTokenNear(account, now) {
-  return !!account.expires && now >= account.expires - WB_EARLY_MS
+  return !account.expires || now >= account.expires - WB_EARLY_MS
 }
 
 /** Returns the account with an access token that is not about to end; renews it when needed or forced. */
 async function wbEnsureFresh(account, opts) {
   const force = !!(opts && opts.force)
-  // API keys are never renewed; they are sent as they are.
-  if (wbIsKeyAccount(account)) {
-    const stored = await wbLoadAccount(account.id)
-    if (!stored) throw wbErr('账号不存在', { status: 401 })
-    if (stored.expired === true) return failExpired(stored)
-    return stored
-  }
-  // The caller's copy may be older than the stored one (another call renewed it meanwhile):
-  // read the stored account first so a refresh token is never spent twice.
-  const current = await wbLoadAccount(account.id)
-  if (!current) throw wbErr('账号不存在', { status: 401 })
+  // Re-read before renewal. A request pinned to a prior login ends here.
+  const current = await wbLoadAccount(account.id, true)
+  if (!wbWorkBuddyGrant(current)) throw wbErr('需要登录 WorkBuddy', { status: 401, needsLogin: true })
+  if (!wbSameLogin(current, account)) throw wbErr('WorkBuddy 登录已变化，请重新发起请求', { status: 409, authChanged: true })
   const now = Date.now()
-  if (current.expired === true) return failExpired(current)
+  if (current.expired) return failExpired(current)
   if (wbAuthPaused(current, now)) throw wbAuthPausedError(current, now)
-  if (force && !wbSameCredentials(current, account)) return current
-  const near = wbTokenNear(current, now)
-  if (!force && !near) return current
-  // The early renewal window is not the access token's expiry time.
-  if (!force && current.access && current.expires > now && !wbRefreshable(current)) return current
-  if (!current.refresh) {
-    await wbMarkExpired(current, '没有续期令牌，请重新登录')
-    return failExpired(current)
-  }
+  if (wbAccessValid(current) && ((!force && !wbTokenNear(current, now)) || !wbSameCredentials(current, account))) return current
   if (!wbRefreshable(current)) {
-    if (force && current.access && current.expiredReason) {
-      // Already marked expired: surface the stored refusal instead of a generic message.
-      throw wbErr('登录已过期：' + String(current.expiredReason || '') + '，' + String(current.lastError || ''), { signInGone: true, status: 401, said: current.lastError || current.expiredReason })
-    }
-    await wbMarkExpired(current, '续期令牌已过期，请重新登录')
+    if (wbAccessValid(current)) return current
     return failExpired(current)
   }
-  const key = current.id
-  if (wbRefreshing.has(key)) {
-    try {
-      return await wbRefreshing.get(key)
-    } catch (e) {
-      // A fresh sign-in saved while the shared renewal failed wins; otherwise concurrent 401s
-      // share this one attempt so a rotating refresh token is never spent twice.
-      const latest = await wbLoadAccount(current.id)
-      if (latest && !wbSameCredentials(latest, current) && !latest.expired) return latest
-      throw e
-    }
-  }
+  const key = wbLoginKey(current)
+  if (wbRefreshing.has(key)) return wbRefreshing.get(key)
   const site = wbSite(current.site)
   const task = (async () => {
     try {
-      const cliCN = wbIdentityOf(current) === 'cli' && !site.ai
-      const deviceToken = cliCN ? '' : await wbResolveDeviceToken(current, site)
-      const headers = Object.assign(
-        { 'X-Refresh-Token': current.refresh, 'X-Auth-Refresh-Source': (cliCN || site.ai) ? 'plugin' : 'workbuddy', 'X-Domain': wbDomainOf(current) || wbHostOf(site.endpoint) },
-        wbEnterpriseHeaders(current),
-        wbClientHeaders(site, current),
-        await wbAuxTraceHeaders(),
-        deviceToken ? { 'X-Device-Token': deviceToken } : {},
-      )
-      if (cliCN) headers['User-Agent'] = WB_CN_CLI_UA
+      const deviceToken = wbBrowserDeviceToken(current)
+      const headers = {
+        'X-Refresh-Token': current.refresh,
+        'X-Auth-Refresh-Source': site.ai ? 'plugin' : 'workbuddy',
+        'X-Domain': wbDomainOf(current),
+        ...wbEnterpriseHeaders(current),
+        ...await wbAuxTraceHeaders(),
+        ...(deviceToken ? { 'X-Device-Token': deviceToken } : {}),
+      }
       const got = await wbPluginApi(site, 'POST', '/v2/plugin/auth/token/refresh', {
         headers: headers,
         body: {},
@@ -362,27 +388,22 @@ async function wbEnsureFresh(account, opts) {
         Object.assign(latest, await wbMergeToken(latest, got), { expired: false, lastError: '', updatedAt: Date.now() })
         for (const key of ['expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt']) delete latest[key]
       })
-      if (!next) {
-        // A fresh sign-in replaced the credential while this renewal was in flight: keep it.
-        const latest = await wbLoadAccount(current.id)
-        if (latest && !wbSameCredentials(latest, current) && !latest.expired) return latest
-        throw wbErr('账号已移除或无法保存续期结果', { status: 401, accountWriteFailed: true })
-      }
+      if (!next) throw wbErr('账号已移除或无法保存续期结果', { status: 502, accountWriteFailed: true })
       return next
     } catch (e) {
-      const latestNow = await wbLoadAccount(current.id)
-      if (latestNow && !wbSameCredentials(latestNow, current) && !latestNow.expired) return latestNow
+      const latestNow = await wbLoadAccount(current.id, true)
+      if (!wbSameLogin(latestNow, current)) throw wbErr('WorkBuddy 登录已变化，请重新发起请求', { status: 409, authChanged: true })
+      if (wbAccessValid(latestNow) && !wbSameCredentials(latestNow, current)) return latestNow
       const signal = wbAuthSignal(e.status, e.code, String(e.said || e.message || ''), e.headers)
       if (wbSignInGone(e) || (signal && signal.gone)) {
-        await wbMarkExpired(current, '续期令牌被 WorkBuddy 拒绝：' + (e.said || e.message || ''))
-        const refusal = String(e.said || e.message || '')
-        throw wbErr('WorkBuddy 拒绝了续期令牌，请重新登录：' + (current.name || current.uid || '') + (refusal ? '（' + refusal + '）' : ''), { signInGone: true, status: 401, said: refusal })
+        await wbMarkExpired(current, '登录已被 WorkBuddy 撤销，请重新登录')
+        throw wbErr('WorkBuddy 拒绝了续期令牌，请重新登录', { signInGone: true, status: 401 })
       }
-      if (signal && !site.ai) {
+      if (signal && signal.kind !== 'unauthorized' && !site.ai) {
         await wbPauseAccountAuth(current, signal.kind, '续期失败（' + (signal.code || signal.status) + '）：' + String(e.said || e.message || ''))
       }
-      // A failed renewal leaves the current access token in place while it lasts.
-      if (!opts?.background && !e.accountWriteFailed && current.access && !near && !signal && latestNow) return current
+      // A renewal failure never sends the business request with a stale token.
+      e.renewalFailed = true
       throw e
     }
   })().finally(() => wbRefreshing.delete(key))
@@ -401,7 +422,7 @@ async function failExpired(account) {
  */
 async function wbNoteAccountError(account, error) {
   // A task or balance endpoint can refuse access while chat still works.
-  if (error && (error.taskAuthRefusal || error.billingAuthRefusal)) return
+  if (!wbWorkBuddyGrant(account) || error?.taskAuthRefusal || error?.billingAuthRefusal || error?.catalogAuthRefusal || error?.authChanged || error?.needsLogin) return
   try {
     const latest = await wbUpdateAccount(account.id, (current) => {
       if (!wbSameCredentials(current, account)) return false
@@ -415,7 +436,7 @@ async function wbNoteAccountError(account, error) {
     }
     if (error.paused === true) return
     const signal = wbAuthSignal(error.status, error.code, String(error.said || error.message || ''), error.headers)
-    if (signal && !signal.gone && !wbSite(account.site).ai) await wbPauseAccountAuth(account, signal.kind, latest.lastError)
+    if (signal && !signal.gone && signal.kind !== 'unauthorized' && !wbSite(account.site).ai) await wbPauseAccountAuth(account, signal.kind, latest.lastError)
   } catch (e) {
     console.error('note account error failed: ' + (e && e.message))
   }
@@ -423,41 +444,77 @@ async function wbNoteAccountError(account, error) {
 
 // ---- browser sign-in ---------------------------------------------------------
 
-const wbLoginBusy = new Set()
+const wbLoginBusy = new Map()
+const wbLoginStarts = new Map()
 
-async function wbLoginStart(siteId) {
-  const site = wbSite(siteId)
-  if (site.id !== siteId) throw wbErr('未知的 WorkBuddy 版本：' + siteId)
+function wbVerificationError(env) {
+  const why = String(env.msg || env.message || env.error?.message || env.error?.code || '')
+  return /device[ _-]?(token|proof|verification|check)|设备(校验|验证|令牌)/i.test(why)
+    ? '需要 WorkBuddy 官方设备验证，插件无法代办，请在官方客户端完成' : ''
+}
+
+function wbLoginUrlAllowed(url) {
+  return typeof url === 'string' && /^https:\/\/[\w.-]+(?::443)?(?:[/?#]|$)/i.test(url) &&
+    !/[\s\\]/.test(url) && !/[?#&](?:(?:access|refresh|device)_?)?token=/i.test(url)
+}
+
+function wbLoginAccountRemoved(account) {
+  for (const job of wbLoginBusy.values()) if (job.site === account.site) job.removed.add(account.uid)
+}
+
+function wbLoginStart(siteId, target) {
+  if (!WB_SITE_IDS.includes(siteId)) throw wbErr('未知的 WorkBuddy 版本')
+  // Double clicks and multiple panels share the pending approval for this build.
+  const key = JSON.stringify([siteId, target || ''])
+  if (wbLoginStarts.has(key)) return wbLoginStarts.get(key)
+  const task = wbBeginLogin(wbSite(siteId), target).then(async login => {
+    let opened = false
+    try { opened = await kettu.call('system.open', login.url) !== false } catch (e) {}
+    await wbLog('开始登录 ' + wbSite(login.site).nameZh + (opened ? '（已在浏览器打开登录页）' : '（请重试打开登录页）'), 'info')
+    return { login, opened }
+  }).finally(() => wbLoginStarts.delete(key))
+  wbLoginStarts.set(key, task)
+  return task
+}
+
+// Re-read the indexed row before opening, polling, and finally committing.
+// Refresh rotations do not change the login key. Re-login and replacement do.
+async function wbCheckLoginAccount(login) {
+  if (login.accountId === undefined && login.expected === undefined) return null
+  const id = login.accountId
+  const a = typeof id === 'string' && id && (await wbAccountIds(true)).includes(id) && await wbLoadAccount(id, true)
+  if (!a || a.site !== login.site || wbIsKeyAccount(a) || !wbCredential(a.uid) ||
+      (a.enterpriseId && !wbCredential(a.enterpriseId)) || (login.expected !== undefined && login.expected !== wbLoginKey(a))) {
+    throw wbErr('重新登录的目标账号不匹配、已变化或已移除，请重新选择', { status: 409 })
+  }
+  return a
+}
+
+async function wbBeginLogin(site, accountId) {
+  const expected = await wbCheckLoginAccount({ site: site.id, accountId })
+  const pending = (await wbListLogins()).find(l => l.site === site.id && l.expiresAt > Date.now() && l.accountId === accountId)
+  if (pending) {
+    await wbCheckLoginAccount(pending)
+    return pending
+  }
   const headers = {
-    ...wbClientHeaders(site),
     'X-No-Authorization': 'true',
     'X-No-User-Id': 'true',
     'X-No-Enterprise-Id': 'true',
     'X-No-Department-Info': 'true',
   }
-  if (!site.ai) {
-    const runState = await wbLoadState()
-    const deviceId = wbIdentityUuid(await wbDevice('login-device', String(runState.salt || ''), 32))
-    headers['X-Device-Id'] = deviceId
-    headers['X-Channel-Device-Id'] = deviceId
-    headers['X-Device-Name'] = 'WorkBuddy-Desktop'
-    const deviceToken = await wbLoginDeviceToken(site)
-    if (deviceToken) headers['X-Device-Token'] = deviceToken
-  }
   const state = await wbPluginApi(site, 'POST', '/v2/plugin/auth/state?platform=' + encodeURIComponent(site.platform), {
     headers: headers,
     body: {},
   })
-  if (!state || !state.state || !state.authUrl) throw wbErr(site.name + ' 没有返回登录地址')
-  if (!/^https:\/\//i.test(String(state.authUrl))) throw wbErr(site.name + ' 返回的登录地址不是 https')
-  const sep = String(state.authUrl).indexOf('?') >= 0 ? '&' : '?'
-  const url = String(state.authUrl) + sep + 'version=' + encodeURIComponent(site.app) + '&loginSessionId=' + (await wbRandomHex(32))
+  if (!state || !wbCredential(state.state) || !wbLoginUrlAllowed(state.authUrl)) throw wbErr(site.name + ' 未返回有效的 HTTPS 登录地址')
   const now = Date.now()
   const login = {
     id: await wbNewId('lg_'),
     site: site.id,
-    state: String(state.state),
-    url: url,
+    state: state.state,
+    url: state.authUrl,
+    ...(expected ? { accountId, expected: wbLoginKey(expected) } : {}),
     createdAt: now,
     expiresAt: now + WB_LOGIN_TTL_MS,
     status: 'pending',
@@ -478,6 +535,7 @@ async function wbEnterpriseOf(site, token, who) {
       headers: { Authorization: 'Bearer ' + token.access, 'X-Domain': wbDomainOf(token) },
     })
   } catch (e) {
+    if (!own || wbSignInGone(e)) throw e
     return { id: own, name: '' }
   }
   const accounts = (list && list.accounts) || []
@@ -490,74 +548,44 @@ async function wbEnterpriseOf(site, token, who) {
 }
 
 function wbAccountName(who, ent) {
-  const person = (who && (who.nickname || who.phoneNumber || who.uid)) || ''
+  const person = who.nickname || 'WorkBuddy · ' + wbTail(who.uid, 6)
   if (!ent || !ent.id) return person || 'WorkBuddy'
   const team = ent.name || '企业 ' + ent.id.slice(-6)
   return person ? person + ' · ' + team : team
 }
 
-/** Adds an API-key account (ck_/pt_ or other key of the build's keys page). The key stays in account storage only. */
-async function wbAddKeyAccount(siteId, rawKey) {
-  const site = wbSite(siteId)
-  if (site.id !== siteId) throw wbErr('未知的 WorkBuddy 版本：' + siteId)
-  const key = String(rawKey || '').trim()
-  if (!key || key.length < 8 || key.length > 512 || /\s/.test(key)) throw wbErr('API Key 格式不正确')
-  const tail = key.slice(-8)
-  const existing = (await wbListAccounts()).find((x) => x.site === siteId && wbIsKeyAccount(x) && (x.key || x.access) === key)
-  const now = Date.now()
-  const account = Object.assign({}, existing || {}, {
-    id: existing ? existing.id : await wbNewId('wb_'),
-    site: siteId,
-    source: 'key',
-    kind: 'key',
-    name: (existing && existing.name) || site.short + ' API Key …' + key.slice(-4),
-    uid: 'anonymous_' + tail,
-    enterpriseId: '',
-    enterpriseName: '',
-    domain: '',
-    access: key,
-    key: key,
-    refresh: '',
-    expires: 0,
-    createdAt: existing ? existing.createdAt || now : now,
-    loginAt: now,
-    updatedAt: now,
-    expired: false,
-    identity: wbIdentityOf(existing),
-    lastError: '',
-  })
-  await wbSaveAccount(account)
-  await wbLog('已添加 ' + site.nameZh + ' API Key 账号（…' + key.slice(-4) + '）', 'ok', account)
-  return account
-}
-
 /** Polls WorkBuddy once for the token of an unfinished browser sign-in. */
-async function wbLoginPoll(login) {
+async function wbLoginPoll(login, job) {
   const site = wbSite(login.site)
-  if (Date.now() > login.expiresAt) throw wbErr('登录已超时，请重新添加账号')
+  function check() {
+    if (job.cancelled) throw wbErr('登录已取消', { status: 410, cancelled: true })
+    if (Date.now() >= login.expiresAt) throw wbErr('登录已超时，请重新登录', { status: 410, loginExpired: true })
+  }
+  check()
+  const target = await wbCheckLoginAccount(login)
   const q = encodeURIComponent(login.state)
   let token
-  const loginDeviceToken = await wbLoginDeviceToken(site)
   try {
-    token = await wbPluginApi(site, 'GET', '/v2/plugin/auth/token?state=' + q, { headers: { ...wbClientHeaders(site), ...(loginDeviceToken ? { 'X-Device-Token': loginDeviceToken } : {}) } })
+    token = await wbPluginApi(site, 'GET', '/v2/plugin/auth/token?state=' + q)
   } catch (e) {
     if (Number(e.code) === 11217 || e.status === 408 || e.status === 429) return { status: 'pending' }
     throw e
   }
-  if (!token || !token.accessToken) return { status: 'pending' }
-  let a = await wbMergeToken({ site: login.site, uid: '' }, token)
-  a.site = login.site
-  const deviceExpiry = Number(token.deviceTokenExpiresAt || token.device_token_expires_at || 0)
-  const gotDeviceToken = wbDeviceTokenFresh({ token: token.deviceToken || token.device_token, expiresAt: deviceExpiry }, Date.now())
+  check()
+  if (!token || token.accessToken === undefined) return { status: 'pending' }
+  if (token.site != null && token.site !== login.site) throw wbErr('授权站点不匹配，请重新登录', { status: 409 })
+  const a = await wbMergeToken({ site: login.site, source: 'workbuddy' }, token)
+  const gotDeviceToken = wbBrowserDeviceToken(a)
   // The account behind the token (nickname, uid, enterprise).
   let who = null
   let lastErr = null
   for (let attempt = 0; attempt < 6; attempt++) {
+    check()
+    if (a.expires <= Date.now()) throw wbErr('WorkBuddy 登录已到期，请重新登录', { status: 401 })
     try {
       who = await wbPluginApi(site, 'GET', '/v2/plugin/login/account?state=' + q, {
         headers: {
-          ...wbClientHeaders(site),
-          ...(gotDeviceToken || loginDeviceToken ? { 'X-Device-Token': gotDeviceToken || loginDeviceToken } : {}),
+          ...(gotDeviceToken ? { 'X-Device-Token': gotDeviceToken } : {}),
           Authorization: 'Bearer ' + a.access,
           'X-Domain': wbDomainOf(a),
           'X-No-User-Id': 'true',
@@ -575,110 +603,148 @@ async function wbLoginPoll(login) {
     }
     await wbSleep(400)
   }
-  if (!who) throw lastErr || wbErr(site.name + ' 没有返回账号信息')
-  a.uid = who.uid || ''
+  check()
+  if (!who) throw lastErr || wbErr(site.name + ' 没有返回账号信息', { status: 502 })
+  a.uid = typeof who.uid === 'string' || Number.isSafeInteger(who.uid) ? String(who.uid) : ''
+  if (!wbAccessValid(a) || (token.uid != null && String(token.uid) !== a.uid) || (target && target.uid !== a.uid) ||
+      (who.site != null && who.site !== login.site) || (who.enterpriseId != null && typeof who.enterpriseId !== 'string')) {
+    throw wbErr('WorkBuddy 账号信息不完整或不匹配，请重新登录', { status: 409 })
+  }
   const ent = await wbEnterpriseOf(site, a, who)
-  const name = wbAccountName(who, ent)
-  const existing = (await wbListAccounts()).find(
-    (x) => x.site === login.site && x.uid === a.uid && (x.enterpriseId || '') === (ent.id || ''),
-  )
-  const now = Date.now()
-  const account = Object.assign({}, existing || {}, {
-    id: existing ? existing.id : await wbNewId('wb_'),
-    site: login.site,
-    name: name,
-    uid: a.uid,
-    enterpriseId: ent.id || '',
-    enterpriseName: ent.name || '',
-    domain: a.domain || '',
-    tokenType: a.tokenType || '',
-    access: a.access,
-    refresh: a.refresh || '',
-    accessIssuedAt: a.accessIssuedAt,
-    accessLifeMs: a.accessLifeMs || 0,
-    expires: a.expires || 0,
-    refreshExpiresAt: a.refreshExpiresAt || 0,
-    createdAt: existing ? existing.createdAt || now : now,
-    loginAt: now,
-    updatedAt: now,
-    expired: false,
-    identity: wbIdentityOf(existing),
-    lastError: '',
-  })
-  // A browser sign-in replaces the session, including its device proof and expiry.
-  delete account.deviceToken
-  delete account.device_token
-  delete account.deviceTokenExpiresAt
-  delete account.device_token_expires_at
-  if (gotDeviceToken) {
-    account.deviceToken = gotDeviceToken
-    account.deviceTokenExpiresAt = deviceExpiry
+  if ((who.type && String(who.type).toLowerCase() !== 'personal' && !ent.id) || (ent.id && !wbCredential(ent.id)) ||
+      (target && (target.enterpriseId || '') !== ent.id) || (token.enterpriseId != null && token.enterpriseId !== ent.id)) {
+    throw wbErr('无法确认 WorkBuddy 企业账号，请重新登录', { status: 401 })
   }
-  // Post-login warm-up is opt-in (hub login_warmup_minutes defaults to 0). When enabled,
-  // accounts signed in together end their warm-up at a random offset so they do not resume
-  // in lockstep; an existing live window is preserved across re-login.
+  const name = wbScrubText(wbAccountName(who, ent), { ...a, deviceToken: gotDeviceToken })
   const warmMs = await wbLoginWarmupMs()
-  if (warmMs > 0 && !(existing && Number(existing.loginWarmupUntil) > now)) {
-    account.loginStaggerMs = 150 + Math.floor(Math.random() * 850)
-    account.loginWarmupUntil = now + warmMs + account.loginStaggerMs
-  } else if (warmMs <= 0) {
-    delete account.loginWarmupUntil
-    delete account.loginStaggerMs
-  }
-  delete account.expiredReason
-  delete account.expiredAt
-  delete account.expiredNotifiedAt
-  delete account.aheadFails
-  delete account.aheadRetryAt
-  delete account.authPauseUntil
-  delete account.authPauseReason
-  delete account.authPauseAt
-  delete account.heartbeatStopped
-  delete account.sessionState
-  delete account.nextHeartbeatAt
-  delete account.heartbeatFailures
-  delete account.lastHeartbeatAt
-  delete account.heartbeatInterval
-  delete account.sessionReportedFp
-  delete account.sessionReportedAt
-  if (account.loginWarmupUntil) account.nextHeartbeatAt = account.loginWarmupUntil
-  delete account.source
-  delete account.kind
-  delete account.key
-  await wbSaveAccount(account)
-  // A fresh CN sign-in may need a real device token; ask the companion after the account is saved.
-  if (!site.ai && !gotDeviceToken && !loginDeviceToken) wbAutoDeviceTokenEnsure(false).catch(() => {})
-  // Signing in again clears an automatic routing-off left by an earlier revoked sign-in.
-  await wbRouteSetAutoDisabled(account.id, false).catch(() => {})
-  await wbRemoveLogin(login.id)
+  const account = await wbAccountWrite(async () => {
+    const current = await wbLoadLogin(login.id, true)
+    if (!current || current.state !== login.state || current.site !== login.site || current.accountId !== login.accountId ||
+        current.expected !== login.expected) throw wbErr('登录已结束', { status: 410, cancelled: true })
+    const accounts = await wbListAccounts(true)
+    const matches = accounts.filter(x => !wbIsKeyAccount(x) && x.site === login.site && String(x.uid) === a.uid && (x.enterpriseId || '') === ent.id)
+    const existing = matches[0]
+    if (matches.length > 1 || job.removed.has(a.uid) || (target && (!existing || existing.id !== login.accountId || login.expected !== wbLoginKey(existing))) ||
+        (!target && existing?.loginAt > login.createdAt && existing.source === 'workbuddy')) {
+      throw wbErr('账号与本次登录不匹配或已变化，请重新登录', { status: 409 })
+    }
+    const id = existing ? existing.id : await wbNewId('wb_')
+    if (!existing && await wbStoreGet('account:' + id, null, true)) throw wbErr('请重新开始登录', { status: 409 })
+    const now = Date.now()
+    const next = {
+      ...existing, ...a, id, name, source: 'workbuddy',
+      enterpriseId: ent.id, enterpriseName: ent.name, tokenType: a.tokenType || 'Bearer',
+      domain: wbDomainOf(a), refresh: a.refresh || '', refreshExpiresAt: a.refreshExpiresAt || 0,
+      accessLifeMs: a.accessLifeMs || 0, createdAt: existing?.createdAt || now,
+      loginAt: Math.max(now, (Number(existing?.loginAt) || 0) + 1), updatedAt: now,
+      expired: false, lastError: '', lastErrorAt: 0,
+    }
+    // Replace the entire grant, without carrying a proof, pause, or renewal
+    // schedule over from the old login. Keep account preferences and history.
+    for (const field of ['identity', 'kind', 'deviceToken', 'device_token', 'deviceTokenExpiresAt', 'device_token_expires_at',
+      'expiredReason', 'expiredAt', 'expiredNotifiedAt', 'aheadFails', 'aheadRetryAt', 'authPauseUntil', 'authPauseReason',
+      'authPauseAt', 'heartbeatStopped', 'sessionState', 'nextHeartbeatAt', 'heartbeatFailures', 'lastHeartbeatAt',
+      'heartbeatInterval', 'sessionReportedFp', 'sessionReportedAt', 'loginWarmupUntil', 'loginStaggerMs']) delete next[field]
+    if (gotDeviceToken) {
+      next.deviceToken = gotDeviceToken
+      next.deviceTokenExpiresAt = a.deviceTokenExpiresAt
+    }
+    if (warmMs > 0) {
+      next.loginStaggerMs = 150 + Math.floor(Math.random() * 850)
+      next.loginWarmupUntil = now + warmMs + next.loginStaggerMs
+    }
+    check()
+    if (!wbAccessValid(next)) throw wbErr('WorkBuddy 登录已到期，请重新登录', { status: 401 })
+    await wbRemoveLoginLocked(login.id)
+    check()
+    const rowKey = 'account:' + id
+    if (!await wbStoreSet(rowKey, next)) throw wbErr('无法保存账号，请重试登录', { status: 500 })
+    const ids = accounts.map(x => x.id)
+    if (!existing && !await wbStoreSet('account-index', ids.concat(id))) {
+      await wbStoreDel(rowKey)
+      throw wbErr('无法保存账号索引，请重试登录', { status: 500 })
+    }
+    // Cancellation can arrive while the host acknowledges the final write.
+    if (job.cancelled || Date.now() >= login.expiresAt) {
+      const restored = existing ? await wbStoreSet(rowKey, existing) : await wbStoreSet('account-index', ids) && await wbStoreDel(rowKey)
+      if (!restored) throw wbErr('取消登录时存储异常，请检查账号状态', { status: 500, restoreFailed: true })
+      check()
+    }
+    job.committed = true
+    wbLiveAccountChanged(next)
+    wbChatLogins.set(id, next.loginAt)
+    return next
+  })
+  await wbRouteSetAutoDisabled(account.id, false, '', account)
   await wbLog('已登录账号 ' + account.name + '（' + site.nameZh + '）', 'ok', account)
-  return { status: 'done', account: account }
+  return { status: 'done', account }
 }
 
 /** One poll per login at a time, so the panel and the background wake never spend a sign-in twice. */
 async function wbLoginPollSafe(login) {
   if (wbLoginBusy.has(login.id)) return { status: 'pending' }
-  wbLoginBusy.add(login.id)
+  const job = { site: login.site, removed: new Set() }
+  wbLoginBusy.set(login.id, job)
   try {
-    return await wbLoginPoll(login)
+    const current = await wbLoadLogin(login.id, true)
+    if (!current || current.state !== login.state) return { status: 'gone' }
+    const result = await wbLoginPoll(current, job)
+    if (result.status === 'done') {
+      if (!wbSameLogin(result.account, await wbLoadAccount(result.account.id, true))) return { status: 'gone' }
+      result.refresh = await wbRefreshLogin(result.account)
+      const stored = await wbLoadAccount(result.account.id, true)
+      if (!wbSameLogin(stored, result.account)) return { status: 'gone' }
+      if (!wbAccessValid(stored)) throw wbErr('WorkBuddy 授权已失效，请重新登录', { status: 401 })
+      result.account = stored
+    }
+    return result
+  } catch (e) {
+    if (!e.restoreFailed && (e.cancelled || job.cancelled)) return { status: 'gone' }
+    if (e.loginExpired) {
+      await wbRemoveLogin(login.id)
+      return { status: 'expired' }
+    }
+    if (typeof e.status !== 'number') throw wbErr('无法读取或保存 WorkBuddy 登录，请重试', { status: 500 })
+    throw e
   } finally {
     wbLoginBusy.delete(login.id)
   }
 }
 
-/** Called by the background wake: continues any pending sign-in even when no panel is open. */
+// Panel and background approvals use exactly the same read-only initialization.
+async function wbRefreshLogin(account) {
+  let refresh
+  const work = Promise.all([
+    wbRefreshAccount(account, { auto: true }).then(r => { refresh = r }).catch(() => null),
+    wbEnsureProviders(true, account.site, account.id).catch(() => null),
+    wbTaskEligible(account) && wbTasksBatch({ type: 'tasks.refresh', accountIds: [account.id], force: true, includeTravel: true }).catch(() => null),
+  ])
+  let timer
+  const early = new Promise(resolve => { timer = setTimeout(() => resolve(null), 1500) })
+  try {
+    const result = await Promise.race([work, early])
+    if (!result) work.then(() => wbPushSnapshot()).catch(() => {})
+    return refresh
+  } finally { clearTimeout(timer) }
+}
+
+/** A pending browser sign-in can finish while no panel is open. */
 async function wbPollPendingLogins(now) {
   const logins = await wbListLogins()
+  let completed = false
   for (const login of logins) {
     if (now - login.createdAt < 1500) continue
-    if (now > login.expiresAt) {
+    if (now >= login.expiresAt) {
       await wbRemoveLogin(login.id)
       await wbLog('登录等待超时，已取消：' + wbSite(login.site).nameZh, 'warn')
       continue
     }
     try {
       const got = await wbLoginPollSafe(login)
-      if (got && got.status === 'done') await wbNotify('WorkBuddy 已登录', got.account.name + '（' + wbSite(got.account.site).nameZh + '）')
+      if (got.status === 'done') {
+        completed = true
+        await wbNotify('WorkBuddy 已登录', got.account.name + '（' + wbSite(got.account.site).nameZh + '）')
+      }
     } catch (e) {
       // A refused state or a broken answer ends this sign-in; retry later for transport errors.
       if (!wbDropped(e)) {
@@ -687,303 +753,55 @@ async function wbPollPendingLogins(now) {
       }
     }
   }
-  try {
-    await wbSessionHeartbeatTick(now)
-  } catch (e) {
-    console.error('session heartbeat: ' + (e && e.message))
-  }
-}
-
-// ---- optional desktop session presence (hub v2.9.2) --------------------------
-// Off unless plugin storage holds { enabled: true } under 'session-heartbeat'.
-// One report per fingerprint, then heartbeat with the server's dynamic interval;
-// 404/501 back off 30 minutes, 401 / 12153 stop the account until it signs in again.
-
-async function wbSessionHeartbeatConfig() {
-  const raw = await wbStoreGet('session-heartbeat', null)
-  const cfg = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
-  const clamp = (value, fallback) => {
-    const n = Number(value)
-    if (!Number.isFinite(n) || n <= 0) return fallback
-    return Math.max(WB_SESSION_HEARTBEAT_MIN_SEC, Math.min(WB_SESSION_HEARTBEAT_MAX_SEC, Math.floor(n)))
-  }
-  return {
-    enabled: cfg.enabled === true,
-    intervalSeconds: clamp(cfg.intervalSeconds, 300),
-    minInterval: clamp(cfg.minInterval, 30),
-    cnOnly: cfg.cnOnly !== false,
-  }
-}
-
-async function wbSessionDeviceId(account) {
-  const runState = await wbLoadState()
-  if (account.site === 'workbuddy' && wbIdentityOf(account) === 'desktop') return wbIdentityUuid(await wbDevice('login-device', String(runState.salt || ''), 32))
-  const hex = await wbDevice(account.id || account.uid || 'account', String(runState.salt || '') + ':session-device', 32)
-  return wbIdentityUuid(hex)
-}
-
-async function wbSessionReportFingerprint(account, site, deviceId) {
-  const runState = await wbLoadState()
-  return await wbIdFor('session-report', [account.id || '', account.uid || '', account.enterpriseId || '', site.id, wbIdentityOf(account), site.app, deviceId], String(runState.salt || ''))
-}
-
-async function wbSessionPresenceHeaders(account, site, deviceId, includeReport) {
-  const headers = Object.assign(
-    {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: 'Bearer ' + account.access,
-      'X-User-Id': account.uid || '',
-      'User-Agent': 'WorkBuddy/' + site.app,
-      'X-Domain': wbDomainOf(account) || wbHostOf(site.endpoint),
-    },
-    wbClientHeaders(site),
-    wbEnterpriseHeaders(account),
-  )
-  const deviceToken = site.ai ? '' : await wbResolveDeviceToken(account, site)
-  if (deviceToken) headers['X-Device-Token'] = deviceToken
-  if (includeReport && deviceId) {
-    headers['X-Device-Id'] = deviceId
-    headers['X-Channel-Device-Id'] = deviceId
-    headers['X-Device-Name'] = 'WorkBuddy-Desktop'
-  }
-  return headers
-}
-
-async function wbSessionSave(account, update) {
-  return await wbUpdateAccount(account.id, (current) => {
-    if (!wbSameCredentials(current, account) || current.expired) return false
-    update(current)
-    current.updatedAt = Date.now()
-  })
-}
-
-async function wbSessionStop(account, kind, detail) {
-  const reason = wbScrubText(detail || kind || '会话失效', account).slice(0, 200)
-  if (!wbSite(account.site).ai) await wbPauseAccountAuth(account, kind || 'unauthorized', reason)
-  await wbSessionSave(account, (current) => {
-    current.heartbeatStopped = true
-    current.sessionState = 'revoked'
-    current.nextHeartbeatAt = 0
-    current.lastProbeAt = Date.now()
-    current.lastProbeDetail = reason
-  })
-  return { ok: false, state: 'revoked', httpStatus: 401, reported: false, nextHeartbeatSeconds: 0 }
-}
-
-async function wbSessionHeartbeat(account, opts) {
-  const options = opts || {}
-  const now = Date.now()
-  const site = wbSite(account.site)
-  const deviceId = await wbSessionDeviceId(account)
-  const fp = await wbSessionReportFingerprint(account, site, deviceId)
-  let reported = !!account.sessionReportedFp && account.sessionReportedFp === fp
-  if (!reported) {
-    const headers = await wbSessionPresenceHeaders(account, site, deviceId, true)
-    let rep
-    try {
-      rep = await wbHttp(site.endpoint + '/v2/plugin/auth/sessions/report', { method: 'POST', headers: headers, body: '{}', timeoutMs: 15000 }, account)
-    } catch (e) {
-      return { ok: false, state: 'error', httpStatus: 0, reported: false, nextHeartbeatSeconds: WB_SESSION_HEARTBEAT_TRANSIENT_BASE_SEC }
-    }
-    const repEnv = wbParseEnvelope(rep)
-    const repSignal = wbAuthSignal(rep.status, repEnv.code, repEnv.msg || repEnv.message || '', rep.headers)
-    if (rep.status === 401 || String(repEnv.code === undefined ? '' : repEnv.code).trim() === '12153' || (repSignal && repSignal.gone)) {
-      return Object.assign(await wbSessionStop(account, repSignal ? repSignal.kind : 'unauthorized', '会话上报返回 HTTP ' + (rep.status || 401)), { httpStatus: rep.status || 401 })
-    }
-    if (rep.status < 400 && !(repEnv.code !== undefined && Number(repEnv.code) !== 0)) {
-      reported = true
-      await wbSessionSave(account, (current) => {
-        current.sessionReportedFp = fp
-        current.sessionReportedAt = now
-      })
-    }
-  }
-  const headers = await wbSessionPresenceHeaders(account, site, deviceId, false)
-  let res
-  try {
-    res = await wbHttp(site.endpoint + '/v2/plugin/auth/sessions/heartbeat', { method: 'POST', headers: headers, body: '{}', timeoutMs: 15000 }, account)
-  } catch (e) {
-    res = { status: 0, headers: {}, body: '' }
-  }
-  const env = wbParseEnvelope(res)
-  const envCode = env.code !== undefined ? Number(env.code) : 0
-  const signal = wbAuthSignal(res.status, env.code, env.msg || env.message || '', res.headers)
-  if (res.status === 401 || String(env.code === undefined ? '' : env.code).trim() === '12153' || (signal && signal.gone)) {
-    return Object.assign(await wbSessionStop(account, signal ? signal.kind : 'unauthorized', '会话心跳返回 HTTP ' + (res.status || 401)), { httpStatus: res.status || 401, reported: reported })
-  }
-  if (res.status === 404 || res.status === 501) {
-    await wbSessionSave(account, (current) => {
-      current.sessionState = 'unsupported'
-      current.nextHeartbeatAt = now + WB_SESSION_HEARTBEAT_UNSUPPORTED_BACKOFF_SEC * 1000
-      current.lastProbeAt = now
-      current.lastProbeDetail = '上游返回 HTTP ' + res.status + '（暂不支持心跳接口）'
-    })
-    return { ok: false, state: 'unsupported', httpStatus: res.status, reported: reported, nextHeartbeatSeconds: WB_SESSION_HEARTBEAT_UNSUPPORTED_BACKOFF_SEC }
-  }
-  if (res.status >= 400 || (envCode && !Number.isNaN(envCode)) || res.status === 0) {
-    const fails = (Number(account.heartbeatFailures) || 0) + 1
-    const backoff = Math.min(WB_SESSION_HEARTBEAT_TRANSIENT_MAX_SEC, WB_SESSION_HEARTBEAT_TRANSIENT_BASE_SEC * Math.pow(2, Math.min(4, fails - 1)))
-    await wbSessionSave(account, (current) => {
-      current.sessionState = 'error'
-      current.heartbeatFailures = fails
-      current.nextHeartbeatAt = now + backoff * 1000
-      current.lastProbeAt = now
-      current.lastProbeDetail = '会话心跳失败（HTTP ' + (res.status || 0) + '）'
-    })
-    return { ok: false, state: 'error', httpStatus: res.status || 0, reported: reported, nextHeartbeatSeconds: backoff }
-  }
-  let serverSec = 0
-  const rawNext = env.next_heartbeat_seconds !== undefined ? env.next_heartbeat_seconds : env.data && env.data.next_heartbeat_seconds
-  if (Number.isFinite(Number(rawNext)) && Number(rawNext) > 0) serverSec = Math.max(WB_SESSION_HEARTBEAT_MIN_SEC, Math.min(WB_SESSION_HEARTBEAT_MAX_SEC, Math.floor(Number(rawNext))))
-  const floorSec = Math.max(WB_SESSION_HEARTBEAT_MIN_SEC, Math.min(WB_SESSION_HEARTBEAT_MAX_SEC, Math.floor(Number(options.minInterval) || 30)))
-  const fallback = Math.max(WB_SESSION_HEARTBEAT_MIN_SEC, Math.min(WB_SESSION_HEARTBEAT_MAX_SEC, Math.floor(Number(options.intervalSeconds) || 300)))
-  const delay = serverSec ? Math.max(floorSec, serverSec) : Math.max(floorSec, fallback)
-  await wbSessionSave(account, (current) => {
-    current.heartbeatFailures = 0
-    current.heartbeatStopped = false
-    current.sessionState = 'active'
-    current.lastHeartbeatAt = now
-    current.nextHeartbeatAt = now + delay * 1000
-    current.heartbeatInterval = delay
-    current.lastProbeAt = now
-    current.lastProbeDetail = '会话正常（下次心跳 ' + delay + 's）'
-  })
-  return { ok: true, state: 'active', httpStatus: res.status, reported: reported, nextHeartbeatSeconds: delay }
-}
-
-async function wbSessionHeartbeatTick(now) {
-  const cfg = await wbSessionHeartbeatConfig()
-  if (!cfg.enabled) return 0
-  const at = now === undefined ? Date.now() : now
-  const accounts = await wbListAccounts()
-  const due = accounts.filter((a) => a && !a.expired && !wbIsKeyAccount(a) && wbIdentityOf(a) === 'desktop' &&
-    !a.heartbeatStopped && a.sessionState !== 'revoked' && !wbAuthPaused(a, at) &&
-    !(cfg.cnOnly && wbSite(a.site).ai) && !(Number(a.nextHeartbeatAt) > at))
-  let done = 0
-  for (const acct of due.slice(0, 3)) {
-    if (done > 0) await wbSleep(1000)
-    try {
-      await wbSessionHeartbeat(acct, cfg)
-    } catch (e) {
-      console.error('session heartbeat failed: ' + wbScrubText(e && e.message ? e.message : String(e), acct))
-    }
-    done++
-  }
-  return done
+  if (completed) await wbPushSnapshot()
+  return completed
 }
 
 // ---- authenticated reads --------------------------------------------------
 
-/** Headers WorkBuddy's own web/desktop client sends on growth-center calls (plus client.mjs headers()). */
-function wbAccountReadHeaders(site, account) {
-  const headers = Object.assign(
-    {
-      Authorization: 'Bearer ' + account.access,
-      'X-User-Id': account.uid || '',
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/plain, */*',
-      Origin: site.origin,
-      Referer: site.origin + '/profile/growth-center',
-      'X-Domain': wbHostOf(site.endpoint),
-      'X-Product': 'SaaS',
-      'X-IDE-Type': 'WorkBuddy',
-      'X-IDE-Name': 'WorkBuddy',
-      'X-IDE-Version': site.app,
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-Agent-Intent': 'craft',
-      'X-Agent-Purpose': 'conversation',
-      'User-Agent': wbCliAgent(site),
-    },
-    wbKeyHeaders(account),
-    account.enterpriseId
-      ? { 'X-Enterprise-Id': account.enterpriseId, 'X-Tenant-Id': account.enterpriseId }
-      : { 'X-No-Enterprise-Id': '1' },
-  )
-  if (wbIsKeyAccount(account)) delete headers['X-Domain']
-  return headers
-}
-
-/**
- * Reads the catalogue or account status for a build.
- * opts: { base, forwardIdentity, timeoutMs, noRetry, optionalCatalog }
- * Retries HTTP 429 twice (Retry-After or 5 s / 20 s), renews once on an invalid_token 401.
- */
-async function wbRequest(account, method, path, opts) {
-  const options = opts || {}
+// A catalogue or task challenge cannot trigger a second credential rotation.
+// Only an explicit session revocation affects unrelated operations.
+async function wbRequest(account, method, path, options = {}) {
   const site = wbSite(account.site)
-  let a = await wbEnsureFresh(account)
-  let rateLimited = 0
-  let renewed = false
-  for (;;) {
-    const identityAccount = Object.assign({}, a, { identity: options.forwardIdentity || wbIdentityOf(account) })
-    const requestSite = wbForwardSite(identityAccount)
-    const base = options.base || requestSite.endpoint
-    let headers
-    if (options.headers) {
-      headers = Object.assign({}, options.headers, options.extra || {})
-    } else if (wbIdentityOf(identityAccount) !== 'desktop') {
-      headers = await wbBuildIdentityHeaders(requestSite, identityAccount)
-      if (path === '/v3/config') headers.Accept = 'application/json'
-      delete headers['Content-Type']
-    } else {
-      headers = Object.assign({}, wbAccountReadHeaders(requestSite, a), options.extra || {})
-      if (path === '/v3/config') {
-        headers.Accept = 'application/json'
-        // liveModels(): sign() + Accept, without growth-center web headers.
-        for (const key of ['Origin', 'Referer', 'Content-Type', 'X-No-Enterprise-Id']) delete headers[key]
-      }
-    }
-    if (!options.headers) await wbAttachDeviceToken(headers, requestSite, path === '/v3/config' ? identityAccount : a)
-    const init = { method: method, headers: headers, timeoutMs: options.timeoutMs || 30000 }
+  const base = options.base || site.endpoint
+  if (base !== site.endpoint && base !== site.billing) throw wbErr('未知的 WorkBuddy 服务地址')
+  const catalog = path === '/v3/config' || options.optionalCatalog
+  const billing = options.billingAuth
+  const checkin = path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
+  for (let attempt = 0; ; attempt++) {
+    const a = await wbEnsureFresh(account)
+    if (options.taskAuth && (a.enterpriseId || (site.ai && !checkin))) throw wbErr('该账号不支持这项任务', { status: 403 })
+    const headers = { ...wbSignedHeaders(site, a), Accept: 'application/json' }
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+    if (options.taskAuth && !checkin) headers['X-No-Enterprise-Id'] = '1'
+    wbAttachDeviceToken(headers, a)
+    const init = { method, headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
     const res = await wbHttp(base + path, init, a)
     const env = wbParseEnvelope(res)
-    const code = env.code !== undefined ? Number(env.code) : 0
-    // A provider refresh may try every account. A catalogue challenge must not rotate them all.
-    if ((path === '/v3/config' && (res.status === 401 || code === 12153)) ||
-        (options.optionalCatalog && (res.status >= 400 || code))) {
-      const why = env.msg || env.message || (env.error && env.error.message) || ''
-      const signal = wbAuthSignal(res.status, env.code, why, res.headers)
-      if (env.externalRevocation === true || (env.data && env.data.externalRevocation === true)) await wbMarkExpired(a, 'externalRevocation')
-      else if (!wbGatewayHtml(res.headers, res.body) && (env.error === 'invalid_grant' || env.error?.code === 'invalid_grant')) await wbMarkExpired(a, 'invalid_grant')
-      else if ((signal && signal.gone) || /invalid_grant/i.test(why)) await wbMarkExpired(a, why)
-      throw wbErr('模型目录不可用（HTTP ' + res.status + (code ? '，code ' + code : '') + '）', { status: res.status, code: env.code })
+    const code = Number(env.code) || 0
+    const status = res.status
+    if (wbRevokedResponse(res.headers, res.body)) {
+      const reason = /invalid_grant/i.test(res.body) ? 'invalid_grant' : '登录已被 WorkBuddy 撤销'
+      await wbMarkExpired(a, reason)
+      throw wbErr('登录已被撤销，请重新登录', { status: 401, code, signInGone: true })
     }
-    if (res.status === 429) {
-      if (options.noRetry || rateLimited >= 2) {
-        throw wbErr(path + ': 上游限流（HTTP 429），稍后会自动重试', { status: 429, code: env.code, said: env.msg || env.message, limited: true })
-      }
-      await wbSleep(wbBackoffMs(res.headers, rateLimited))
-      rateLimited++
+    if (status === 401 || code === 12153) {
+      const label = wbVerificationError(env) || (catalog ? '模型目录不可用' : billing ? '余额查询鉴权失败' : checkin ? '签到鉴权失败' : '任务鉴权失败')
+      throw wbErr(label + '（HTTP ' + status + (code ? '，code ' + code : '') + '）', {
+        status, code, taskAuthRefusal: !catalog && !billing, billingAuthRefusal: !!billing, catalogAuthRefusal: !!catalog,
+      })
+    }
+    if (status === 429 && method === 'GET' && !options.noRetry && attempt < 2) {
+      await wbSleep(wbBackoffMs(res.headers, attempt))
       continue
     }
-    if (!options.taskAuth && res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
-      renewed = true
-      a = await wbEnsureFresh(a, { force: true })
-      if (options.noReplay) throw wbErr('登录已续期，请刷新核对领取状态', { status: 401 })
-      continue
-    }
-    const refused = res.status >= 400 || (code !== 0 && !Number.isNaN(code))
-    if (refused) {
-      const why = env.msg || env.message || (env.error && env.error.message) || 'HTTP ' + res.status
-      const signal = wbAuthSignal(res.status, env.code, why, res.headers)
-      let taskRevocation = ''
-      if (options.taskAuth && !wbGatewayHtml(res.headers, res.body)) {
-        if (env.externalRevocation === true || env.data?.externalRevocation === true) taskRevocation = 'externalRevocation'
-        else if (/\binvalid_grant\b/i.test(why) || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant') taskRevocation = 'invalid_grant'
-        else if (signal && signal.gone) taskRevocation = why
-      }
-      if (taskRevocation) await wbMarkExpired(a, taskRevocation)
-      if (!options.taskAuth && signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
-      throw wbErr(path + ': ' + why + (res.status >= 400 ? ' (HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + ')' : ''), {
-        status: res.status,
-        code: env.code !== undefined ? env.code : undefined,
-        said: why,
-        headers: res.headers || {},
-        restricted: wbIsRestricted(res.status, env),
-        ...((options.taskAuth ? taskRevocation : signal && signal.gone) ? { signInGone: true } : {}),
-        ...(options.taskAuth && signal && !taskRevocation ? { taskAuthRefusal: true } : {}),
+    if (status < 200 || status >= 300 || code || env.error) {
+      const restricted = wbIsRestricted(status, env)
+      const blocked = checkin && WB_CHECKIN_BLOCKED.test(env.msg || env.message || env.error?.message || '')
+      const why = wbVerificationError(env) || (blocked ? '签到被安全检查拦截' : restricted ? '账号受限' : status === 429 ? '上游限流' : catalog ? '模型目录不可用' : 'WorkBuddy 请求失败')
+      throw wbErr(why + '（HTTP ' + status + (code ? '，code ' + code : '') + '）', {
+        status, code, restricted, blocked, limited: status === 429,
       })
     }
     return env.data !== undefined ? env.data : env
@@ -994,117 +812,10 @@ function wbGet(account, path, opts) {
   return wbRequest(account, 'GET', path, opts)
 }
 
-// ---- billing meter (check-in, credits) ---------------------------------------
-
-const wbMeterResourcePaths = ['get-user-resource-summary', 'get-user-resource-paid-packages', 'get-user-resource-free-packages']
-
-function wbCheckinPath(path) {
-  return path === '/v2/billing/meter/checkin-activity-status' || path === '/v2/billing/meter/daily-checkin'
+function wbMeter(account, path, body) {
+  return wbRequest(account, 'POST', path, { taskAuth: true, body, timeoutMs: 20000 })
 }
 
-function wbMeterHeaders(site, account, path) {
-  const resource = wbMeterResourcePaths.some((p) => path.indexOf(p) >= 0)
-  const checkin = wbCheckinPath(path)
-  const headers = Object.assign(
-    {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'User-Agent': checkin ? wbCheckinAgent(site) : 'WorkBuddy/' + site.app,
-      Authorization: 'Bearer ' + account.access,
-      'X-User-Id': account.uid || '',
-      'X-Domain': wbDomainOf(account),
-      'X-Product': 'SaaS',
-      'X-IDE-Type': 'WorkBuddy',
-    },
-    wbKeyHeaders(account),
-    resource && site.billingLanguage ? { 'Accept-Language': site.billingLanguage } : {},
-    wbEnterpriseHeaders(account),
-  )
-  if (wbIsKeyAccount(account)) delete headers['X-Domain']
-  return headers
-}
-
-/** POSTs a billing meter path on the build's API endpoint (the official plugin's meter()); errors carry status/code. */
-async function wbMeter(account, path, body) {
-  const site = wbSite(account.site)
-  let a = await wbEnsureFresh(account)
-  let renewed = false
-  for (;;) {
-    const headers = wbMeterHeaders(site, a, path)
-    const devTok = wbIdentityOf(a) === 'cli' && !site.ai ? '' : await wbResolveDeviceToken(a, site)
-    if (devTok) headers['X-Device-Token'] = devTok
-    const res = await wbHttp(site.endpoint + path, {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify(body === undefined ? {} : body),
-      timeoutMs: 20000,
-    }, a)
-    const parsed = wbJsonParse(res.body || '')
-    const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-    // Check-in uses a separate app session. Its gateway can refuse every account
-    // while the same accounts still complete chat requests.
-    const checkin = wbCheckinPath(path)
-    const gone = checkin && !wbGatewayHtml(res.headers, res.body) && (env.externalRevocation === true || env.data?.externalRevocation === true || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant' ||
-      ((res.status >= 400 || Number(env.code)) && wbRevokedResponse(res.headers, res.body)))
-    if (checkin && (res.status === 401 || Number(env.code) === 12153 || gone)) {
-      if (gone) await wbMarkExpired(a, 'refresh token revoked')
-      throw wbErr(gone ? '登录已被撤销，请重新登录' : '签到鉴权失败（' + (Number(env.code) === 12153 ? '12153' : 'HTTP 401') + '）', {
-        status: res.status, code: env.code, signInGone: gone, taskAuthRefusal: !gone,
-      })
-    }
-    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.body)) {
-      renewed = true
-      a = await wbEnsureFresh(a, { force: true })
-      continue
-    }
-    if (res.status >= 400 && !parsed.ok) {
-      const raw = wbScrubText(String(res.body || '').replace(/<[^>]*>/g, ' '), a)
-      const signal = wbAuthSignal(res.status, 0, raw, res.headers)
-      if (signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + raw).catch(() => {})
-      throw wbErr(raw || 'HTTP ' + res.status, { status: res.status, code: 0, said: raw, headers: res.headers || {}, ...(signal && signal.gone ? { signInGone: true } : {}) })
-    }
-    const code = Number.parseInt(env.code, 10) || 0
-    if (res.status >= 400 || code) {
-      const why = env.msg || env.message || (env.error && env.error.message) || (parsed.ok ? 'HTTP ' + res.status : 'error ' + code)
-      const said = env.msg || why
-      const signal = wbAuthSignal(res.status, env.code !== undefined ? env.code : code, said, res.headers)
-      if (signal && !signal.gone && !site.ai) await wbPauseAccountAuth(a, signal.kind, path + ': ' + why).catch(() => {})
-      throw wbErr(said, { status: res.status, code: code, said: said, invalidToken: res.status === 401 && wbCanRenewChallenge(res.headers, res.body), headers: res.headers || {}, ...(signal && signal.gone ? { signInGone: true } : {}) })
-    }
-    if (!parsed.ok && res.ok && String(res.body || '').trim() !== '') {
-      throw wbErr('无法解析 WorkBuddy 的回答', { status: res.status, code: 0, unreadable: true })
-    }
-    return env.data !== undefined ? env.data : null
-  }
-}
-
-/** POSTs a billing path on an explicit base host. */
-async function wbBillingRequest(account, base, path, body) {
-  const site = wbSite(account.site)
-  const a = await wbEnsureFresh(account)
-  const headers = wbMeterHeaders(site, a, path)
-  const devTok = wbIdentityOf(a) === 'cli' && !site.ai ? '' : await wbResolveDeviceToken(a, site)
-  if (devTok) headers['X-Device-Token'] = devTok
-  const res = await wbHttp(base + path, {
-    method: 'POST',
-    headers: headers,
-    body: JSON.stringify(body === undefined ? {} : body),
-    timeoutMs: 20000,
-  }, a)
-  const env = wbParseEnvelope(res)
-  const code = env.code !== undefined ? Number(env.code) : 0
-  // A read-only balance failure is not a chat challenge. Stop this read before
-  // trying another billing host, keeping both the last balance and the refusal.
-  if (res.status >= 400 || (code !== 0 && !Number.isNaN(code)) || env.externalRevocation === true || env.data?.externalRevocation === true || env.error === 'invalid_grant' || env.error?.code === 'invalid_grant') {
-    if (wbRevokedResponse(res.headers, res.body)) {
-      await wbMarkExpired(a, 'refresh token revoked')
-      throw wbErr('登录已被撤销，请重新登录', { status: res.status, signInGone: true })
-    }
-    if (res.status === 401 || code === 12153) {
-      throw wbErr('余额查询鉴权失败（' + (code === 12153 ? '12153' : 'HTTP 401') + '）', { status: res.status, code, billingAuthRefusal: true })
-    }
-    const why = env.msg || env.message || (env.error && env.error.message) || 'HTTP ' + res.status
-    throw wbErr(why + ' (HTTP ' + res.status + (env.code ? ', code ' + env.code : '') + ')', { status: res.status, code: env.code, said: why, headers: res.headers || {} })
-  }
-  return env.data !== undefined ? env.data : env
+function wbBillingRequest(account, base, path, body) {
+  return wbRequest(account, 'POST', path, { billingAuth: true, base, body, timeoutMs: 20000 })
 }

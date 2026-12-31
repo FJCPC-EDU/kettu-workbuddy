@@ -73,7 +73,7 @@ test('C: the Status view is bilingual, including revoked auto-disabled routing s
   assert.equal(f['Accounts'].value, '2')
   assert.equal(f['Usable accounts'].value, '1')
   assert.equal(f["Today's check-in"].value, '1/2')
-  assert.equal(f['Total credits'].value, '170')
+  assert.equal(f['Total credits'].value, '150', 'retired balances are excluded from available credit')
   assert.equal(f['Routing enabled'].value, '0')
   assert.ok(f['Model providers'].value.startsWith('China: injected 1 model · '), f['Model providers'].value)
   assert.ok(f['Model providers'].value.includes('International: waiting for sign-in'), f['Model providers'].value)

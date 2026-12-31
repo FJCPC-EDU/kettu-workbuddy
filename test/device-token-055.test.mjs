@@ -1,127 +1,139 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadPlugin, makeAccount, storageWithAccounts, apiResponse } from './helpers.mjs'
+import { loadPlugin, apiResponse, apiError, makeAccount, storageWithAccounts } from './helpers.mjs'
 
-test('device token settings: rejects CLI results for desktop and accepts a matching SDK', async () => {
-  const account = makeAccount({ id: 'wb_dt1', name: '令牌号' })
-  let client = 'cli'
-  const native = { running: false, starts: 0 }
-  let plugin = null
-  const emit = (message) => plugin.emit('native.message', { message })
-  const reply = (id, result) => Promise.resolve().then(() => emit({ type: 'reply', id, ok: true, result }))
-  const nativeCalls = {
-    async start() {
-      native.starts++
-      native.running = true
-      Promise.resolve().then(() => emit({ type: 'hello', version: '0.5.15', pid: 1 }))
-      return null
-    },
-    async stop() { native.running = false; return null },
+const now = Date.parse('2026-12-28T08:00:00+08:00')
+const metadata = { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1,
+  nativeLoginSupported: false, deviceTokenSupported: false }
+const stale = { 'device-token-desktop': { client: 'workbuddy', token: 'old-local-proof', expiresAt: now + 3600000 },
+  'device-token': 'old-static-proof', 'device-tokens': { global: { token: 'old-global-proof' } } }
+const pathOf = url => new URL(url).pathname
+const chat = { id: 'turn', method: 'POST', path: '/v1/cn/chat/completions',
+  body: JSON.stringify({ model: 'vision', stream: false, messages: [{ role: 'user', content: 'hello' }] }) }
+const snapshot = p => p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot').then(r => r.data)
+
+async function boot(installed, opts = {}) {
+  let p
+  const emit = message => Promise.resolve().then(() => p.emit('native.message', { message }))
+  const native = installed && {
+    async start() { emit({ type: 'hello', pid: 1 }) },
     async send(frame) {
-      if (frame.type === 'info') {
-        reply(frame.id, { hostname: 'fixture', os: 'windows', arch: 'amd64', primary: '192.168.1.5', version: '0.5.15', lanIps: [], allIps: [] })
-        return null
-      }
-      if (frame.type === 'deviceTokenStatus') {
-        reply(frame.id, { found: [{ client: 'cli', sdk: 'C:/Users/x/.kettu/harnesses/codebuddy/2.192.0/node_modules/@tencent-ai/codebuddy-code/vendor/turing/win32-x64', program: 'C:/Program Files/nodejs/node.exe' }], count: 1 })
-        return null
-      }
-      if (frame.type === 'deviceToken') {
-        assert.equal(frame.name, 'workbuddy')
-        reply(frame.id, { ready: true, bytes: 12, client, sdk: 'C:/sdk', token: 'v3:testtoken' })
-        return null
-      }
-      return null
+      const result = frame.type === 'workbuddyStatus' ? installed : {}
+      emit({ type: 'reply', id: frame.id, ok: true, result })
     },
   }
-  plugin = loadPlugin({ storage: storageWithAccounts([account]), prefs: { registerProviders: false, autoCheckin: false }, native: nativeCalls })
-  await plugin.settle()
-  const before = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
-  assert.equal(before.data.deviceToken.ready, false)
-  assert.equal(before.data.deviceToken.detected[0].client, 'cli')
-  assert.equal(before.data.deviceToken.detected[0].sdk.includes('codebuddy-code'), true)
-  const refused = await plugin.sendFromPanel({ type: 'deviceToken.refresh' }, m => m.type === 'toast')
-  assert.equal(refused.tone, 'warn')
-  assert.equal(plugin.store.has('device-token-desktop'), false)
-  client = 'workbuddy'
-  const toast = await plugin.sendFromPanel({ type: 'deviceToken.refresh' }, (m) => m.type === 'toast')
-  assert.match(toast.message, /生效/)
-  const after = await plugin.sendFromPanel({ type: 'snapshot' }, (m) => m.type === 'snapshot')
-  assert.equal(after.data.deviceToken.ready, true)
-  assert.equal(after.data.deviceToken.source, 'native-sdk')
+  p = loadPlugin({ now, storage: stale, timeoutCap: 60, native, ...opts })
+  await p.settle()
+  return p
+}
+
+function assertNoPrivateAccess(p) {
+  for (const frame of p.nativeSent) assert.ok(['info', 'workbuddyStatus'].includes(frame.type), frame.type)
+  for (const frame of p.nativeSent.filter(f => f.type === 'workbuddyStatus')) assert.deepEqual(Object.keys(frame).sort(), ['id', 'type'])
+  for (const { name, args } of p.calls) if (name.startsWith('storage.')) assert.doesNotMatch(String(args[0]), /^(device-token|windows-cli|codebuddy|adopt-)/i)
+  for (const { init } of p.requests) {
+    for (const key of Object.keys(init.headers)) assert.doesNotMatch(key, /^(x-device-|x-channel-device-|x-stainless-|x-client-|x-ide-|x-codebuddy|baggage|origin|referer)/i)
+    assert.match(init.headers['User-Agent'], /^kettu-workbuddy\/\d+\.\d+\.\d+$/)
+  }
+  assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.notifications, p.nativeSent, p.store.get('log')]), /old-\w+-proof|fixture-private|fixture-auth-/)
+}
+
+test('signed desktop metadata is display-only and a probe accepts no path or client override', async () => {
+  const mixed = { found: [...metadata.found, { client: 'workbuddy-ai', version: '5.0.2', layout: 'flat', program: 'fixture-private' },
+    { client: 'other', version: '1.2.3', layout: 'flat' }, { client: 'workbuddy', version: 'fixture-private', layout: 'flat' }], count: 4 }
+  const p = await boot(mixed)
+  const snap = await snapshot(p)
+  assert.deepEqual(snap.workbuddyStatus, { ...metadata, count: 2, checkedAt: now, error: '',
+    found: [...metadata.found, { client: 'workbuddy-ai', version: '5.0.2', layout: 'flat' }] })
+  assert.deepEqual(snap.accounts, [])
+  assert.equal(snap.providers.workbuddy.placeholder, 'login')
+  assert.equal(snap.access.enabled, false)
+  assert.equal((await p.emit('network.request', chat))[0].status, 503)
+  await p.sendFromPanel({ type: 'workbuddyStatus.refresh', path: 'fixture-private', client: 'other' }, m => m.saved === 'workbuddyStatus.refresh')
+  assert.equal(p.nativeSent.filter(f => f.type === 'workbuddyStatus').length, 2)
+  assert.equal(p.requests.length, 0)
+  assertNoPrivateAccess(p)
 })
 
-test('desktop SDK proof follows login, concurrent chat, renewal failure, expiry and restart', async () => {
-  const now = Date.now(), minute = 60000
-  const accounts = ['one', 'two'].map(id => makeAccount({ id, uid: id, name: id, access: 'access-' + id, refresh: 'refresh-' + id, expires: now + 86400000 }))
-  const legacy = { global: { source: 'native-sdk', token: 'unscoped', expiresAt: now + 3600000 } }
-  let attempts = 0, fail = false, pause
-  async function start(at, storage) {
-    let p
-    const emit = message => Promise.resolve().then(() => p.emit('native.message', { message }))
-    p = loadPlugin({ now: at, storage, prefs: { registerProviders: false, autoCheckin: false }, native: {
-      async start() { emit({ type: 'hello', version: '0.5.15', pid: 1 }) },
-      async send(frame) {
-        let result = {}
-        if (frame.type === 'deviceToken') {
-          assert.equal(frame.name, 'workbuddy')
-          attempts++
-          if (pause) await pause
-          result = { ready: !fail, client: 'workbuddy', token: 'sdk-' + attempts }
-        }
-        emit({ type: 'reply', id: frame.id, ok: true, result })
+for (const installed of [metadata, { ...metadata, found: [], count: 0 }, null]) {
+  test('one browser grant serves catalogue, balance, tasks and a delivered chat, desktop count ' + (installed?.count ?? 'unavailable'), async () => {
+    const p = await boot(installed, {
+      fetch: async url => {
+        const path = pathOf(url)
+        if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'fixture-private-state', authUrl: 'https://copilot.tencent.com/login' })
+        if (path === '/v2/plugin/auth/token') return apiResponse({ accessToken: 'fixture-auth-one', refreshToken: 'fixture-auth-renew', expiresIn: 7200 })
+        if (path === '/v2/plugin/login/account') return apiResponse({ uid: 'u-one', nickname: 'One', type: 'personal' })
+        if (path === '/v3/config') return apiResponse({ agents: [{ name: 'workbuddy', models: ['vision'] }], models: [{ id: 'vision', supportsImages: true, supportsToolCall: true }] })
+        if (path === '/billing/meter/get-user-resource') return apiResponse({ Accounts: [{ CapacityRemain: 88 }] })
+        if (path === '/v2/billing/meter/checkin-activity-status') return apiResponse({ active: true, today_checked_in: true, today_credit: 4 })
+        if (path === '/v2/activity/growth/tasks') return apiResponse({ tasks: [{ task_code: 'ai_chat', status: 'completed', title: 'Eligible' }] })
+        if (path.endsWith('/travel/status')) return apiResponse({ state: 'traveling' })
+        if (path.endsWith('/streak')) return apiResponse({ streak: { days: 3 } })
+        return apiResponse({})
       },
-    }, fetch: async url => {
-      if (url.includes('/auth/state')) return apiResponse({ state: 'fixture', authUrl: 'https://copilot.tencent.com/login' })
-      if (url.includes('/auth/token?')) return apiResponse({ accessToken: 'replacement', expiresIn: 86400 })
-      if (url.includes('/login/account')) return apiResponse({ uid: 'one', type: 'personal' })
-      return apiResponse({})
-    }, open: async () => ({ status: 200, handle: 'chat' }),
-    read: async () => ({ data: 'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', done: true }) })
-    await p.settle()
-    return p
-  }
-  async function chat(p, expected) {
-    const from = p.requests.length
-    const answers = await Promise.all(accounts.map(a => p.emit('network.request', { id: a.id, method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: a.id }] }) })))
-    assert.deepEqual(answers.map(([r]) => r.status), [200, 200])
-    const headers = p.requests.slice(from).filter(r => r.open).map(r => r.init.headers)
-    assert.deepEqual(headers.map(h => h['X-User-Id']).sort(), ['one', 'two'])
-    for (const h of headers) assert.equal(h['X-Device-Token'], expected)
-  }
-  const p = await start(now, { ...storageWithAccounts(accounts), 'device-tokens': legacy })
-  await chat(p, undefined)
-  const started = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, m => m.type === 'login.started')
-  await p.sendFromPanel({ type: 'login.poll', id: started.login.id }, m => m.type === 'login.done')
-  const login = p.requests.filter(r => r.url.includes('/auth/') || r.url.includes('/login/account'))
-  assert.equal(login.length, 3)
-  for (const r of login) assert.equal(r.init.headers['X-Device-Token'], 'sdk-1')
-  await chat(p, 'sdk-1')
-  p.clock.now += 10 * minute
-  await Promise.all([p.emit('background.wake'), p.emit('background.wake')])
-  await p.waitFor(() => p.store.get('device-token-desktop')?.token === 'sdk-2')
-  assert.equal(attempts, 2)
-  await chat(p, 'sdk-2')
-  const q = await start(p.clock.now, Object.fromEntries(p.store))
-  await chat(q, 'sdk-2')
-  fail = true
-  q.clock.now += 10 * minute
-  await q.emit('background.wake')
-  await q.waitFor(() => q.store.get('device-token-status')?.ok === false)
-  await chat(q, 'sdk-2')
-  q.clock.now += 5 * minute
-  await chat(q, undefined)
-  fail = false
-  let resume
-  pause = new Promise(resolve => { resume = resolve })
-  await q.emit('background.wake')
-  await q.waitFor(() => attempts === 4)
-  const newer = { at: q.clock.now + 1, client: 'workbuddy', token: 'newer', expiresAt: q.clock.now + 10 * minute }
-  q.store.set('device-token-desktop', newer)
-  resume()
-  await q.settle()
-  await chat(q, 'newer')
-  assert.equal(q.store.get('account:one').access, 'replacement')
-  assert.equal(q.store.get('device-tokens').global.token, 'unscoped')
-  assert.doesNotMatch(JSON.stringify(q.posted), /sdk-2|unscoped|newer/)
+      open: async () => ({ status: 200, handle: 'answer' }),
+      read: async () => ({ data: 'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', done: true }),
+    })
+    const initial = await snapshot(p)
+    assert.equal(initial.workbuddyStatus.nativeLoginSupported, false)
+    assert.equal(initial.workbuddyStatus.deviceTokenSupported, false)
+    assert.equal(initial.workbuddyStatus.count, installed?.count || 0)
+    assert.equal(!!initial.workbuddyStatus.error, !installed)
+    const start = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, m => m.type === 'login.started')
+    const done = await p.sendFromPanel({ type: 'login.poll', id: start.login.id }, m => m.type === 'login.done')
+    assert.equal(done.account.expired, false)
+    assert.equal(done.account.needsLogin, false)
+    assert.equal(p.opened.length, 1)
+    await p.waitFor(() => p.store.get('tasks:v2:' + done.account.id)?.tasks?.length)
+    const snap = await snapshot(p)
+    assert.equal(snap.accounts[0].credits.total, 88)
+    assert.equal(snap.accounts[0].streak.days, 3)
+    assert.equal(snap.accounts[0].checkin.outcome, 'done')
+    assert.equal(snap.tasks.accounts[0].open[0].action, 'claim')
+    assert.equal(snap.tasks.accounts[0].sections.travel.items.find(i => i.type === 'travel').state, 'traveling')
+    assert.equal(p.providers.get('cn').models[0].id, 'vision')
+    assert.equal((await p.emit('network.request', chat))[0].status, 200)
+    await p.waitFor(() => p.store.get('forward-live')?.[0]?.state === 'done')
+    assert.equal(JSON.parse(p.writes.filter(w => w.handle === chat.id).map(w => w.data).join('')).choices[0].message.content, 'Hello')
+    assert.equal(p.store.get('forward-live')[0].accountId, done.account.id)
+    assert.equal(p.requests.filter(r => pathOf(r.url) === '/v2/plugin/auth/token').length, 1)
+    for (const { url, init } of p.requests) {
+      const path = pathOf(url)
+      if (path.startsWith('/v2/plugin/auth/')) { assert.equal(init.headers.Authorization, undefined); continue }
+      assert.equal(init.headers.Authorization, 'Bearer fixture-auth-one')
+      if (path !== '/v2/plugin/login/account') assert.equal(init.headers['X-User-Id'], 'u-one')
+      if (init.method !== 'GET') assert.ok(['/billing/meter/get-user-resource', '/v2/billing/meter/checkin-activity-status', '/v2/chat/completions'].includes(path), path)
+    }
+    assertNoPrivateAccess(p)
+  })
+}
+
+test('a device refusal never creates an account or gets retried under another client', async () => {
+  const p = await boot(metadata, { fetch: async url => {
+    if (url.includes('/auth/state')) return apiResponse({ state: 'fixture-private-state', authUrl: 'https://copilot.tencent.com/login' })
+    return apiError(403, { code: 403, msg: 'fixture-private-device-refusal' })
+  } })
+  const start = await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, m => m.type === 'login.started')
+  const failure = await p.sendFromPanel({ type: 'login.poll', id: start.login.id }, m => m.type === 'login.error')
+  assert.match(failure.message, /403/)
+  assert.equal(failure.retryable, false)
+  assert.equal(p.store.has('account-index'), false)
+  assert.equal(p.requests.length, 2)
+  await p.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, m => m.type === 'login.started')
+  assert.equal(p.opened.length, 2)
+  assertNoPrivateAccess(p)
+})
+
+test('a WorkBuddy browser proof stays with its issuing login and expires without a local fallback', async () => {
+  const a = makeAccount({ source: 'workbuddy', deviceToken: 'fixture-private-proof', deviceTokenExpiresAt: now + 1000, expires: now + 3600000 })
+  const p = await boot(metadata, { storage: { ...stale, ...storageWithAccounts([a]) }, prefs: { registerProviders: false },
+    open: async () => ({ status: 403, handle: 'refused' }), read: async () => ({ data: '{}', done: true }) })
+  await p.emit('network.request', chat)
+  assert.equal(p.requests.find(r => r.open).init.headers['X-Device-Token'], a.deviceToken)
+  p.clock.now += 2000
+  const before = p.requests.length
+  await p.sendFromPanel({ type: 'account.refresh', id: a.id })
+  assert.ok(p.requests.length > before)
+  for (const r of p.requests.slice(before)) assert.equal(r.init.headers['X-Device-Token'], undefined)
+  assert.doesNotMatch(JSON.stringify([p.posted, p.logs, p.notifications, p.nativeSent]), /fixture-private-proof|old-\w+-proof/)
 })

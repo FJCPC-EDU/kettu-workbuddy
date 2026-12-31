@@ -119,7 +119,8 @@ for (const status of [500, 429, 401]) test('live records upstream HTTP ' + statu
   assert.equal(r.status, status)
   assert.equal(r.stage, 'open')
   assert.equal(r.credits, undefined)
-  assert.ok(r.error.includes('failure'))
+  assert.ok(r.error.includes('HTTP ' + status))
+  assert.doesNotMatch(r.error, /failure/)
   const snapshot = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   for (const token of [account.access, account.refresh]) assert.ok(!JSON.stringify(snapshot).includes(token))
   if (status === 401) {
@@ -211,7 +212,8 @@ const richEvent = () => {
     messages: [
       { role: 'system', content: 'SYSTEM SECRET PROMPT' },
       { role: 'user', content: 'PRIVATE QUESTION' },
-      { role: 'tool', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'probe', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c', content: 'PRIVATE TOOL OUTPUT '.repeat(10) },
       { role: 'assistant', content: 'PRIVATE ANSWER' },
     ],
     tools: [{ type: 'function', function: { name: 'probe', description: 'PRIVATE TOOL SCHEMA', parameters: { type: 'object', properties: {} } } }],
@@ -240,7 +242,7 @@ test('live rows keep route timestamps and context composition numbers only', asy
   assert.equal(ctx.system + ctx.tools + ctx.toolResults + ctx.conversation, ctx.total)
   assert.ok(ctx.system > 0 && ctx.tools > 0 && ctx.toolResults > 0 && ctx.conversation > 0 && ctx.total > 0)
   assert.equal(ctx.estimated, true)
-  assert.equal(ctx.messageCount, 4)
+  assert.equal(ctx.messageCount, 5)
   assert.equal(ctx.toolCount, 1)
   assert.ok(!JSON.stringify(r).includes('PRIVATE'))
   assert.ok(!JSON.stringify(r).includes('SYSTEM SECRET'))
@@ -272,7 +274,8 @@ test('wbLiveSafeRows reads accounts once and the hello snapshot caps live rows a
   const saved = Array.from({ length: 80 }, (_, i) => ({ id: 'r' + i, state: 'done', startedAt: Date.now() - i * 1000, endedAt: Date.now() - i * 1000 + 500, durationMs: 500, accountName: 'acc' + i, usage: {} }))
   const p = await boot({ storage: { ...storageWithAccounts(accounts), 'forward-live': saved } })
   await p.settle()
-  const before = p.calls.filter((c) => c.name === 'storage.get').length
+  // Slice the complete call log at this point, not at the number of reads.
+  const before = p.calls.length
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.live.length, 50)
   assert.equal(snap.data.live[0].id, 'r0')

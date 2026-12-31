@@ -10,7 +10,7 @@ async function wbStoreGet(key, fallback, strict = false) {
     return value === null || value === undefined ? fallback : value
   } catch (e) {
     if (strict) throw e
-    console.error('storage.get ' + key + ' failed: ' + (e && e.message))
+    console.error('storage.get failed')
     return fallback
   }
 }
@@ -46,7 +46,7 @@ async function wbStoreSet(key, value, options) {
     if (WB_STORE_RETRY_KEYS[key]) delete wbStoreRetry[key]
     return true
   } catch (e) {
-    console.error('storage.set ' + key + ' failed: ' + (e && e.message))
+    console.error(WB_STORE_RETRY_KEYS[key] ? 'storage.set ' + key + ' failed' : 'storage.set failed')
     if (WB_STORE_RETRY_KEYS[key]) {
       const prev = wbStoreRetry[key]
       const fails = (prev ? prev.fails : 0) + 1
@@ -124,8 +124,7 @@ function wbLedger(key, delay, load) {
 
 async function wbStoreDel(key) {
   try {
-    await kettu.call('storage.delete', key)
-    return true
+    return await kettu.call('storage.delete', key) !== false
   } catch (e) {
     return false
   }
@@ -133,52 +132,25 @@ async function wbStoreDel(key) {
 
 // ---- accounts ----------------------------------------------------------------
 
-async function wbAccountIds() {
-  const ids = await wbStoreGet('account-index', [])
-  return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
+async function wbAccountIds(strict = false) {
+  const ids = await wbStoreGet('account-index', [], strict)
+  if (strict && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length)) {
+    throw wbErr('账号索引异常，请检查存储')
+  }
+  return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []
 }
 
 async function wbLoadAccount(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
   const a = await wbStoreGet('account:' + id, null, strict)
-  return a && typeof a === 'object' && a.id ? a : null
+  return a && typeof a === 'object' && a.id === id ? a : null
 }
 
-/**
- * When this install has no accounts (a new plugin id from a new install path), adopt the
- * account records of the previous kettu-workbuddy install once. Only account keys are copied;
- * settings and logs are left alone, and nothing is written when an account already exists.
- */
-async function wbAdoptAccountsOnce() {
-  if ((await wbAccountIds()).length) return 0
-  const done = await wbStoreGet('adopt-done', null)
-  if (done && done.at) return 0
-  const res = await wbNativeStateAdopt().catch(() => null)
-  const values = res && res.found && res.values && typeof res.values === 'object' ? res.values : null
-  const ids = values && Array.isArray(values['account-index']) ? values['account-index'].filter((id) => typeof id === 'string' && id) : []
-  if (!ids.length) return 0
-  let copied = 0
-  for (const id of ids) {
-    const account = values['account:' + id]
-    if (!account || typeof account !== 'object') continue
-    if (!await wbStoreSet('account:' + id, account)) continue
-    copied++
-  }
-  if (!copied) return 0
-  if (!await wbStoreSet('account-index', ids)) return 0
-  await wbStoreSet('adopt-done', { at: Date.now(), from: String(res.from || ''), count: copied })
-  await wbLog('已从上一个安装恢复 ' + copied + ' 个账号', 'ok', null)
-  return copied
-}
-
-async function wbListAccounts() {
-  const ids = await wbAccountIds()
-  const out = []
-  for (const id of ids) {
-    const a = await wbLoadAccount(id)
-    if (a) out.push(a)
-  }
-  return out
+async function wbListAccounts(strict = false) {
+  const ids = await wbAccountIds(strict)
+  const rows = await Promise.all(ids.map(id => wbLoadAccount(id, strict)))
+  if (strict && rows.some(a => !a)) throw wbErr('账号记录不完整，请检查存储')
+  return rows.filter(Boolean)
 }
 
 // Account-object writes and removal share one queue. Work started before removal may not recreate the row.
@@ -189,21 +161,9 @@ function wbAccountWrite(work) {
   return task
 }
 
-function wbSaveAccount(account) {
-  return wbAccountWrite(async () => {
-    account.identity = wbIdentityOf(account)
-    account.updatedAt = Date.now()
-    const ids = await wbAccountIds()
-    if (!ids.includes(account.id) && !await wbStoreSet('account-index', ids.concat(account.id))) throw wbErr('无法保存账号索引')
-    if (!await wbStoreSet('account:' + account.id, account)) throw wbErr('无法保存账号')
-    wbLiveAccountChanged(account)
-    return account
-  })
-}
-
 function wbUpdateAccount(id, update) {
   return wbAccountWrite(async () => {
-    const latest = await wbLoadAccount(id)
+    const latest = await wbLoadAccount(id, true)
     if (!latest || await update(latest) === false) return null
     if (!await wbStoreSet('account:' + id, latest)) return null
     wbLiveAccountChanged(latest)
@@ -213,42 +173,49 @@ function wbUpdateAccount(id, update) {
 
 function wbRemoveAccount(id) {
   return wbAccountWrite(async () => {
-    await wbStoreDel('account:' + id)
+    const ids = await wbAccountIds(true)
+    if (!ids.includes(id)) return
+    const account = await wbLoadAccount(id, true)
+    if (!account || !await wbStoreSet('account-index', ids.filter(x => x !== id))) throw wbErr('无法更新账号索引')
+    if (!await wbStoreDel('account:' + id)) {
+      await wbStoreSet('account-index', ids)
+      throw wbErr('无法移除账号')
+    }
+    wbLoginAccountRemoved(account)
     await wbStoreDel('tasks:v2:' + id)
     await wbStoreDel('tasks:receipts:' + id)
-    const ids = (await wbAccountIds()).filter((x) => x !== id)
-    await wbStoreSet('account-index', ids)
     // Keep retired tokens in the in-memory redaction set for the remaining lifetime of live rows.
   })
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
 function wbPublicAccount(a) {
+  const expired = !wbAccessValid(a)
+  const needsLogin = !wbCanAuthorize(a)
   return {
     id: a.id,
     site: a.site,
     isKey: wbIsKeyAccount(a),
-    keyKind: wbIsKeyAccount(a) ? (/^(ck_|pt_)/.test(String(a.key || a.access || '')) ? String(a.key || a.access).slice(0, 2) + '…' : 'key') : '',
-    identity: wbIdentityOf(a),
     siteName: wbSite(a.site).nameZh,
     siteShort: wbSite(a.site).short,
     intl: !!wbSite(a.site).ai,
-    name: a.name || a.uid || 'WorkBuddy',
-    uidTail: wbTail(a.uid || '', 6),
-    keyTail: wbIsKeyAccount(a) ? String(a.key || a.access || '').slice(-4) : '',
+    name: wbDisplayName(a),
+    uidTail: wbIsKeyAccount(a) ? '' : wbTail(a.uid || '', 6),
     enterprise: !!a.enterpriseId,
     authPaused: wbAuthPaused(a),
-    enterpriseName: a.enterpriseName || '',
-    expired: !!a.expired,
-    expiredReason: a.expired ? String(a.expiredReason || '登录已过期') : '',
+    enterpriseName: wbScrubText(a.enterpriseName || '', a),
+    expired,
+    needsLogin,
+    expiredReason: !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
+      wbWorkBuddyGrant(a) && a.expiredReason ? wbScrubText(a.expiredReason, a) : '需要登录 WorkBuddy',
     expiresAt: Number(a.expires) || 0,
-    hasRefresh: !!a.refresh,
+    hasRefresh: wbRefreshable(a),
     createdAt: Number(a.createdAt) || 0,
     updatedAt: Number(a.updatedAt) || 0,
     credits: a.credits || null,
     checkin: a.checkin || null,
     streak: a.streak || null,
-    lastError: a.lastError ? String(a.lastError) : '',
+    lastError: wbScrubText(a.lastError || '', a),
     lastErrorAt: Number(a.lastErrorAt) || 0,
     lastRefreshAt: Number(a.lastRefreshAt) || 0,
   }
@@ -257,9 +224,10 @@ function wbPublicAccount(a) {
 // ---- run state ---------------------------------------------------------------
 
 const WB_STATE_DEFAULT = { salt: '', slots: {}, restricted: {} }
+let wbInitialSalt
 
 async function wbLoadState() {
-  const saved = await wbStoreGet('runstate', null)
+  const saved = await wbStoreGet('runstate', null, true)
   const state = Object.assign({}, WB_STATE_DEFAULT)
   if (saved && typeof saved === 'object') {
     for (const key of Object.keys(WB_STATE_DEFAULT)) {
@@ -273,14 +241,16 @@ async function wbLoadState() {
   }
   state.slots = state.slots.checkin ? { checkin: state.slots.checkin } : {}
   if (!/^[0-9a-f]{32}$/.test(state.salt)) {
-    state.salt = await wbRandomHex(32)
-    await wbSaveState(state)
+    // Concurrent first turns must use the same salt, including across a restart.
+    if (!wbInitialSalt) wbInitialSalt = wbRandomHex(32).catch(e => { wbInitialSalt = null; throw e })
+    state.salt = await wbInitialSalt
+    if (!/^[0-9a-f]{32}$/.test(state.salt) || !await wbSaveState(state)) throw wbErr('无法保存会话标识')
   }
   return state
 }
 
 async function wbSaveState(state) {
-  await wbStoreSet('runstate', { salt: state.salt, slots: { checkin: state.slots && state.slots.checkin }, restricted: state.restricted || {} })
+  return await wbStoreSet('runstate', { salt: state.salt, slots: { checkin: state.slots && state.slots.checkin }, restricted: state.restricted || {} })
 }
 
 // ---- run log -----------------------------------------------------------------
@@ -289,7 +259,7 @@ async function wbLog(text, level, account) {
   const entry = { at: Date.now(), level: level || 'info', text: wbScrubText(text, account) }
   if (account) {
     entry.accountId = account.id
-    entry.accountName = account.name || wbSite(account.site).nameZh
+    entry.accountName = wbDisplayName(account)
   }
   const log = await wbStoreGet('log', [])
   const list = Array.isArray(log) ? log : []
@@ -309,40 +279,47 @@ async function wbClearLog() {
 
 // ---- pending logins ----------------------------------------------------------
 
-async function wbLoginIds() {
-  const ids = await wbStoreGet('login-index', [])
-  return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : []
+async function wbLoginIds(strict = false) {
+  const ids = await wbStoreGet('login-index', [], strict)
+  if (strict && !Array.isArray(ids)) throw wbErr('登录索引异常，请重试')
+  return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []
 }
 
-async function wbSaveLogin(login) {
-  const ids = await wbLoginIds()
-  if (ids.indexOf(login.id) < 0) {
-    ids.push(login.id)
-    await wbStoreSet('login-index', ids)
-  }
-  await wbStoreSet('login:' + login.id, login)
+function wbSaveLogin(login) {
+  return wbAccountWrite(async () => {
+    await wbCheckLoginAccount(login)
+    const ids = await wbLoginIds(true)
+    if (ids.includes(login.id) || await wbStoreGet('login:' + login.id, null, true)) throw wbErr('请重新开始登录')
+    if (!await wbStoreSet('login:' + login.id, login)) throw wbErr('无法保存登录请求')
+    if (!await wbStoreSet('login-index', ids.concat(login.id))) {
+      await wbStoreDel('login:' + login.id)
+      throw wbErr('无法保存登录索引')
+    }
+  })
 }
 
-async function wbLoadLogin(id) {
+async function wbLoadLogin(id, strict = false) {
   if (typeof id !== 'string' || !id) return null
-  const login = await wbStoreGet('login:' + id, null)
-  return login && typeof login === 'object' && login.id ? login : null
+  const login = await wbStoreGet('login:' + id, null, strict)
+  return login && login.id === id && WB_SITE_IDS.includes(login.site) && typeof login.state === 'string' &&
+    login.state && Number.isFinite(login.expiresAt) && wbLoginUrlAllowed(login.url) ? login : null
 }
 
 async function wbListLogins() {
   const ids = await wbLoginIds()
-  const out = []
-  for (const id of ids) {
-    const login = await wbLoadLogin(id)
-    if (login) out.push(login)
-  }
-  return out
+  return (await Promise.all(ids.map(id => wbLoadLogin(id)))).filter(Boolean)
 }
 
-async function wbRemoveLogin(id) {
-  await wbStoreDel('login:' + id)
-  const ids = (await wbLoginIds()).filter((x) => x !== id)
-  await wbStoreSet('login-index', ids)
+async function wbRemoveLoginLocked(id) {
+  const ids = await wbLoginIds(true)
+  if (!ids.includes(id)) return
+  if (!await wbStoreDel('login:' + id) || !await wbStoreSet('login-index', ids.filter(x => x !== id))) throw wbErr('无法清除登录请求')
+}
+
+function wbRemoveLogin(id) {
+  const job = wbLoginBusy.get(id)
+  if (job && !job.committed) job.cancelled = true
+  return wbAccountWrite(() => wbRemoveLoginLocked(id))
 }
 
 // ---- job record --------------------------------------------------------------

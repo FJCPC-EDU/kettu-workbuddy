@@ -1,9 +1,7 @@
 // kettu-workbuddy — the WorkBuddy request pipeline, ported from
 // magpie-community/plugins packages/workbuddy/index.mjs (MIT).
-// Every request the client sends through the local relay is shaped exactly the
-// way WorkBuddy's own desktop CLI sends it: headers, stable
-// conversation/turn IDs, channel compatibility and tool schema
-// fitting, and streamed or aggregated replies.
+// The relay preserves caller text, declared tools, inline images and account-
+// scoped conversation IDs. Channel and device refusals are final.
 
 'use strict'
 
@@ -13,21 +11,9 @@ const WB_FORWARD_PART = 64 * 1024
 const WB_FORWARD_DEADLINE = 25000
 const WB_FORWARD_MAX_UPSTREAM = 8 * 1024 * 1024
 const WB_DEFAULT_SYSTEM = 'You are a helpful assistant.'
-const WB_INSTRUCTIONS = ['<instructions>\n', '\n</instructions>']
 const WB_CALL_TEXT = ' '
-const WB_OPENAI_SDK = '7.39.0'
-const WB_SDK_NODE = 'v22.21.1'
-const WB_SDK_OS = 'Windows'
-const WB_SDK_ARCH = 'x64'
-
-// WorkBuddy's refused "unapproved channel" lines (FLAGGED in the official plugin), rewritten
-// in one pass (one QuickJS regex scan instead of five over a multi-megabyte conversation).
-const WB_FLAGGED = /You are Claude Code, Anthropic['’]s official CLI for Claude|Main branch \(you will usually use this for PRs\)|(?<!the )Codex CLI is an open source project led by OpenAI\.|You are an AI agent, powered by DeepSeek Harness\.?|Web GUI whose URL the runtime context names\.\s+When the user refers/gi
 const WB_REFUSED = /unapproved channel|illegal api invocation/i
-const WB_BAD_SIGNATURE = /thinking_signature_invalid|invalid\s+`?signature`?\s+in\s+`?thinking|block is bound to a differen/i
-const WB_AFTER_TOOLS_REFUSED = /must end with a user message|["']code["']\s*:\s*["']?11153(?![\d.])/i
 const WB_OFFLINE_TEXT = /model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?/i
-const WB_FILTER_SAYS = ["Sorry, I can't respond to this question."]
 
 const WB_TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']
 const WB_SUB_ONE = ['items', 'additionalItems', 'unevaluatedItems', 'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'additionalProperties', 'unevaluatedProperties']
@@ -321,27 +307,23 @@ function wbErrorResponse(status, message, extra) {
   return { status: status, headers: { 'content-type': 'application/json' }, body: body }
 }
 
-function wbUpstreamError(status, headers, text, account) {
-  const parsed = wbJsonParse(text || '')
-  const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-  const why = env.msg || env.message || (env.error && env.error.message) || wbScrubText(text, account) || 'HTTP ' + status
-  const now = Date.now()
-  // Keep the upstream reset instant (top-level, error/data/extra, or 6004 wall-clock text)
-  // on the rewritten error body so routing still parses it after the message is scrubbed.
-  const reset = env.reset_at || env.resetAt || (env.data || {}).reset_at || (env.data || {}).resetAt || wbRoutePickReset(env, now) || wbRouteResetFromText(text || '', now)
-  return {
-    status: status >= 400 && status <= 599 ? status : 502,
-    headers: { 'content-type': 'application/json', ...(wbRouteHeader(headers, 'www-authenticate') ? { 'www-authenticate': wbRouteHeader(headers, 'www-authenticate') } : {}), ...(wbRouteHeader(headers, 'retry-after') ? { 'retry-after': wbRouteHeader(headers, 'retry-after') } : {}) },
-    body: JSON.stringify({
-      error: {
-        message: wbScrubText(why, account),
-        type: status === 401 ? 'authentication_error' : 'upstream_error',
-        code: wbResponseCode(env) || (env.code !== undefined ? env.code : status),
-        ...(reset ? { reset_at: reset } : {}),
-        ...(env.requestId || env.request_id ? { request_id: env.requestId || env.request_id } : {}),
-      },
-    }),
-  }
+function wbUpstreamError(status, headers, text) {
+  const env = wbJsonParse(text || '').value || {}
+  const code = wbResponseCode(env)
+  const refusal = wbRouteRefusal(status, headers, text)
+  const html = wbGatewayHtml(headers, text)
+  const reason = wbVerificationError(env) || (refusal ? wbRouteReasonLabel(refusal.reason) : status === 401 ? '鉴权被拒绝' : '请求被拒绝')
+  const message = 'WorkBuddy ' + reason + '（HTTP ' + status + (html ? ' HTML' : '') + (/^\d+$/.test(code) ? '，code ' + code : '') + '）'
+  const answer = wbErrorResponse(status >= 400 && status <= 599 ? status : 502, message, {
+    type: status === 401 ? 'authentication_error' : 'upstream_error',
+    code: /^\d+$/.test(code) ? code : status,
+    ...(refusal?.until && refusal.resetSource !== 'window' ? { reset_at: refusal.until } : {}),
+  })
+  const retry = wbRouteHeader(headers, 'retry-after')
+  if (/^\d+$/.test(retry)) answer.headers['retry-after'] = retry
+  else if (retry && refusal?.until) answer.headers['retry-after'] = String(Math.max(1, Math.ceil((refusal.until - Date.now()) / 1000)))
+  if (!html && wbInvalidBearer(headers)) answer.headers['www-authenticate'] = 'Bearer error="invalid_token"'
+  return answer
 }
 
 async function wbForwardReadAll(handle, maxBytes) {
@@ -385,29 +367,9 @@ function wbSignatureParts(content) {
     if (type === '' || type === 'text') {
       if (typeof part.text === 'string' && part.text) out.push(part.text)
     } else if (type !== 'tool_result' && type !== 'tool-result') {
-      // A short hash suffix keeps non-text parts distinct without a Node crypto call here.
-      // Very large parts (base64 images) hash only a bounded head and tail so one message
-      // can never stall a QuickJS event for seconds; small parts hash exactly as before.
-      let h = 2166136261
-      const text = JSON.stringify(part)
-      if (text.length <= 8192) {
-        for (let i = 0; i < text.length; i++) {
-          h ^= text.charCodeAt(i)
-          h = Math.imul(h, 16777619)
-        }
-      } else {
-        for (let i = 0; i < 4096; i++) {
-          h ^= text.charCodeAt(i)
-          h = Math.imul(h, 16777619)
-        }
-        for (let i = text.length - 4096; i < text.length; i++) {
-          h ^= text.charCodeAt(i)
-          h = Math.imul(h, 16777619)
-        }
-        h ^= text.length
-        h = Math.imul(h, 16777619)
-      }
-      out.push('[' + type + ':' + (h >>> 0).toString(16).padStart(8, '0') + ']')
+      // Hash all image bytes in bounded host calls. Similar images can share
+      // the same first and last kilobytes.
+      out.push(JSON.stringify(part))
     }
   }
   return out
@@ -415,8 +377,20 @@ function wbSignatureParts(content) {
 
 async function wbIdFor(kind, key, salt) {
   const pieces = typeof key === 'string' ? [key] : key
-  const digest = await kettu.call('crypto.sha256', { data: salt + '|' + kind + '|' + pieces.join('') })
-  return String(digest && digest.hex ? digest.hex : '').slice(0, 32) || (await wbRandomHex(32))
+  // crypto.sha256 and each host call accept at most one MiB. Hash long
+  // anchors in bounded chunks without changing existing short session IDs.
+  const hash = async data => {
+    const result = await kettu.call('crypto.sha256', { data })
+    if (!/^[0-9a-f]{64}$/.test(result?.hex)) throw wbErr('无法生成会话标识')
+    return result.hex
+  }
+  let value = salt + '|' + kind + '|' + pieces.join('')
+  if (wbTextOverLimit(JSON.stringify(value), 1000000)) {
+    const digests = []
+    for (const part of wbForwardSplitParts(value)) digests.push(await hash(part))
+    value = salt + '|chunks|' + kind + '|' + digests.join('')
+  }
+  return (await hash(value)).slice(0, 32)
 }
 
 function wbHasBlock(m, type) {
@@ -457,22 +431,30 @@ function wbConversationParts(chat, session) {
   return []
 }
 
-function wbScopeOf(account) {
-  return String(account && account.uid || '') + '|' + String(account && account.enterpriseId || '') + '|'
+function wbChatUnsupported(model, route) {
+  return !!model && ((route.images && model.supportsImages === false) || (route.tools && model.supportsToolCall === false))
 }
 
-async function wbAttendChat(headers, chat, session, who, salt) {
-  const conv = wbConversationParts(chat, session)
-  const turn = wbTurnParts(chat)
-  const turnBase = turn.length ? await wbIdFor('turn', conv.concat(['|'], turn), salt) : ''
-  const convBase = conv.length ? await wbIdFor('conversation', conv, salt) : ''
-  const msg = await wbRandomHex(32)
-  headers['X-Conversation-Message-ID'] = msg
-  headers['X-Request-ID'] = msg
-  const own = async (kind, base) => (who ? await wbIdFor(kind, ['account:' + who, '|', base], salt) : base)
-  if (!headers['X-Conversation-Request-ID']) headers['X-Conversation-Request-ID'] = turnBase ? await own('turn', turnBase) : msg
-  if (convBase && !headers['X-Conversation-ID']) headers['X-Conversation-ID'] = await own('conversation', convBase)
-  return { message: msg, turn: headers['X-Conversation-Request-ID'], conv: headers['X-Conversation-ID'] || '' }
+async function wbChatRoute(body, live, messagesApi = false) {
+  const capabilities = wbChatContent(body, messagesApi)
+  const salt = (await wbLoadState()).salt
+  const session = typeof body.conversation_id === 'string' ? body.conversation_id : ''
+  const first = wbConversationParts(body, session)
+  const parts = wbTurnParts(body)
+  const conversation = first.length ? await wbIdFor('route-session', first, salt) : ''
+  const turn = parts.length ? await wbIdFor('route-turn', [conversation, '|', ...parts], salt) : ''
+  const continuation = !!session || body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool' || wbHasBlock(m, 'tool_result'))
+  return { chat: true, live, salt, turn, conversation, continuation, ...capabilities, context: wbContextStats(body) }
+}
+
+async function wbChatIds(account, route) {
+  const message = await wbRandomHex(32)
+  const own = (kind, base) => wbIdFor(kind, [wbLoginKey(account), '|', base], route.salt)
+  return {
+    message,
+    turn: route.turn ? await own('turn', route.turn) : message,
+    conv: route.conversation ? await own('conversation', route.conversation) : message,
+  }
 }
 
 // ---- headers (sign + chatHeaders) -------------------------------------------
@@ -482,98 +464,24 @@ function wbCustomModel(model) {
 }
 
 async function wbForwardChatHeaders(site, account, ids, model) {
-  if (wbIdentityOf(account) !== 'desktop') return await wbBuildIdentityHeaders(site, account, ids, model)
   const headers = {
+    ...wbSignedHeaders(site, account),
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    Authorization: 'Bearer ' + account.access,
-    'X-User-Id': account.uid || '',
-    'X-Domain': wbHostOf(site.endpoint),
-    'X-Product': 'SaaS',
-    'X-IDE-Type': 'WorkBuddy',
-    'User-Agent': wbCliAgent(site),
-    'X-Requested-With': 'XMLHttpRequest',
-    'X-Agent-Intent': 'craft',
     'X-Agent-Purpose': 'conversation',
-    'X-IDE-Name': 'WorkBuddy',
-    'X-IDE-Version': site.app,
+    ...(!wbCustomModel(model) ? { 'X-Private-Data': 'true', 'X-Agent-Intent': 'craft' } : {}),
+    'X-Conversation-ID': ids.conv,
+    'X-Conversation-Request-ID': ids.turn,
+    'X-Root-Request-ID': ids.turn,
+    'X-Conversation-Message-ID': ids.message,
+    'X-Request-ID': ids.message,
+    ...await wbIdentityTrace(),
   }
-  if (account.enterpriseId) {
-    headers['X-Enterprise-Id'] = account.enterpriseId
-    headers['X-Tenant-Id'] = account.enterpriseId
-  }
-  if (wbCustomModel(model)) {
-    delete headers['X-Private-Data']
-    delete headers['X-Agent-Intent']
-  } else headers['X-Private-Data'] = 'true'
-  headers['X-Agent-Type'] = 'main'
-  headers['X-Agent-Runtime'] = 'local-agent' // site.runtime on both builds
-  headers['X-Stainless-Retry-Count'] = '0'
-  headers['X-Stainless-Timeout'] = '1200'
-  headers['X-Stainless-Lang'] = 'js'
-  headers['X-Stainless-Package-Version'] = WB_OPENAI_SDK
-  headers['X-Stainless-OS'] = WB_SDK_OS
-  headers['X-Stainless-Arch'] = WB_SDK_ARCH
-  headers['X-Stainless-Runtime'] = 'node'
-  headers['X-Stainless-Runtime-Version'] = WB_SDK_NODE
-  headers['X-Conversation-ID'] = ids.conv
-  headers['X-Conversation-Request-ID'] = ids.turn
-  headers['X-Root-Request-ID'] = ids.turn
-  headers['X-Conversation-Message-ID'] = ids.message
-  headers['X-Request-ID'] = ids.message
-  // Desktop chat compat (hub wb_identity.py desktop_chat_compat): client trio, agent core, link
-  // headers and baggage matching the built-in CLI child process that sends chat requests.
-  headers['X-Agent-Core'] = 'agent-cli'
-  Object.assign(headers, wbClientHeaders(site), await wbIdentityTrace(false))
-  headers.baggage = 'buddyId=,buddyName=,codebuddy.session_id=' + ids.conv + ',codebuddy.conversation_request_id=' + ids.turn
-  await wbAttachDeviceToken(headers, site, account)
+  wbAttachDeviceToken(headers, account)
   return headers
 }
 
-// ---- body shaping: systemOn / normalizeParts / unflag / asReasoning / callText ----
-
-function wbUnflaggedText(match) {
-  const head = match.charAt(0).toLowerCase()
-  if (head === 'm') return 'Main branch (usually the base for PRs)'
-  if (head === 'c') return 'The Codex CLI is an open source project led by OpenAI.'
-  if (head === 'w') return 'Web GUI whose URL the runtime context names. The interface, when the user refers'
-  if (match.slice(0, 12).toLowerCase() === 'you are clau') return "You are Claude Code, Anthropic's CLI for Claude"
-  return 'You are an AI agent, powered by DeepSeek Harness.'
-}
-function wbUnflagged(text) {
-  return text.replace(WB_FLAGGED, wbUnflaggedText)
-}
-
-function wbUnflag(messages) {
-  let changed = false
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (typeof m.content === 'string') {
-      const t = wbUnflagged(m.content)
-      if (t === m.content) continue
-      changed = true
-      if (t.trim() || m.role !== 'system') m.content = t
-      else messages.splice(i, 1)
-    } else if (Array.isArray(m.content)) {
-      const parts = []
-      let here = false
-      for (const p of m.content) {
-        const t = p && typeof p.text === 'string' ? wbUnflagged(p.text) : null
-        if (t === null || t === p.text) {
-          parts.push(p)
-          continue
-        }
-        here = true
-        if (t.trim()) parts.push(Object.assign({}, p, { text: t }))
-      }
-      if (!here) continue
-      changed = true
-      if (parts.length || m.role !== 'system') m.content = parts
-      else messages.splice(i, 1)
-    }
-  }
-  return changed
-}
+// ---- request body and content parts ----
 
 function wbBase64ByteLength(b64) {
   const s = String(b64 || '').replace(/^data:[^,]*,/, '').replace(/=+$/, '')
@@ -591,56 +499,13 @@ function wbIsTextFile(mime, name) {
   return /^text\//.test(String(mime || '')) || /\.(txt|md|markdown|json|jsonl|ndjson|yaml|yml|toml|xml|html|htm|css|csv|tsv|ini|cfg|conf|env|log|sql|sh|bash|zsh|fish|ps1|bat|cmd|py|js|mjs|cjs|ts|mts|cts|tsx|jsx|go|rs|java|kt|kts|c|h|cc|cpp|cxx|hpp|cs|rb|php|swift|scala|lua|r|pl|ex|exs|erl|hs|ml|clj|dart|zig|nim|vue|svelte|proto|graphql|gql|tf|hcl|diff|patch|gitignore|dockerfile|makefile)$/.test(n) || ['makefile', 'dockerfile', 'readme', 'license'].indexOf(n.split('/').pop()) >= 0
 }
 
-function wbNormalizePart(p) {
-  if (typeof p === 'string') return { type: 'text', text: p }
-  if (!p || typeof p !== 'object') return null
-  if (p.type === 'text' || p.type === 'image_url') return p
-  if (p.type === 'input_text' || p.type === 'output_text') return { type: 'text', text: typeof p.text === 'string' ? p.text : '' }
-  if (p.type === 'input_image') {
-    const urlObj = p.image_url && typeof p.image_url === 'object' ? p.image_url : null
-    const url = typeof p.image_url === 'string' && p.image_url ? p.image_url : urlObj && typeof urlObj.url === 'string' && urlObj.url ? urlObj.url : typeof p.url === 'string' && p.url ? p.url : ''
-    const detail = (urlObj && urlObj.detail) || p.detail
-    if (!url) return { type: 'text', text: '[attachment: image' + (p.file_id ? ', file_id=' + p.file_id : '') + ']' }
-    return { type: 'image_url', image_url: { url: url, ...(detail ? { detail: detail } : {}) } }
-  }
-  if (p.type === 'file' || p.type === 'input_file' || p.type === 'document') {
-    const file = p.file && typeof p.file === 'object' ? p.file : p
-    const name = String(file.filename || file.name || '')
-    const mime = String(file.media_type || file.mime_type || file.type || '')
-    const meta = []
-    if (name) meta.push(name)
-    if (mime) meta.push(mime)
-    const raw = typeof file.file_data === 'string' ? file.file_data : typeof file.data === 'string' && /^data:/.test(file.data) ? file.data : ''
-    if (raw && wbIsTextFile(mime, name)) {
-      const b64 = raw.indexOf(',') >= 0 ? raw.slice(raw.indexOf(',') + 1) : raw
-      const decoded = kettu.call('encoding.base64Decode', { data: b64, output: 'utf8' }).then((r) => (r && r.text) || '').catch(() => '')
-      // Synchronous shape: decode in a pre-pass for text files (see wbNormalizePartsAsync).
-      meta.push(wbFormatByteSize(wbBase64ByteLength(b64)))
-      return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-    }
-    if (raw) meta.push(wbFormatByteSize(wbBase64ByteLength(raw)))
-    if (file.file_id) meta.push('file_id=' + file.file_id)
-    if (file.url) meta.push(String(file.url))
-    if (!meta.length) meta.push(String(p.type || 'file'))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  if (p.type === 'input_audio' || p.type === 'audio') {
-    const a = p.input_audio && typeof p.input_audio === 'object' ? p.input_audio : p.audio && typeof p.audio === 'object' ? p.audio : p
-    const meta = ['audio']
-    if (typeof a.format === 'string' && a.format.trim()) meta.push(a.format.trim())
-    if (typeof a.data === 'string' && a.data) meta.push(wbFormatByteSize(wbBase64ByteLength(a.data)))
-    return { type: 'text', text: '[attachment: ' + meta.join(', ') + ']' }
-  }
-  return { type: 'text', text: '[unsupported content: ' + (typeof p.type === 'string' && p.type ? p.type : 'unknown') + ']' }
-}
-
 async function wbNormalizeParts(messages) {
   let changed = false
   for (const m of messages) {
     if (!m || !Array.isArray(m.content)) continue
     let here = false
     for (const p of m.content) {
-      if (!p || typeof p !== 'object' || (p.type !== 'text' && p.type !== 'image_url')) {
+      if (!p || typeof p !== 'object' || (p.type !== 'text' && (p.type !== 'image_url' || typeof p.image_url !== 'object'))) {
         here = true
         break
       }
@@ -660,15 +525,9 @@ async function wbNormalizeParts(messages) {
 async function wbNormalizePartAsync(p) {
   if (typeof p === 'string') return { type: 'text', text: p }
   if (!p || typeof p !== 'object') return null
-  if (p.type === 'text' || p.type === 'image_url') return p
+  if (p.type === 'text') return p
   if (p.type === 'input_text' || p.type === 'output_text') return { type: 'text', text: typeof p.text === 'string' ? p.text : '' }
-  if (p.type === 'input_image') {
-    const urlObj = p.image_url && typeof p.image_url === 'object' ? p.image_url : null
-    const url = typeof p.image_url === 'string' && p.image_url ? p.image_url : urlObj && typeof urlObj.url === 'string' && urlObj.url ? urlObj.url : typeof p.url === 'string' && p.url ? p.url : ''
-    const detail = (urlObj && urlObj.detail) || p.detail
-    if (!url) return { type: 'text', text: '[attachment: image' + (p.file_id ? ', file_id=' + p.file_id : '') + ']' }
-    return { type: 'image_url', image_url: { url: url, ...(detail ? { detail: detail } : {}) } }
-  }
+  if (['input_image', 'image_url', 'image'].includes(p.type)) return wbInlineImage(p)
   if (p.type === 'file' || p.type === 'input_file' || p.type === 'document') {
     const file = p.file && typeof p.file === 'object' ? p.file : p
     const name = String(file.filename || file.name || '')
@@ -749,7 +608,6 @@ function wbCallText(b) {
 async function wbSystemOn(b) {
   if (!Array.isArray(b.messages) || !b.messages.length) return false
   let changed = await wbNormalizeParts(b.messages)
-  if (wbUnflag(b.messages)) changed = true
   if (b.max_completion_tokens !== undefined) {
     if (b.max_tokens === undefined) b.max_tokens = b.max_completion_tokens
     delete b.max_completion_tokens
@@ -766,71 +624,6 @@ async function wbSystemOn(b) {
   if (b.messages[0] && b.messages[0].role === 'system') return changed
   b.messages.unshift({ role: 'system', content: WB_DEFAULT_SYSTEM })
   return true
-}
-
-function wbTextOf(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).filter(Boolean).join('\n')
-}
-
-function wbSystemKey(chat) {
-  const msgs = chat && chat.messages
-  if (!Array.isArray(msgs)) return ''
-  const key = msgs.filter((m) => m && m.role === 'system').map((m) => wbTextOf(m.content)).join('\n')
-  return key.trim() === WB_DEFAULT_SYSTEM ? '' : key
-}
-
-function wbSystemAsUserOn(b) {
-  const msgs = b && b.messages
-  if (!Array.isArray(msgs)) return false
-  let i = 0
-  const lead = []
-  for (; i < msgs.length && msgs[i] && msgs[i].role === 'system'; i++) lead.push(wbTextOf(msgs[i].content))
-  const said = lead.join('\n\n').trim()
-  const rest = msgs.slice(i).map((m) => (m && m.role === 'system' ? Object.assign({}, m, { role: 'user' }) : m))
-  const moved = said && said !== WB_DEFAULT_SYSTEM
-  if (!moved && rest.every((m, k) => m === msgs[i + k])) return false
-  if (moved) {
-    const text = WB_INSTRUCTIONS[0] + said + WB_INSTRUCTIONS[1]
-    const u = rest.findIndex((m) => m && m.role === 'user')
-    if (u < 0) rest.unshift({ role: 'user', content: text })
-    else if (typeof rest[u].content === 'string') rest[u] = Object.assign({}, rest[u], { content: text + '\n\n' + rest[u].content })
-    else if (Array.isArray(rest[u].content)) rest[u] = Object.assign({}, rest[u], { content: [{ type: 'text', text: text }].concat(rest[u].content) })
-    else rest[u] = Object.assign({}, rest[u], { content: text })
-  }
-  b.messages = [{ role: 'system', content: WB_DEFAULT_SYSTEM }].concat(rest)
-  return true
-}
-
-function wbCommaPausedOn(body, roles) {
-  let changed = false
-  for (const m of body.messages || []) {
-    if (!m || (m.role !== 'system' && m.role !== 'assistant')) continue
-    if (typeof m.content === 'string') {
-      const t = wbUnflagged(m.content)
-      if (t !== m.content) {
-        m.content = t
-        changed = true
-        roles.add(m.role)
-      }
-    }
-  }
-  return changed
-}
-
-function wbReplyAfterToolsOn(body) {
-  const msgs = body && body.messages
-  if (!Array.isArray(msgs)) return false
-  for (let i = msgs.length - 2; i >= 0; i--) {
-    const m = msgs[i]
-    if (!m) continue
-    if (m.role === 'tool' || (m.role === 'user' && wbHasBlock(m, 'tool_result'))) {
-      msgs.splice(i + 1, 0, { role: 'assistant', content: '' })
-      return true
-    }
-  }
-  return false
 }
 
 // ---- tool schema fitting (fitSchema / fitShape / objectRoot / typeUnions / fitTools) ----
@@ -1119,14 +912,6 @@ function wbFitTools(b) {
   return { changed: changed, names: names }
 }
 
-function wbFitToolChoice(body) {
-  if (body.tool_choice && typeof body.tool_choice === 'object' && !Array.isArray(body.tool_choice) && body.tool_choice.function) {
-    body.tool_choice = 'auto'
-    return true
-  }
-  return false
-}
-
 // ---- default reasoning effort ----
 
 function wbNamesEffort(chat) {
@@ -1148,21 +933,6 @@ function wbWithDefaultEffort(chat, catalog) {
   return true
 }
 
-/** Display name of a model from the account's real catalogue; the id when it is not there. */
-function wbFilterSaid(text) {
-  return WB_FILTER_SAYS.some((line) => text.indexOf(line) >= 0)
-}
-
-function wbUnsaid(text) {
-  if (!wbFilterSaid(text)) return text
-  const out = []
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (!WB_FILTER_SAYS.some((said) => trimmed === said || trimmed === '\n' + said + '\n' || trimmed === said + '\n')) out.push(line)
-  }
-  return out.join('\n')
-}
-
 function wbInputCache(usage) {
   if (!usage || typeof usage !== 'object') return undefined
   const values = [(usage.prompt_tokens_details || {}).cached_tokens, usage.prompt_cache_hit_tokens, usage.cache_read_input_tokens, usage.cached_tokens, (usage.input_tokens_details || {}).cached_tokens, usage.cacheReadInputTokens].filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
@@ -1171,7 +941,7 @@ function wbInputCache(usage) {
 
 function wbSseLines(state, data, done, maxRest) {
   let text = String(data || '')
-  if (done) text += '\n'
+  if (done && (text || state.rest) && !text.endsWith('\n')) text += '\n'
   const cut = text.lastIndexOf('\n')
   if (cut < 0) {
     state.rest += text
@@ -1181,7 +951,7 @@ function wbSseLines(state, data, done, maxRest) {
   const block = state.rest ? state.rest + text.slice(0, cut + 1) : text.slice(0, cut + 1)
   state.rest = text.slice(cut + 1)
   if (maxRest && state.rest.length > maxRest) throw wbErr('WorkBuddy 流事件过大')
-  const lines = block.split(/\r?\n/)
+  const lines = block.split('\n')
   lines.pop()
   return lines
 }
@@ -1201,23 +971,13 @@ function wbJoinChunk(state, chunk) {
     if (delta.content) state.content += delta.content
     if (delta.reasoning_content) state.reasoning += delta.reasoning_content
     if (delta.reasoning) state.reasoning += delta.reasoning
-    for (const call of delta.tool_calls || []) {
-      const index = call.index !== undefined ? call.index : 0
-      const held = state.toolCalls.get(index) || { id: call.id || '', type: 'function', function: { name: '', arguments: '' } }
-      if (call.id) held.id = call.id
-      if (call.function) {
-        if (call.function.name) held.function.name += call.function.name
-        if (call.function.arguments) held.function.arguments += call.function.arguments
-      }
-      state.toolCalls.set(index, held)
-    }
   }
 }
 
 function wbJoinFinish(state, model, ids) {
-  const message = { role: 'assistant', content: wbUnsaid(state.content) }
+  const message = { role: 'assistant', content: state.content }
   if (state.reasoning) message.reasoning_content = state.reasoning
-  if (state.toolCalls.size) message.tool_calls = [...state.toolCalls.values()]
+  if (state.toolCalls.size) message.tool_calls = [...state.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call)
   return {
     id: 'chatcmpl-' + String(ids && ids.messageId ? ids.messageId : ''),
     object: 'chat.completion',
@@ -1228,28 +988,22 @@ function wbJoinFinish(state, model, ids) {
   }
 }
 
-/** Join an SSE transcript into one OpenAI chat.completion (for stream:false requests). */
-function wbJoinSse(text, model, ids) {
-  const state = wbJoinState()
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const raw = line.trim()
-    if (!raw.startsWith('data:')) continue
-    const data = raw.slice(5).trim()
-    if (!data || data === '[DONE]') continue
-    const parsed = wbJsonParse(data)
-    if (parsed.ok) wbJoinChunk(state, parsed.value)
-  }
-  return wbJoinFinish(state, model, ids)
-}
-
 // Validate SSE across arbitrary network.read boundaries. A clean transport EOF is
 // not a successful model response unless a completion terminator was received.
 function wbForwardSse(state, data, done, onChunk) {
+  let wire = ''
   for (const line of wbSseLines(state, data, done, 1024 * 1024)) {
-    if (!line.startsWith('data:')) continue
+    if (!line.startsWith('data:')) {
+      if (state.streaming) wire += line + '\n'
+      continue
+    }
     const raw = line.slice(5).trim()
     if (!raw) continue
-    if (raw === '[DONE]') { state.terminal = true; continue }
+    if (raw === '[DONE]') {
+      state.terminal = true
+      if (state.streaming) wire += line + '\n'
+      continue
+    }
     const parsed = wbJsonParse(raw)
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') throw wbErr('WorkBuddy 返回无效的流事件')
     const chunk = parsed.value
@@ -1270,14 +1024,25 @@ function wbForwardSse(state, data, done, onChunk) {
       state.refusal = wbRouteRefusal(Number(chunk.status || (chunk.error || {}).status) || 502, {}, JSON.stringify(chunk))
       throw wbErr('WorkBuddy 返回流内错误')
     }
+    for (const choice of chunk.choices || []) {
+      const delta = choice.delta || choice.message || {}
+      if (delta.tool_calls != null) {
+        if (!Array.isArray(delta.tool_calls)) throw wbErr('WorkBuddy 工具调用格式无效')
+        for (const [i, call] of delta.tool_calls.entries()) wbReplyToolChunk(state.tools, call, i)
+      }
+      state.choices = true
+      if (choice.finish_reason) {
+        if (choice.finish_reason === 'tool_calls' && !state.tools.calls.size) throw wbErr('WorkBuddy 未返回工具调用')
+        state.terminal = true
+      }
+    }
     if (state.join) wbJoinChunk(state.join, chunk)
     if (onChunk) onChunk(chunk)
-    for (const choice of chunk.choices || []) {
-      state.choices = true
-      if (choice.finish_reason) state.terminal = true
-    }
+    if (state.streaming) wire += (state.tools.names.size ? 'data: ' + JSON.stringify(chunk) : line) + '\n'
   }
   if (done && (!state.choices || !state.terminal)) throw wbErr('WorkBuddy 回答未完成（upstream EOF）')
+  if (done) wbCompleteToolCalls(state.tools)
+  return wire
 }
 
 // Split text into host-safe parts (<= 64 KB) without cutting a surrogate pair.
@@ -1311,14 +1076,14 @@ async function wbForwardWrite(id, text) {
 async function wbForwardWriteTailThenFinish(id, tail) {
   const parts = wbForwardSplitParts(tail || '')
   for (let i = 0; i < parts.length - 1; i++) {
-    try { await kettu.call('network.write', id, parts[i]) } catch (e) { return { writeError: e } }
+    try { await wbForwardWrite(id, parts[i]) } catch (e) { return { writeError: e } }
   }
   if (!parts.length) {
     try { await kettu.call('network.finish', id); return {} } catch (e) { return { finishError: e } }
   }
   const [wr, fr] = await Promise.allSettled([kettu.call('network.write', id, parts[parts.length - 1]), kettu.call('network.finish', id)])
   return {
-    ...(wr.status === 'rejected' ? { writeError: wr.reason } : {}),
+    ...(wr.status === 'rejected' || wr.value === false ? { writeError: wr.reason || wbErr('Response write refused') } : {}),
     ...(fr.status === 'rejected' ? { finishError: fr.reason } : {}),
   }
 }
@@ -1327,14 +1092,16 @@ function wbForwardHandleGone(message) {
   return /handle is unknown|what it stood for has ended|(?:other side|caller|connection|stream|handle).*(?:closed|ended|disconnected)/i.test(String(message || ''))
 }
 
-function wbForwardRespond(event, answer, account, messageId, site, model, live, responses) {
+function wbForwardRespond(event, answer, account, messageId, site, model, live, responses, tools) {
   const streaming = answer.more
   // Both modes start their answer before reading the body. Aggregating a slow
   // stream inside network.request used to exceed the listener's 30 s deadline.
   const pump = async () => {
     let size = 0, success = false, disconnected = false, ended = false, terminalWritten = false, heartbeat, failure = ''
     let firstByte = false
-    const state = { rest: '', choices: false, terminal: false, join: streaming || responses ? null : wbJoinState() }
+    const state = { rest: '', choices: false, terminal: false, tools, streaming: streaming && !responses,
+      join: streaming || responses ? null : wbJoinState() }
+    if (state.join) state.join.toolCalls = tools.calls
     // Terminal bytes are held back instead of written the moment they arrive, so
     // the final write and network.finish can be issued back to back (see
     // wbForwardWriteTailThenFinish). A caller that stops at the terminator closes
@@ -1367,7 +1134,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
       for (;;) {
         const part = await kettu.call('network.read', answer.upstreamHandle)
         if (disconnected) throw wbErr('调用方已断开连接')
-        const data = part && part.data || ''
+        let data = part && part.data || ''
         const done = !!(part && part.done)
         if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
         if (!firstByte && data) {
@@ -1380,7 +1147,7 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
           if (size > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 的回答过大')
         }
         let frames = ''
-        wbForwardSse(state, data, done, responses ? (packet) => { frames += responses.chunk(packet) } : null)
+        data = wbForwardSse(state, data, done, responses ? (packet) => { frames += responses.chunk(packet) } : null)
         if (responses && frames) {
           if (done) tail += frames
           else {
@@ -1388,10 +1155,12 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
             catch (e) { disconnected = true; throw e }
           }
         } else if (!responses && streaming && data) {
-          if (state.terminal) {
-            // Everything from the terminator on is written together with finish.
+          if (state.terminal || state.tools.calls.size) {
+            // Never send an executable argument set or success terminator before
+            // all its deltas have been validated.
             tail += data
-            terminalWritten = true
+            if (tail.length > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 工具响应过大')
+            terminalWritten = state.terminal
           } else {
             try { await write(data) }
             catch (e) { disconnected = true; throw e }
@@ -1409,11 +1178,11 @@ function wbForwardRespond(event, answer, account, messageId, site, model, live, 
       wbForwardStats.lastError = wbScrubText('response: ' + (e.message || String(e)), account)
       failure = wbForwardStats.lastError
       await kettu.call('network.close', answer.upstreamHandle).catch(() => {})
-      // No error event once the caller is gone or the terminator already arrived.
-      if (!disconnected && (responses || !state.terminal)) {
+      // The held success terminator must never follow a validation failure.
+      if (!disconnected) {
         const message = 'WorkBuddy 回答中断：' + wbScrubText(e.message, account)
         const error = wbErrorResponse(502, message, { type: 'upstream_error' }).body
-        tail = responses ? (streaming ? responses.error(message) : error) : tail + (streaming ? 'data: ' + error + '\n\n' : error)
+        tail = responses && streaming ? responses.error(message) : streaming ? 'data: ' + error + '\n\n' : error
       }
       await wbLog('模型转发中断（response）：' + wbForwardStats.lastError, 'error', account).catch(() => {})
     } finally {
@@ -1516,28 +1285,20 @@ async function wbForwardChat(event, body, control) {
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
-  const parts = wbTurnParts(body)
-  const chat = String(control.live?.path).endsWith('/chat/completions')
-  const conversationParts = wbConversationParts(body, chat && typeof body.conversation_id === 'string' ? body.conversation_id : '')
-  const salt = (await wbLoadState()).salt || ''
-  const turnKey = parts.length ? await wbIdFor('route-turn', conversationParts.concat(['|'], parts), salt) : ''
-  const conversation = chat && conversationParts.length ? await wbIdFor('route-session', conversationParts, salt) : ''
-  const continuation = body.messages.some(m => m?.role === 'assistant' || m?.role === 'tool')
+  let route
+  try { route = await wbChatRoute(body, control.live) }
+  catch (e) { return wbErrorResponse(e.status || 503, e.status === 400 ? e.message : '无法确认 WorkBuddy 会话') }
   const tried = new Set(), attempts = []
   let fixedBody = body, finalAnswer, initialTrace
-  // Counted once per request (a multi-megabyte body is slow to scan in QuickJS) and shared
-  // by routing and the attempt below.
-  const contextStats = wbContextStats(body)
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const selectOpts = { context: contextStats, chat, live: control.live, conversation, continuation }
-    const target = await wbRouteSelect(fixedBody, event.path || '', tried, turnKey, selectOpts)
+    const target = await wbRouteSelect(fixedBody, event.path || '', tried, route.turn, route)
     wbForwardCheck(control)
     if (!initialTrace) initialTrace = target.trace
     const trace = Object.assign({}, initialTrace, { reason: target.trace.reason || (finalAnswer ? 'pool-exhausted' : 'no-candidates'), note: target.trace.note || initialTrace.note || '', attempts: attempts })
     wbLiveUpdate(control.live, { routing: trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
-      const answer = finalAnswer || wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
+      const answer = finalAnswer || wbErrorResponse(target.conflict ? 409 : target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
       wbForwardCountFailure(control.live)
       if (target.retryAfter) answer.headers['retry-after'] = String(target.retryAfter)
       return answer
@@ -1545,11 +1306,11 @@ async function wbForwardChat(event, body, control) {
     const a = target.account, at = Date.now()
     tried.add(a.id)
     fixedBody = Object.assign({}, body, { model: target.siteId + ':' + target.model })
-    const answer = await wbForwardChatAttempt(event, body, control, target, contextStats)
+    const answer = await wbForwardChatAttempt(event, body, control, target, route)
     const parsed = wbJsonParse(answer.body || ''), error = parsed.ok && parsed.value && parsed.value.error
     let refusal = !answer.more && wbRouteRefusal(answer.status, answer.headers || {}, answer.body || '')
     if (error && error.code === 'model-unavailable') refusal = { reason: 'model-unavailable', scope: 'model', until: 0, safe: true }
-    if (error && error.code === 'context-too-small') refusal = { reason: 'context-too-small', scope: 'request', until: 0, safe: true }
+    if (error && ['context-too-small', 'unsupported-content'].includes(error.code)) refusal = { reason: error.code, scope: 'request', until: 0, safe: true }
     attempts.push({ account: a.name || a.id, status: answer.status, durationMs: Date.now() - at, reason: refusal ? refusal.reason : answer.more ? 'accepted' : 'stopped', until: refusal ? refusal.until : 0 })
     wbLiveUpdate(control.live, { routing: Object.assign({}, trace, { attempts: attempts }), accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
     if (answer.status === 401) {
@@ -1571,42 +1332,39 @@ async function wbForwardChat(event, body, control) {
   return finalAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
 }
 
-async function wbForwardChatAttempt(event, body, control, target, sharedContext) {
+async function wbForwardChatAttempt(event, body, control, target, route) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return wbErrorResponse(400, 'Send a JSON object such as {"model": "...", "messages": [...]}')
   if (!Array.isArray(body.messages) || !body.messages.length) return wbErrorResponse(400, 'messages must be a non-empty list')
   if (!target.model) return wbErrorResponse(400, 'model is required (use "<model id>", or "workbuddy:<id>" / "workbuddy-ai:<id>" to pick the build)')
-  const requestIdentity = wbIdentityOf(target.account)
-  const site = wbForwardSite(target.account)
+  const site = wbSite(target.account.site)
   // Counts only: wbContextStats returns token estimates per category, never message text.
-  const context = sharedContext !== undefined ? sharedContext : wbContextStats(body)
+  const context = route.context
   wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream !== false, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
-  const state = await wbLoadState()
-  const salt = state.salt || ''
   const chat = JSON.parse(JSON.stringify(body))
   // Do not forward upstream-private extensions supplied by callers.
   delete chat.extra_vars
+  delete chat.conversation_id
   chat.model = target.model
   chat.stream = true // WorkBuddy only serves streamed chats
 
-  // prepared(): systemOn → fitTools → toolChoiceOn, in the official plugin's order.
   await wbSystemOn(chat)
+  // Fit function names consistently in declarations, choices and history.
   const toolNames = wbFitTools(chat).names
-  wbFitToolChoice(chat)
-  // Default reasoning effort from the signed-in account's /v3/config catalogue, as the CLI asks.
+  // Optional model metadata can refine the request. It cannot renew a rejected login.
   let catalog = null
   try {
-    const cfg = await wbGet(target.account, '/v3/config', { base: site.endpoint, forwardIdentity: requestIdentity, noRetry: true, optionalCatalog: true })
-    const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage })
-    await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))
-    const cli = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
-    if (cli && Array.isArray(cli.models) && !cli.models.includes(target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
+    const cfg = await wbGet(target.account, '/v3/config', { noRetry: true, optionalCatalog: true })
+    const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
+    if (!await wbRouteCatalog(target.account, rows, wbModelCapAliasGroups(cfg))) return wbErrorResponse(409, 'WorkBuddy 登录已变化，请重新发起请求')
+    const agent = wbConfigAgent(cfg, site.id)
+    if (Array.isArray(agent?.models) && !rows.some(m => m.id === target.model)) return wbErrorResponse(409, 'Model unavailable for this account', { code: 'model-unavailable' })
     const row = rows.find((m) => m.id === target.model)
+    if (wbChatUnsupported(row, route)) return wbErrorResponse(409, 'Model does not support this request', { code: 'unsupported-content' })
     if (row && row.contextWindow > 0 && (context ? context.total : 0) + Math.max(0, Number(body.max_tokens || body.max_completion_tokens) || 0) > row.contextWindow) return wbErrorResponse(409, 'Known model context is too small', { code: 'context-too-small' })
     // Read default efforts and real display names off the config when present.
     const models = (cfg && cfg.models) || []
-    const ids = (cfg && cfg.agents || []).find((a) => a && a.name === 'cli')
-    if (ids && Array.isArray(ids.models)) {
-      catalog = ids.models.map((id) => {
+    if (Array.isArray(agent?.models)) {
+      catalog = agent.models.map((id) => {
         const d = models.find((m) => m && m.id === id) || {}
         const r = d.reasoning || {}
         const efforts = Array.isArray(r.supportedEfforts) ? r.supportedEfforts : r.effort ? [r.effort] : []
@@ -1614,12 +1372,11 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
       })
     }
   } catch (e) {
-    // No catalogue: keep the requested settings without a static model table.
+    if (e.renewalFailed || e.authChanged || wbSignInGone(e)) return wbErrorResponse(e.status || 502, wbScrubText(e.message, target.account))
+    // A catalogue can be unavailable while chat is still authorized.
   }
   wbForwardCheck(control)
   if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
-  // Prompt-cache hint of the built-in CLI / desktop compat profile (vscode keeps its body as sent).
-  if (requestIdentity !== 'vscode' && chat.cache_retention === undefined) chat.cache_retention = 'long'
   // tPreparedMs: routing + body preparation finished, elapsed ms from startedAt.
   wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live) }, target.account)
 
@@ -1627,26 +1384,25 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
   let res
   let renewed = false
   let headers = {}
-  let identityIds
   const wantStream = body.stream !== false
   for (;;) {
     try {
-      account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
+      account = await wbEnsureFresh(account)
     } catch (e) {
       wbForwardStats.lastError = wbScrubText(e.message || String(e), account)
       await wbNoteAccountError(account, e)
-      return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id), wbSignInGone(e) ? { code: 12153 } : {})
+      return wbErrorResponse(wbSignInGone(e) ? 401 : e.status || 502, wbForwardStats.lastError, wbSignInGone(e) ? { code: 12153 } : {})
     }
     wbForwardStats.lastAccount = account.name || account.id
     wbForwardCheck(control)
-    const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), salt)
-    identityIds = ids
+    const ids = await wbChatIds(account, route)
     headers = await wbForwardChatHeaders(site, account, ids, chat.model)
     const payload = JSON.stringify(chat)
-    const sendHeaders = Object.assign({}, headers)
+    try { await wbClaimChat(control.live, account) }
+    catch (e) { return wbErrorResponse(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
     try {
       wbLiveUpdate(control.live, { stage: 'open' }, account)
-      res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', sendHeaders, payload, control)
+      res = await wbForwardOpen(site.endpoint + '/v2/chat/completions', headers, payload, control)
     } catch (e) {
       // A transport failure is not an HTTP error response. Replaying it through
       // fetch could bill a second chat and hide the original stage of failure.
@@ -1658,18 +1414,19 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
     if (res.status === 401) {
       const body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
       res = { status: 401, headers: res.headers || {}, body: body }
-      if (!wbRouteHeader(res.headers, 'retry-after') && wbCanRenewChallenge(res.headers, body)) {
-        if (!renewed && account.refresh) {
+      if (wbCanRenewChallenge(res.headers, body)) {
+        if (!renewed && wbRefreshable(account)) {
           renewed = true
           try {
             const fresh = await wbEnsureFresh(account, { force: true })
             if (wbRecoveredAccess(account, fresh)) {
-              account = Object.assign({}, fresh, { identity: requestIdentity })
+              account = fresh
               continue
             }
           } catch (e) {
             wbForwardStats.lastError = wbScrubText(e.message, account).slice(0, 200)
-            return wbUpstreamError(401, res.headers, body || e.message, account)
+            if (wbSignInGone(e)) return wbErrorResponse(401, 'WorkBuddy 拒绝了续期授权，请重新登录', { code: 12153 })
+            return wbUpstreamError(401, res.headers, body)
           }
         }
         if (renewed && !site.ai) await wbPauseAccountAuth(account, 'invalid_token', '上游拒绝访问令牌（HTTP 401 invalid_token）').catch(() => {})
@@ -1688,59 +1445,18 @@ async function wbForwardChatAttempt(event, body, control, target, sharedContext)
     } else {
       text = typeof res.body === 'string' ? res.body : ''
     }
-    // The official loader's 400 retries: 11159 signature drop, comma passthrough,
-    // system-as-user, tool-result ordering.
-    if (res.status === 400) {
-      let retried = null
-      if (WB_BAD_SIGNATURE.test(text) && chat.messages) retried = wbDropUnsignedThinking(chat)
-      if (!retried && WB_REFUSED.test(text)) {
-        if (wbCommaPausedOn(chat, new Set())) retried = JSON.stringify(chat)
-        if (!retried) {
-          const sysKey = wbSystemKey(chat)
-          if (sysKey && wbSystemAsUserOn(chat)) retried = JSON.stringify(chat)
-        }
-      }
-      if (!retried && WB_AFTER_TOOLS_REFUSED.test(text) && wbReplyAfterToolsOn(chat)) retried = JSON.stringify(chat)
-      if (retried) {
-        const h2 = wbIdentityOf(account) === 'desktop' ? Object.assign({}, headers) : await wbForwardChatHeaders(site, account, identityIds, chat.model)
-        headers = h2
-        try {
-          const again = await wbForwardOpen(site.endpoint + '/v2/chat/completions', h2, retried, control)
-          res = again
-          text = again.status >= 400 ? await wbForwardReadAll(again.handle, 256 * 1024) : ''
-        } catch (e) {
-              return wbErrorResponse(e.status || 502, 'WorkBuddy 重发失败：' + wbScrubText(e.message, account), { type: 'upstream_error', stage: 'open' })
-        }
-      }
-    }
-    if (res.status >= 400) {
-      if (res.status === 401 && wbGatewayHtml(res.headers, text)) text = 'WorkBuddy 网关拒绝请求（HTTP 401 HTML）'
-      wbForwardStats.lastError = wbScrubText(text, account).slice(0, 200)
-      const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
-      if (refusal && refusal.revoked) await wbMarkExpired(account, 'refresh token revoked')
-      await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
-      return wbUpstreamError(res.status, res.headers || {}, text, account)
-    }
+    const refusal = wbRouteRefusal(res.status, res.headers || {}, text)
+    if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
+    const rejected = wbUpstreamError(res.status, res.headers || {}, text)
+    wbForwardStats.lastError = wbJsonParse(rejected.body).value.error.message
+    await wbLog('模型转发被拒（' + target.model + '，HTTP ' + res.status + '）', 'warn', account)
+    return rejected
   }
   wbForwardCheck(control)
   wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
   const messageId = headers['X-Conversation-Message-ID']
-  const responses = control.responses ? wbResponsesOutput(chat.model, messageId, wantStream, toolNames) : null
-  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, messageId, site, chat.model, control.live, responses)
-}
-
-function wbDropUnsignedThinking(chat) {
-  const msgs = chat && chat.messages
-  if (!Array.isArray(msgs)) return null
-  let dropped = 0
-  for (const m of msgs) {
-    if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue
-    const kept = m.content.filter((p) => !(p && p.type === 'thinking' && !p.signature))
-    if (kept.length === m.content.length) continue
-    dropped++
-    m.content = kept.length ? kept : [{ type: 'text', text: '' }]
-  }
-  return dropped ? JSON.stringify(chat) : null
+  const responses = control.responses ? wbResponsesOutput(chat.model, messageId, wantStream) : null
+  return wbForwardRespond(event, { more: wantStream, upstreamHandle: res.handle }, account, messageId, site, chat.model, control.live, responses, wbReplyTools(chat, toolNames))
 }
 
 /** OpenAI `/v1/models` entry for one catalogue row (chat) or media / fixed-service model. */
@@ -1774,7 +1490,7 @@ async function wbForwardModels(siteOnly) {
   const settings = await wbReadSettings()
   const withMedia = !(settings.media && settings.media.models === false)
   const sites = siteOnly === 'workbuddy' || siteOnly === 'workbuddy-ai' ? [siteOnly] : WB_SITE_IDS
-  const accounts = (await wbListAccounts()).filter((a) => !a.expired)
+  const accounts = (await wbListAccounts()).filter(wbCanAuthorize)
   const out = []
   const push = (row) => {
     if (!out.some((x) => x.id === row.id)) out.push(row)
@@ -1782,7 +1498,8 @@ async function wbForwardModels(siteOnly) {
   for (const siteId of sites) {
     const site = wbSite(siteId)
     const prefix = siteOnly ? '' : site.id + ':'
-    const catalogAccounts = accounts.filter((a) => a.site === siteId && wbCatalogCapable(a))
+    const catalogAccounts = accounts.filter(a => a.site === siteId)
+    const models = new Map()
     const media = []
     const seenMedia = {}
     const addMedia = (list) => {
@@ -1795,11 +1512,18 @@ async function wbForwardModels(siteOnly) {
     for (const account of catalogAccounts) {
       try {
         const full = await wbModelCatalogAll(account)
-        for (const m of full.rows) push(wbModelListRow(prefix + m.id, m.name, 'chat', { contextWindow: m.contextWindow, maxOutputTokens: m.maxOutputTokens }))
+        wbMergeModelRows(models, full.rows)
         addMedia(full.media)
       } catch (e) {
         // No static fallback: a failed catalogue read lists no models for this build.
       }
+    }
+    for (const m of models.values()) {
+      const row = wbModelListRow(prefix + m.id, m.name, 'chat', m)
+      if (m.supportsImages) row.capabilities.push('images')
+      if (m.supportsToolCall) row.capabilities.push('tools')
+      if (m.supportsReasoning) row.capabilities.push('reasoning')
+      push(row)
     }
     if (withMedia && catalogAccounts.length) {
       for (const m of media) push(wbModelListRow(prefix + m.id, m.name || m.title || m.id, wbMediaKindOf(m)))
@@ -1826,7 +1550,7 @@ async function wbForwardRequest(event) {
   if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
   if (path === '/health' || path === '/health/' || path === '/v1/health') {
     const accounts = await wbListAccounts()
-    return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true, accounts: accounts.length, version: WB_VERSION }) }
+    return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ok: true, accounts: accounts.filter(wbAccessValid).length, version: WB_VERSION }) }
   }
   const modelSite = /^\/v1\/(cn|intl)\/models\/?$/.exec(path)
   if (path === '/v1/models' || path === '/v1/models/' || modelSite) {

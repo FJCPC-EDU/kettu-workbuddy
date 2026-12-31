@@ -19,7 +19,7 @@ function statusFetch(options = {}) {
   const state = { creditCalls: [], creditError: null, total: 100, checkin: null, streak: 5, onCredits: null, openCalls: [] }
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path) && !init.headers.Origin) {
+    if (isCredits(path) && !init.headers['X-No-Enterprise-Id']) {
       state.creditCalls.push({ url, headers: (init && init.headers) || {} })
       if (state.onCredits) await state.onCredits()
       if (state.creditError) return state.creditError
@@ -107,7 +107,7 @@ test('hourly refresh handles several accounts sequentially and one failure never
   let calls = 0
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path) && !init.headers.Origin) {
+    if (isCredits(path) && !init.headers['X-No-Enterprise-Id']) {
       calls++
       const isA = String(init.headers.Authorization).endsWith('access-a-token')
       if (isA) return apiError(500, { code: 5000, msg: 'upstream error' })
@@ -338,7 +338,7 @@ test('a successful refresh recovers balance-exhausted and unknown quota blocks b
   assert.equal(opened.at(-1).init.headers['X-User-Id'], 'u-a')
 })
 
-test('account.toggle switch-on attempts route recovery and refreshes the account; identity switch also refreshes', async () => {
+test('account.toggle refreshes on enable and obsolete profile messages cannot change it', async () => {
   const start = Date.parse('2026-12-24T10:00:00+08:00')
   const account = makeAccount({ ...FAR, id: 'wb_a', uid: 'u-a', name: 'A号', credits: { total: 0, at: start - 9000 } })
   const routingState = { blocks: { 'wb_a|glm-5.3': { reason: 'model-quota', until: 0, at: start - 8000, balanceAt: 0, loginAt: 0 } } }
@@ -357,13 +357,10 @@ test('account.toggle switch-on attempts route recovery and refreshes the account
   assert.equal(plugin.store.get('account:wb_a').credits.total, 55)
   assert.equal(plugin.store.get('account:wb_a').lastRefreshAt, start)
 
-  // Identity switch refreshes the account state as well (here fetching a newer balance).
-  fetch.state.total = 77
-  plugin.clock.now = start + 61000
-  const switchSnap = await plugin.sendFromPanel({ type: 'account.identity', id: 'wb_a', identity: 'vscode' }, (m) => m.type === 'snapshot')
-  assert.equal(switchSnap.data.accounts[0].identity, 'vscode')
-  assert.equal(plugin.store.get('account:wb_a').credits.total, 77)
-  assert.equal(plugin.store.get('account:wb_a').lastRefreshAt, start + 61000)
+  const before = plugin.requests.length
+  await plugin.sendFromPanel({ type: 'account.identity', id: 'wb_a', identity: 'vscode' }, m => m.type === 'error')
+  assert.equal(plugin.store.get('account:wb_a').identity, undefined)
+  assert.equal(plugin.requests.length, before)
 })
 
 test('auto refresh requested while a job is running does not error and runs after the job', async () => {

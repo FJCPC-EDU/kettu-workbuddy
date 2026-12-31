@@ -13,7 +13,8 @@ test('check-in claims the daily credit when today is unchecked', async () => {
       assert.equal(init.method, 'POST')
       assert.equal(init.headers.Authorization, 'Bearer ' + account.access)
       assert.equal(init.headers['X-User-Id'], account.uid)
-      assert.equal(init.headers['X-IDE-Type'], 'WorkBuddy')
+      assert.equal(init.headers['X-IDE-Type'], undefined)
+      assert.match(init.headers['User-Agent'], /^kettu-workbuddy\//)
       return apiResponse({ active: true, today_checked_in: false })
     }
     if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 100, streak_days: 7, message: 'ok' })

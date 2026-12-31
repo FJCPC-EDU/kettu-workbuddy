@@ -55,7 +55,8 @@ test('manifest declares the panel, sidebar entry, pane, tools and background sch
 })
 
 test('browser sign-in: state, pending poll, token, account and credits', async () => {
-  const token = fakeJwt({ iat: 1766500000, exp: 1766503600 })
+  const now = Math.floor(Date.now() / 1000)
+  const token = fakeJwt({ iat: now, exp: now + 3600 })
   let tokenPolls = 0
   const fetch = async (url, init) => {
     const path = new URL(url).pathname
@@ -85,12 +86,10 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
   await plugin.settle()
 
   const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy' }, (m) => m.type === 'login.started')
-  assert.ok(started.login.url.startsWith('https://copilot.tencent.com/login?from=test'))
-  assert.ok(started.login.url.includes('version=5.13.2'))
-  assert.ok(started.login.url.includes('loginSessionId='))
+  assert.equal(started.login.url, undefined)
   assert.equal(started.opened, true)
   assert.equal(plugin.opened.length, 1)
-  assert.equal(plugin.opened[0], started.login.url)
+  assert.equal(plugin.opened[0], 'https://copilot.tencent.com/login?from=test')
 
   const pending = await plugin.sendFromPanel({ type: 'login.poll', id: started.login.id }, (m) => m.type === 'login.pending')
   assert.equal(pending.type, 'login.pending')
@@ -110,7 +109,8 @@ test('browser sign-in: state, pending poll, token, account and credits', async (
   assert.equal(stored.access, token)
   assert.equal(stored.refresh, 'refresh-1')
   assert.equal(stored.uid, 'u-1')
-  assert.equal(stored.identity, 'desktop')
+  assert.equal(stored.source, 'workbuddy')
+  assert.equal(stored.identity, undefined)
   // Nothing shown to the panel contains a token.
   const postedText = JSON.stringify(plugin.posted.map((p) => p.message))
   assert.ok(!postedText.includes(token))
@@ -159,9 +159,8 @@ test('an access token near its end is renewed and saved before a request', async
       assert.equal(init.headers['X-Refresh-Token'], old.refresh)
       assert.equal(init.headers['X-Auth-Refresh-Source'], 'workbuddy')
       assert.equal(init.headers['X-Domain'], 'copilot.tencent.com')
-      assert.equal(init.headers['X-Client-Version'], '5.13.2')
-      assert.equal(init.headers['X-Client-Platform'], 'windows')
-      assert.equal(init.headers['X-Client-Product'], 'WorkBuddy')
+      for (const field of ['X-Client-Version', 'X-Client-Platform', 'X-Client-Product']) assert.equal(init.headers[field], undefined)
+      assert.match(init.headers['User-Agent'], /^kettu-workbuddy\//)
       assert.match(init.headers['X-Trace-ID'], /^[a-f0-9]{32}$/)
       assert.equal(init.headers['X-B3-TraceId'], init.headers['X-Trace-ID'])
       assert.match(init.headers['X-B3-SpanId'], /^[a-f0-9]{16}$/)
@@ -235,7 +234,7 @@ test('a revoked refresh token marks the account expired without retrying again',
   assert.equal(plugin.requests.filter((r) => r.url.endsWith('/v2/plugin/auth/token/refresh')).length, 1)
 })
 
-test('a 401 invalid_token on an API call renews once and resends', async () => {
+test('a streak 401 on manual refresh never rotates the chat grant', async () => {
   const account = makeAccount({ expires: Date.now() + 3600 * 1000 })
   let streakCalls = 0
   const fetch = async (url, init) => {
@@ -254,9 +253,10 @@ test('a 401 invalid_token on an API call renews once and resends', async () => {
   const plugin = loadPlugin({ storage: storageWithAccounts([account]), fetch })
   await plugin.settle()
   const snap = await plugin.sendFromPanel({ type: 'account.refresh', id: account.id }, (m) => m.type === 'snapshot')
-  assert.equal(snap.data.accounts[0].streak.days, 5)
-  assert.equal(streakCalls, 2)
-  assert.equal(plugin.requests.filter((r) => r.url.endsWith('/v2/plugin/auth/token/refresh')).length, 1)
+  assert.equal(snap.data.accounts[0].streak, null)
+  assert.equal(streakCalls, 1)
+  assert.equal(plugin.requests.filter((r) => r.url.endsWith('/v2/plugin/auth/token/refresh')).length, 0)
+  assert.equal(plugin.store.get('account:' + account.id).authPauseUntil, undefined)
 })
 
 test('accounts tool lists accounts without tokens', async () => {

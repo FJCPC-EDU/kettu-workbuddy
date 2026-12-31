@@ -47,7 +47,7 @@ test('successful browser sign-in resets expiry notification, so a later expiry n
   await p.sendFromPanel({ type: 'login.poll', id: started.login.id })
   const fresh = p.store.get('account:' + a.id)
   assert.equal(fresh.expired, false)
-  assert.equal(fresh.identity, 'vscode')
+  assert.equal(fresh.identity, undefined)
   assert.equal(fresh.expiredNotifiedAt, undefined)
   p.store.set('account:' + a.id, { ...fresh, expires: 1, refresh: '' })
   await p.sendFromPanel({ type: 'account.refresh', id: a.id })

@@ -17,6 +17,7 @@ function wbMeterNum() {
 
 async function wbSaveCheckin(account, record) {
   await wbUpdateAccount(account.id, (latest) => {
+    if (!wbSameLogin(account, latest)) return false
     const previous = latest.checkin
     if (record.outcome === 'done' && previous?.day === record.day && ['claimed', 'done'].includes(previous.outcome) && previous.at) record.at = previous.at
     if (record.outcome !== 'failed' && latest.checkinPendingDay === record.day) delete latest.checkinPendingDay
@@ -36,12 +37,11 @@ async function wbCheckinLocked(account) {
   const site = wbSite(account.site)
   const day = wbDay()
   const mk = (outcome, extra) => Object.assign({ day: day, outcome: outcome, at: Date.now() }, extra || {})
-  if (account.enterpriseId || account.expired) return mk('ineligible', { message: '该账号不支持个人签到' })
-  if (wbIsKeyAccount(account)) return mk('ineligible', { message: 'API Key 账号不支持个人签到' })
+  if (account.enterpriseId || !wbCanAuthorize(account)) return mk('ineligible', { message: '需要登录 WorkBuddy 个人账号' })
   // A paused CN account (401 / 12153) makes no upstream request at all, so batch jobs
   // never hammer the session into a revocation.
   if (wbAuthPaused(account)) {
-    const hint = site.ai ? '' : '；国内版请确认 X-Device-Token 有效后重新登录'
+    const hint = site.ai ? '' : '，请在浏览器重新登录 WorkBuddy'
     return mk('ineligible', { message: '账号鉴权暂时失败，已暂停本次操作' + hint })
   }
   // Post-login warm-up only deprioritizes routing in the hub; it never blocks check-in.
@@ -74,15 +74,20 @@ async function wbCheckinLocked(account) {
   if (checked !== false || !wbTaskAllowed(status) || day !== wbDay()) return wbSaveCheckin(account, mk('failed', { message: '签到状态不完整，请刷新' }))
   try {
     const latest = await wbLoadAccount(account.id, true)
-    if (!latest || latest.expired || latest.enterpriseId || wbIsKeyAccount(latest) || wbAuthPaused(latest) || latest.site !== account.site || latest.uid !== account.uid) {
+    if (!wbSameLogin(latest, account) || !wbCanAuthorize(latest) || latest.enterpriseId || wbAuthPaused(latest)) {
       return mk('ineligible', { message: '账号状态已变化，请刷新' })
     }
     if (latest.checkin && latest.checkin.day === day && ['claimed', 'done'].includes(latest.checkin.outcome)) return latest.checkin
     // An interrupted write can only be reconciled by a later status read.
     if (latest.checkinPendingDay === day) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
-    if (!await wbUpdateAccount(account.id, a => { a.checkinPendingDay = day }) || day !== wbDay()) throw wbErr('未保存签到记录，已暂停')
+    if (!await wbUpdateAccount(account.id, a => {
+      if (!wbSameLogin(a, latest) || !wbCanAuthorize(a) || wbAuthPaused(a)) return false
+      a.checkinPendingDay = day
+    }) || day !== wbDay()) throw wbErr('未保存签到记录，已暂停')
     const got = await wbMeter(latest, '/v2/billing/meter/daily-checkin', {})
-    if (!got || typeof got !== 'object' || !Object.keys(got).length) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    if (!got || (wbTaskNumber(got.credit) === null && wbTaskNumber(got.streak_days) === null && got.today_checked_in !== true)) {
+      return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    }
     const credit = Number(got && got.credit)
     const streak = Number(got && got.streak_days)
     const record = await wbSaveCheckin(
@@ -103,7 +108,7 @@ async function wbCheckinLocked(account) {
     if (e.taskAuthRefusal || e.signInGone) return wbSaveCheckin(account, mk('failed', { message: e.message, authRefused: true }))
     if (e.status === 401) throw e
     const said = String(e.said || e.message || '')
-    const blocked = WB_CHECKIN_BLOCKED.test(said)
+    const blocked = e.blocked || WB_CHECKIN_BLOCKED.test(said)
     if (e.network || wbDropped(e)) throw e
     const message = wbScrubText(e.message || said, account)
     // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
@@ -118,7 +123,7 @@ async function wbCheckinLocked(account) {
 
 /** Read-only check-in status, used by the account refresh. */
 async function wbCheckinStatus(account) {
-  if (wbIsKeyAccount(account)) return { active: false, checked: false, credit: 0, streak: 0, at: Date.now() }
+  if (!wbCanAuthorize(account) || account.enterpriseId) return { active: false, checked: false, credit: 0, streak: 0, at: Date.now() }
   const s = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
   const checked = s && (s.today_checked_in !== undefined ? s.today_checked_in : s.todayCheckedIn)
   return {
@@ -135,7 +140,7 @@ async function wbFetchCredits(account) {
   const site = wbSite(account.site)
   const now = Date.now()
   let credits = null
-  if (wbIsKeyAccount(account)) return null
+  if (!wbCanAuthorize(account)) return null
   if (account.enterpriseId) {
     const u = await wbBillingRequest(account, site.billing, '/billing/meter/get-enterprise-user-usage', {})
     const limit = wbMeterNum(u && u.limitNum), used = wbMeterNum(u && u.credit)
@@ -192,7 +197,7 @@ async function wbFetchCredits(account) {
     credits = { total: Math.round(total * 100) / 100, soonest: soonest, source: 'personal-packages', at: now }
   }
   await wbUpdateAccount(account.id, (latest) => {
-    if (String(latest.enterpriseId || '') !== String(account.enterpriseId || '')) return false
+    if (!wbSameLogin(latest, account) || latest.expired) return false
     latest.credits = credits
     latest.updatedAt = now
     latest.lastError = ''
@@ -202,9 +207,8 @@ async function wbFetchCredits(account) {
 
 /** Login streak and today's activity, as the growth center shows them. */
 async function wbFetchStreak(account, opts) {
-  if (wbIsKeyAccount(account)) return null
-  // Background refreshes pass noRetry so a rate-limited account never stalls the hourly tick.
-  const requestOpts = opts && opts.noRetry ? { noRetry: true, taskAuth: true } : undefined
+  if (!wbTaskEligible(account)) return null
+  const requestOpts = { noRetry: !!opts?.noRetry, taskAuth: true }
   const s = await wbGet(account, '/activity/growth/streak', requestOpts)
   let active = false
   try {
@@ -221,7 +225,10 @@ async function wbFetchStreak(account, opts) {
     active: active,
     at: Date.now(),
   }
-  await wbUpdateAccount(account.id, (latest) => { latest.streak = streak })
+  await wbUpdateAccount(account.id, latest => {
+    if (!wbSameLogin(latest, account) || latest.expired) return false
+    latest.streak = streak
+  })
   return streak
 }
 
@@ -397,6 +404,9 @@ function wbCatalogRow(raw) {
   if (raw.reasoning) row.reasoning = true
   if (Array.isArray(raw.efforts) && raw.efforts.length) row.efforts = raw.efforts.slice(0, 12)
   if (typeof raw.defaultEffort === 'string' && raw.defaultEffort) row.defaultEffort = raw.defaultEffort
+  for (const key of ['supportsToolCall', 'supportsImages', 'supportsReasoning']) {
+    if (typeof raw[key] === 'boolean') row[key] = raw[key]
+  }
   if (raw.images === true) row.images = true
   if (raw.custom === true) row.custom = true
   return row
@@ -464,6 +474,14 @@ function wbDefaultEffortOf(d, efforts) {
   return own && efforts.indexOf(own) >= 0 ? own : ''
 }
 
+// Some WorkBuddy /v3/config responses still name their permitted model list
+// "cli". This is a response field only. Prefer a build-specific list if present.
+function wbConfigAgent(cfg, siteId) {
+  const agents = Array.isArray(cfg?.agents) ? cfg.agents : []
+  const named = name => agents.find(a => typeof a?.name === 'string' && a.name.toLowerCase() === name)
+  return named(siteId) || named('workbuddy') || named('cli')
+}
+
 /**
  * Reads the signed-in account's product config and returns its chat models with metadata.
  * Also appends an enterprise's own `custom:` models carried in the config (magpie liveModels).
@@ -473,14 +491,13 @@ function wbCatalogFromConfig(cfg, opts) {
   const options = opts || {}
   const en = options.lang === 'en'
   const siteId = options.siteId || ''
-  const agents = Array.isArray(cfg && cfg.agents) ? cfg.agents : []
-  const cli = agents.find((a) => a && a.name === 'cli')
-  const ids = cli && Array.isArray(cli.models) ? cli.models.filter((x) => typeof x === 'string' && x) : []
+  const agent = wbConfigAgent(cfg, siteId)
+  const ids = Array.isArray(agent?.models) ? agent.models.filter(x => typeof x === 'string' && x) : []
   const details = Array.isArray(cfg && cfg.models) ? cfg.models : []
   const promos = wbModelPromos(cfg)
   const rows = []
   const add = (id, d) => {
-    if (rows.some((m) => m.id === id)) return
+    if (d.disabled === true || d.enabled === false || rows.some(m => m.id === id)) return
     const tags = Array.isArray(d.tags) ? d.tags : []
     const ctx = Number(d.maxInputTokens)
     const maxOut = Number(d.maxOutputTokens)
@@ -501,6 +518,7 @@ function wbCatalogFromConfig(cfg, opts) {
         efforts: levels,
         defaultEffort: wbDefaultEffortOf(d, efforts),
         images: d.supportsImages === true,
+        supportsImages: d.supportsImages, supportsToolCall: d.supportsToolCall, supportsReasoning: d.supportsReasoning,
         custom: id.indexOf('custom:') === 0,
       }),
     )
@@ -509,8 +527,8 @@ function wbCatalogFromConfig(cfg, opts) {
     if (rows.length >= 80) break
     add(id, details.find((m) => m && m.id === id) || {})
   }
-  // Enterprise custom models the config lists itself (cli present, modelType enterprise).
-  if (cli) {
+  // Enterprise custom models may be listed separately from the standard list.
+  if (agent) {
     for (const d of details) {
       if (rows.length >= 90) break
       if (d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0) add(d.id, d)
@@ -580,6 +598,10 @@ function wbModelOption(row, now) {
     promoNote: promo ? [promo.label, promo.note].filter(Boolean).join('：') + (promo.hours ? '（' + promo.hours + '）' : '') : '',
     ...(Array.isArray(row.efforts) && row.efforts.length ? { efforts: row.efforts, defaultEffort: row.defaultEffort || '' } : {}),
     ...(row.images ? { images: true } : {}),
+    ...(typeof row.supportsImages === 'boolean' ? { supportsImages: row.supportsImages } : {}),
+    ...(typeof row.supportsToolCall === 'boolean' ? { supportsToolCall: row.supportsToolCall } : {}),
+    ...(typeof row.supportsReasoning === 'boolean' ? { supportsReasoning: row.supportsReasoning } : {}),
+    ...(row.maxOutputTokens ? { maxOutputTokens: row.maxOutputTokens } : {}),
     ...(row.custom ? { custom: true } : {}),
   }
 }
@@ -597,9 +619,9 @@ function wbProviderModelOf(row) {
 async function wbEnterpriseCustomModels(account) {
   const id = typeof account.enterpriseId === 'string' ? account.enterpriseId.trim() : ''
   if (!id) return []
-  const site = wbForwardSite(account)
+  const site = wbSite(account.site)
   try {
-    const env = await wbGet(account, '/console/enterprises/' + encodeURIComponent(id) + '/config/models', { base: site.endpoint, timeoutMs: 8000, noRetry: true })
+    const env = await wbGet(account, '/console/enterprises/' + encodeURIComponent(id) + '/config/models', { base: site.endpoint, timeoutMs: 8000, noRetry: true, optionalCatalog: true })
     // wbRequest already unwraps {code, msg, data}: a data array comes back as the array, a data object stays an object.
     const list = Array.isArray(env) ? env : env && Array.isArray(env.models) ? env.models : env && Array.isArray(env.list) ? env.list : []
     return list.filter((d) => d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0)
@@ -608,15 +630,25 @@ async function wbEnterpriseCustomModels(account) {
   }
 }
 
-/** Reads the signed-in account's /v3/config and returns { rows (chat), media (image/video), raw }. */
-async function wbModelCatalogAll(account) {
-  const site = wbForwardSite(account)
+const wbCatalogReads = new Map()
+
+function wbModelCatalogAll(account) {
+  const key = wbLoginKey(account)
+  if (!wbCatalogReads.has(key)) {
+    const task = wbReadCatalog(account).finally(() => wbCatalogReads.delete(key))
+    wbCatalogReads.set(key, task)
+  }
+  return wbCatalogReads.get(key)
+}
+
+async function wbReadCatalog(account) {
+  const site = wbSite(account.site)
   const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
   let custom = null
   if (account.enterpriseId) custom = await wbEnterpriseCustomModels(account)
   const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id, custom: custom })
   const capAliases = wbModelCapAliasGroups(cfg)
-  await wbRouteCatalog(account, rows, capAliases)
+  if (!await wbRouteCatalog(account, rows, capAliases)) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
   return { rows: rows, media: wbMediaModelsFromConfig(cfg), raw: cfg, capAliases: capAliases }
 }
 

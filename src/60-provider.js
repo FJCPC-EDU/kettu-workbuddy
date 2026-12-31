@@ -70,8 +70,8 @@ function wbNormalizePrefs(saved) {
   return prefs
 }
 
-async function wbLoadPrefs() {
-  const saved = await wbStoreGet(WB_PREFS_KEY, null)
+async function wbLoadPrefs(strict = false) {
+  const saved = await wbStoreGet(WB_PREFS_KEY, null, strict)
   const prefs = wbNormalizePrefs(saved)
   if (prefs.access.key) wbAccessKeyCache = prefs.access.key
   return prefs
@@ -81,8 +81,8 @@ async function wbLoadPrefs() {
 let wbAccessKeyTask = null
 function wbEnsureAccessKey() {
   if (wbAccessKeyTask) return wbAccessKeyTask
-  wbAccessKeyTask = (async () => {
-    const saved = await wbStoreGet(WB_PREFS_KEY, null)
+  const task = wbPrefsQueue.then(async () => {
+    const saved = await wbStoreGet(WB_PREFS_KEY, null, true)
     const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.assign({}, saved) : {}
     const current = wbAccessPrefs(raw.access)
     if (current.key) {
@@ -91,11 +91,13 @@ function wbEnsureAccessKey() {
     }
     const key = await wbAccessKeyGenerate()
     // Keep the stored prefs object as it is apart from the new access key (no default rewrite).
-    raw.access = Object.assign({}, current, { key: key })
-    await wbStoreSet(WB_PREFS_KEY, raw)
+    raw.access = Object.assign({}, raw.access, current, { key })
+    if (!await wbStoreSet(WB_PREFS_KEY, raw)) throw wbErr('无法保存本机访问密钥')
     wbAccessKeyCache = key
     return key
-  })().catch((e) => {
+  })
+  wbPrefsQueue = task.catch(() => {})
+  wbAccessKeyTask = task.catch((e) => {
     wbAccessKeyTask = null
     throw e
   })
@@ -109,12 +111,29 @@ function wbSavePrefs(patch) {
   return task
 }
 async function wbSavePrefsInner(patch) {
-  const current = await wbLoadPrefs()
-  const resolved = typeof patch === 'function' ? patch(current) : patch
+  const raw = await wbStoreGet(WB_PREFS_KEY, {}, true)
+  const current = wbNormalizePrefs(raw)
+  const resolved = typeof patch === 'function' ? await patch(current) : patch
+  if (!resolved) return current
   const next = wbNormalizePrefs(Object.assign({}, current, resolved || {}, {
     models: Object.assign({}, current.models, resolved && resolved.models ? resolved.models : {}),
   }))
-  if (!await wbStoreSet(WB_PREFS_KEY, next)) throw wbErr('无法保存设置，请重试')
+  // Change only the requested fields. Never normalize retired preferences
+  // back into storage, even on the first edit after an upgrade.
+  const saved = { ...raw }
+  for (const key of Object.keys(resolved || {})) {
+    saved[key] = ['models', 'access'].includes(key) ? { ...raw[key], ...next[key] } : next[key]
+  }
+  if (resolved?.routing) {
+    const accounts = { ...raw.routing?.accounts }
+    for (const [id, row] of Object.entries(next.routing.accounts)) {
+      const previous = { ...accounts[id] }
+      for (const k of ['autoDisabled', 'autoDisabledAt', 'autoDisabledReason']) delete previous[k]
+      accounts[id] = { ...previous, ...row }
+    }
+    saved.routing = { ...raw.routing, ...next.routing, accounts }
+  }
+  if (!await wbStoreSet(WB_PREFS_KEY, saved)) throw wbErr('无法保存设置，请重试')
   wbAccessKeyCache = next.access.key || ''
   return next
 }
@@ -148,6 +167,26 @@ function wbPlaceholderModels(kind) {
   return [{ id: WB_MODEL_PLACEHOLDER_LOGIN, name: '请先在 WorkBuddy 面板登录', contextWindow: 128000 }]
 }
 
+// A catalogue belongs to a particular set of WorkBuddy logins. The key contains
+// only local account IDs and login timestamps. A token renewal keeps this scope.
+function wbCatalogScope(accounts, site) {
+  return JSON.stringify(accounts.filter(a => a.site === site && wbCanAuthorize(a)).map(a => [a.id, a.loginAt || 0]))
+}
+
+function wbMergeModelRows(rows, incoming) {
+  for (const m of incoming) {
+    const prior = rows.get(m.id)
+    if (!prior) {
+      if (rows.size < 200) rows.set(m.id, { ...m })
+      continue
+    }
+    for (const key of ['supportsImages', 'supportsToolCall', 'supportsReasoning', 'images', 'reasoning']) {
+      if (m[key] === true) prior[key] = true
+    }
+    for (const key of ['contextWindow', 'maxOutputTokens']) if (m[key] > (prior[key] || 0)) prior[key] = m[key]
+  }
+}
+
 function wbProviderFingerprint(settings) {
   return JSON.stringify([
     settings.registerProviders,
@@ -165,14 +204,21 @@ async function wbSyncProviders(opts) {
   const options = opts || {}
   const settings = options.settings || (await wbReadSettings())
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
-  const accounts = await wbListAccounts()
+  const accounts = await wbListAccounts(true)
   const now = Date.now()
   const result = {}
   // options.refreshSite limits an explicit catalogue refresh to one build ('' or missing = both).
   const refreshSite = options.refreshCatalog ? String(options.refreshSite || '') : ''
   for (const siteId of WB_SITE_IDS) {
     const site = WB_SITES[siteId]
-    const record = Object.assign({}, state[siteId] || {})
+    const usable = accounts.filter(a => a.site === siteId && wbCanAuthorize(a))
+    const scope = wbCatalogScope(usable, siteId)
+    const saved = state[siteId] || {}
+    const record = saved.scope === scope ? saved : { registered: saved.registered }
+    if (options.loginId && siteId === refreshSite && (!settings.registerProviders || wbForwardBlocked() || !wbRelayBaseUrl(site))) {
+      const account = usable.find(a => a.id === options.loginId)
+      if (account) await wbModelCatalogAll(account).catch(() => {})
+    }
     if (!settings.registerProviders) {
       if (record.registered) {
         try {
@@ -216,42 +262,29 @@ async function wbSyncProviders(opts) {
       result[siteId] = Object.assign({}, record, { updatedAt: now, lastError: '本机转发监听尚未启动' })
       continue
     }
-    const usable = accounts.filter((a) => a.site === siteId && !a.expired)
-    // Model catalogue: only what a signed-in account really returned from /v3/config.
-    // There is no built-in fallback list. When a refresh is due (explicit, missing, or
-    // older than WB_CATALOG_TTL_MS since the last attempt) it is read now; a failed read
-    // keeps the last real catalogue marked with the error, and is retried after the TTL.
-    // API-key accounts can read it only with ck_/pt_ keys.
-    const catalogAccounts = usable.filter(wbCatalogCapable)
-    let catalog =
-      catalogAccounts.length && record.catalog && Array.isArray(record.catalog.models) && record.catalog.models.every((m) => m && m.dev !== undefined)
-        ? record.catalog
-        : null
+    // Merge the real models available to different logins. Keep a stale list
+    // on transport errors only within its original authorization scope.
+    let catalog = usable.length && Array.isArray(record.catalog?.models) ? record.catalog : null
     const due = !record.catalogAttemptAt || now - (record.catalogAttemptAt || 0) >= WB_CATALOG_TTL_MS
     const wantRefresh = due || (options.refreshCatalog === true && (!refreshSite || refreshSite === siteId))
     let catalogError = ''
     let attempted = false
-    if (catalogAccounts.length && wantRefresh) {
+    if (usable.length && wantRefresh) {
       attempted = true
-      const personal = catalogAccounts.filter((a) => !a.enterpriseId).concat(catalogAccounts.filter((a) => a.enterpriseId))
-      let got = null
-      for (const acc of personal) {
+      const models = new Map(), media = new Map()
+      for (const acc of usable) {
         try {
           const full = await wbModelCatalogAll(acc)
-          if (full.rows.length || full.media.length) {
-            got = { models: full.rows, media: full.media, capAliases: full.capAliases || [], at: now }
-            break
-          }
+          wbMergeModelRows(models, full.rows)
+          for (const row of full.media) if (!media.has(row.id)) media.set(row.id, row)
         } catch (e) {
+          if (e.signInGone || e.authChanged || e.catalogAuthRefusal) catalog = null
           catalogError = wbScrubText(e.message || String(e), acc)
         }
       }
-      if (got) {
-        catalog = got
-        catalogError = ''
+      if (models.size || media.size) {
+        catalog = { models: wbFinishCatalog([...models.values()]), media: [...media.values()], at: now }
       } else if (!catalogError) catalogError = '账号的 /v3/config 没有返回可用的模型目录'
-    } else if (usable.length && !catalogAccounts.length) {
-      catalogError = ''
     } else if (usable.length && record.catalogError) {
       catalogError = String(record.catalogError)
     }
@@ -310,7 +343,6 @@ async function wbSyncProviders(opts) {
         lastError: errorText,
         needsRelayOrigin: false,
         relayConflict: false,
-        keyOnly: !catalogAccounts.length && usable.length > 0,
       }
     } catch (e) {
       const message = wbScrubText(e.message || String(e), null)
@@ -332,13 +364,20 @@ async function wbSyncProviders(opts) {
       })    }
   }
   const next = { __init: true, fingerprint: wbProviderFingerprint(settings), updatedAt: now }
-  for (const siteId of WB_SITE_IDS) next[siteId] = result[siteId]
+  for (const siteId of WB_SITE_IDS) next[siteId] = { ...result[siteId], scope: wbCatalogScope(accounts, siteId) }
   await wbStoreSet(WB_PROVIDER_STATE_KEY, next)
   return next
 }
 
 /** Reconciles providers with the current preferences when something changed, the catalogue TTL came due, or when forced. */
-async function wbEnsureProviders(refreshCatalog, refreshSite) {
+let wbProviderQueue = Promise.resolve()
+function wbEnsureProviders(refreshCatalog, refreshSite, loginId) {
+  const task = wbProviderQueue.then(() => wbReconcileProviders(refreshCatalog, refreshSite, loginId))
+  wbProviderQueue = task.catch(() => {})
+  return task
+}
+
+async function wbReconcileProviders(refreshCatalog, refreshSite, loginId) {
   const settings = await wbReadSettings()
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, null)) || {}
   const fingerprint = wbProviderFingerprint(settings)
@@ -355,8 +394,8 @@ async function wbEnsureProviders(refreshCatalog, refreshSite) {
         continue
       }
       // A signed-in account appeared or expired: the model list must follow.
-      const hasAccounts = accounts ? accounts.some((a) => a.site === siteId && !a.expired) : false
-      if (record && !!record.hasAccounts !== hasAccounts) {
+      const hasAccounts = accounts.some(a => a.site === siteId && wbCanAuthorize(a))
+      if (record.scope !== wbCatalogScope(accounts, siteId) || !!record.hasAccounts !== hasAccounts) {
         need = true
         // A new signed-in account reads the catalogue once right away.
         if (hasAccounts) refreshNow = true
@@ -372,7 +411,7 @@ async function wbEnsureProviders(refreshCatalog, refreshSite) {
   }
   if (!need) return state
   try {
-    return await wbSyncProviders({ settings: settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
+    return await wbSyncProviders({ loginId, settings, refreshCatalog: refreshNow, refreshSite: refreshSite || '' })
   } catch (e) {
     console.error('provider sync failed: ' + (e && e.message))
     return state
@@ -409,7 +448,6 @@ function wbProviderPublic(state, settings, now) {
       lastError: record.lastError ? String(record.lastError) : '',
       needsRelayOrigin: !!record.needsRelayOrigin,
       relayConflict: !!record.relayConflict,
-      keyOnly: !!record.keyOnly,
       // Non-chat capabilities of the same /v3/config catalogue: image/video models and fixed TTS/ASR/embedding services.
       media: Array.isArray(record.catalog && record.catalog.media) ? record.catalog.media.slice(0, 60) : [],
       services: wbSpeechCatalogRows(siteId),

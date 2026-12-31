@@ -57,7 +57,7 @@ test('balance reserve: 19.99 is skipped, 20 exactly routes; across modes the sam
   }
 })
 
-test('balance reserve: API-key accounts (no balance data) are unaffected, multi-account routes only to >= 20', async () => {
+test('balance reserve skips historical API keys and routes only authorized accounts above the reserve', async () => {
   const low = makeAccount({ id: 'low', uid: 'u-low', name: '低余额', credits: { total: 5, at: NOW } })
   const ok = makeAccount({ id: 'ok', uid: 'u-ok', name: '够余额', credits: { total: 50, at: NOW } })
   const keyAcc = makeAccount({ id: 'key', uid: 'u-key', name: 'Key号', source: 'key', key: 'ck_test_key_1234567890', access: 'ck_test_key_1234567890', refresh: '' })
@@ -66,9 +66,9 @@ test('balance reserve: API-key accounts (no balance data) are unaffected, multi-
   for (let i = 0; i < 4; i++) assert.equal((await p.emit('network.request', chatReq('m' + i)))[0].status, 200)
   assert.ok(!hits.some((h) => h.uid === 'u-low'), 'the account under 20 is never routed to')
   assert.ok(hits.some((h) => h.uid === 'u-ok'))
-  // Only the API-key account (no credits field) routes normally.
+  assert.equal(hits.some(h => h.uid === 'u-key'), false)
   const p2 = await bootRoute({ accounts: [keyAcc], mode: 'order' })
-  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 200)
+  assert.equal((await p2.emit('network.request', chatReq('key-only')))[0].status, 503)
 })
 
 test('balance reserve: panel card and routing account row show the reserve hint under 20 and hide it at 20+; i18n in zh and en', () => {

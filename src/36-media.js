@@ -559,15 +559,6 @@ function wbTtsAnswer(pcm, format) {
   return wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE).concat(pcm)
 }
 
-function wbTtsHeaders(account, site) {
-  const h = { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + (account.access || ''), 'User-Agent': 'node', 'Accept-Language': '*', 'Sec-Fetch-Mode': 'cors' }
-  if (account.source === 'key') h['X-API-Key'] = account.key || account.access
-  if (account.uid) h['X-User-Id'] = account.uid
-  Object.assign(h, wbEnterpriseHeaders(account))
-  if (account.source !== 'key' && account.domain) h['X-Domain'] = account.domain
-  return h
-}
-
 const WB_AUDIO_REQUEST_CODES = { 10000: true, 15053: true }
 function wbIsAudioRequestError(code, message) {
   const n = Number(code)

@@ -3,8 +3,8 @@
 
 const wbTaskLocks = new Set()
 const wbTaskReads = new Map()
-const WB_TASK_OPTIONS = { forwardIdentity: 'desktop', timeoutMs: 15000, noRetry: true, taskAuth: true }
-const WB_TASK_WRITE = { ...WB_TASK_OPTIONS, timeoutMs: 20000, noReplay: true }
+const WB_TASK_OPTIONS = { timeoutMs: 15000, noRetry: true, taskAuth: true }
+const WB_TASK_WRITE = { ...WB_TASK_OPTIONS, timeoutMs: 20000 }
 const WB_TASK_PAUSE_MS = 15 * 60 * 1000
 
 function wbPauseTaskAuth(row, error) {
@@ -18,12 +18,13 @@ async function wbWithTaskLock(id, work) {
 }
 
 function wbTaskEligible(a) {
-  return a && !a.expired && !a.enterpriseId && !wbIsKeyAccount(a) && !wbSite(a.site).ai && !wbAuthPaused(a)
+  return wbCanAuthorize(a) && !a.enterpriseId && a.site === 'workbuddy' && !wbAuthPaused(a)
 }
 
-async function wbTaskAccount(id) {
-  const a = await wbLoadAccount(id, true)
-  if (!wbTaskEligible(a)) throw wbErr('账号不可用或鉴权暂停，请检查登录与设备令牌')
+async function wbTaskAccount(expected) {
+  const a = await wbLoadAccount(expected.id, true)
+  if (!wbSameLogin(a, expected)) throw wbErr('WorkBuddy 登录已变化，请刷新任务', { authChanged: true })
+  if (!wbTaskEligible(a)) throw wbErr('需要登录 WorkBuddy 国内个人账号或检查设备状态', { stopped: true })
   return a
 }
 
@@ -114,15 +115,15 @@ function wbTasksPublic(state, accounts) {
   return { at: Math.max(0, ...rows.map(r => r.at)), accounts: rows }
 }
 
-async function wbTaskSave(id, row) {
-  if (!await wbLoadAccount(id, true)) throw wbErr('账号已移除')
-  if (!await wbStoreSet('tasks:v2:' + id, row)) throw wbErr('任务缓存保存失败')
+async function wbTaskSave(account, row) {
+  if (!wbSameLogin(account, await wbLoadAccount(account.id, true))) throw wbErr('账号已变化，请刷新任务', { authChanged: true })
+  if (!await wbStoreSet('tasks:v2:' + account.id, row)) throw wbErr('任务缓存保存失败')
 }
 
 function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, action]) }
 
 async function wbTaskList(a, row, receipts) {
-  const data = await wbGet(await wbTaskAccount(a.id), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
+  const data = await wbGet(await wbTaskAccount(a), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
   if (!data || !Array.isArray(data.tasks)) throw wbErr('任务列表不完整，请刷新')
   const allowed = wbTaskAllowed(data)
   const seen = new Map()
@@ -159,7 +160,7 @@ async function wbTaskList(a, row, receipts) {
     (x.endsAt || Infinity) - (y.endsAt || Infinity) || y.rewardCredit - x.rewardCredit)
   row.at = Date.now()
   row.error = ''
-  await wbTaskSave(a.id, row)
+  await wbTaskSave(a, row)
   return row.tasks
 }
 
@@ -180,7 +181,7 @@ async function wbTaskRun(a, msg, result) {
       items = items.filter(t => latest.some(i => i.action === action && (action === 'claim' || !i.manual) && i.code === t.code && i.period === t.period))
       if (!items.length) return
     }
-    const account = await wbTaskAccount(id)
+    const account = await wbTaskAccount(a)
     if (day !== wbDay() || items.some(t => t.endsAt && t.endsAt <= Date.now())) throw wbErr('任务跨日或已过期，请刷新')
     const accept = action === 'accept', codes = items.map(t => t.code)
     for (const t of items) receipts[wbReceiptKey(t, action)] = { at: Date.now() }
@@ -274,13 +275,13 @@ async function wbTaskRun(a, msg, result) {
     await persist()
     if (claimedHere && !msg.scheduled) {
       await wbTaskRewards(a, row, 'streak', true)
-      await wbFetchCredits(await wbTaskAccount(id)).catch(() => { result.balanceStale = true })
+      await wbFetchCredits(await wbTaskAccount(a)).catch(() => { result.balanceStale = true })
     }
   } catch (e) {
     if (e.signInGone) await wbNoteAccountError(a, e)
     wbPauseTaskAuth(row, e)
     row.error = wbTaskText(e.message, a)
-    if (await wbLoadAccount(id, true)) await wbTaskSave(id, row)
+    if (!e.authChanged && await wbLoadAccount(id, true)) await wbTaskSave(a, row)
     throw e
   }
 }
@@ -301,7 +302,7 @@ async function wbTasksBatch(msg, progress) {
     if (i) await wbWaitAccountGap('tasks', 300 + Math.floor(Math.random() * 500))
     if (msg.type === 'tasks.sweep') await progress({ type: 'tasks.progress', index: i + 1, total: list.length, accepted: result.accepted, claimed: result.claimed, pending: result.pending, failed: result.errors.length }).catch(() => {})
     try {
-      const key = a.id + ':' + (msg.section || 'growth')
+      const key = wbLoginKey(a) + ':' + (msg.section || 'growth')
       if (msg.type === 'tasks.refresh' && wbTaskReads.has(key)) await wbTaskReads.get(key)
       else {
         const run = wbWithTaskLock(a.id, async () => {

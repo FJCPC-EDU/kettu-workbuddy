@@ -43,7 +43,7 @@ test('install time: no account still injects both providers with the placeholder
   assert.equal(answer[0].status, 503)
 })
 
-test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams the answer back', async () => {
+test('POST /v1/chat/completions uses the WorkBuddy grant and streams the answer', async () => {
   const account = makeAccount()
   let upstream
   const sseBody = sse([
@@ -88,11 +88,9 @@ test('POST /v1/chat/completions wraps the chat as WorkBuddy\'s CLI and streams t
   assert.equal(h.Authorization, 'Bearer ' + account.access)
   assert.equal(h['X-User-Id'], account.uid)
   assert.equal(h['X-Product'], 'SaaS')
-  assert.equal(h['X-IDE-Type'], 'WorkBuddy')
-  assert.equal(h['X-Agent-Type'], 'main')
-  assert.equal(h['X-Agent-Runtime'], 'local-agent')
+  for (const name of ['X-IDE-Type', 'X-Client-Platform', 'X-Agent-Core', 'baggage']) assert.equal(h[name], undefined)
   assert.equal(h['X-Private-Data'], 'true')
-  assert.ok(/^WorkBuddy\/5\.13\.2 WorkBuddy\/5\.13\.2 CLI\/2\.185\.0$/.test(h['User-Agent']))
+  assert.match(h['User-Agent'], /^kettu-workbuddy\//)
   assert.ok(h['X-Conversation-ID'])
   assert.ok(h['X-Conversation-Request-ID'])
   assert.ok(h['X-Conversation-Message-ID'])
@@ -187,7 +185,7 @@ test('tools are shaped and invalid tool names are renamed in history', async () 
       messages: [
         { role: 'user', content: '工具' },
         { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: '搜索.文档', arguments: '{}' } }] },
-        { role: 'tool', name: '搜索.文档', content: '结果' },
+        { role: 'tool', tool_call_id: 'c1', name: '搜索.文档', content: '结果' },
       ],
       tools: [
         { type: 'function', function: { name: '搜索.文档', parameters: { oneOf: [{ type: 'object', properties: { q: { type: 'string' } } }] } } },

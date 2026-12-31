@@ -34,19 +34,18 @@ function wbMediaErrAnswer(f, extra) {
   return wbErrorResponse(h.status, h.error.message, Object.assign({ type: h.error.type, code: h.error.code }, extra || {}))
 }
 
-/** Chat-style identity headers for media/speech/embedding calls (same shape as the CLI chat request). */
+/** Media requests use the same WorkBuddy login as chat. */
 async function wbRelayHeaders(site, account, model, kind) {
   const salt = (await wbLoadState()).salt || ''
   const hex = await wbRandomHex(32)
-  const ids = { message: hex, turn: hex, conv: await wbDevice(account.id, String(salt) + ':relay:' + (kind || 'media'), 32) }
+  const ids = { message: hex, turn: hex, conv: await wbRelayConversationId(account.id, String(salt) + ':relay:' + (kind || 'media'), 32) }
   const headers = await wbForwardChatHeaders(site, account, ids, model || '')
   if (kind === 'speech') {
-    return Object.assign({}, headers, { Accept: 'text/event-stream', 'User-Agent': 'node' })
+    return Object.assign({}, headers, { Accept: 'text/event-stream' })
   }
   if (kind === 'embedding') {
     return Object.assign({}, headers, { Accept: 'application/json' })
   }
-  if (wbIsKeyAccount(account)) headers['X-API-Key'] = String(account.key || account.access || '')
   return headers
 }
 
@@ -167,23 +166,22 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
 
 /** Sends a JSON POST with one 401 invalid_token renewal retry. Returns {status, headers, text, account}. */
 async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
-  const requestIdentity = wbIdentityOf(account)
   let a = account
   let renewed = false
   for (;;) {
-    try {
-      a = Object.assign({}, await wbEnsureFresh(a), { identity: requestIdentity })
-    } catch (e) {
-      throw wbErr('登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id), { status: 401, signInGone: true })
-    }
-    const site = wbForwardSite(a)
+    a = await wbEnsureFresh(a)
+    const site = wbSite(a.site)
     const req = await buildRequest(a, site)
     const headers = await wbRelayHeaders(site, a, req.model || '', kind)
     if (req.multipart) headers['Content-Type'] = req.multipart
     const sendPayload = req.raw ? req.raw : req.payload
     const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before, req.control)
     wbForwardCheck(req.control)
-    if (res.status === 401 && !renewed && a.refresh && wbCanRenewChallenge(res.headers, res.text)) {
+    if (res.status >= 400 && wbRevokedResponse(res.headers, res.text)) {
+      await wbMarkExpired(a, '登录已被 WorkBuddy 撤销')
+      return { ...res, account: a, signInGone: true }
+    }
+    if (res.status === 401 && !renewed && wbRefreshable(a) && wbCanRenewChallenge(res.headers, res.text)) {
       if (dispatch) await dispatch.refused()
       renewed = true
       try {
@@ -193,7 +191,7 @@ async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
         continue
       } catch (e) {
         await wbNoteAccountError(a, e)
-        return Object.assign({}, res, { account: a, signInGone: true })
+        return { ...res, account: a, signInGone: wbSignInGone(e) }
       }
     }
     return Object.assign({}, res, { account: a })
@@ -254,7 +252,8 @@ async function wbRelayMessages(event, method, control) {
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbAnthropicError(400, 'Invalid JSON body')
   const body = parsed.value
   const streaming = body.stream === true
-  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
+  if (!Array.isArray(body.messages) || !body.messages.length) return wbAnthropicError(400, 'messages must be a non-empty list')
+  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
   let picked
   try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbAnthropicError(400, e.message) }
   if (!picked.model) return wbAnthropicError(400, 'model is required')
@@ -266,6 +265,11 @@ async function wbRelayMessages(event, method, control) {
     return wbAnthropicError(400, 'WorkBuddy serves ' + picked.model + ' on chat completions only, not on /v1/messages: send it to /v1/chat/completions instead')
   }
   const chat = JSON.parse(JSON.stringify(body))
+  delete chat.conversation_id
+  delete chat.extra_vars
+  let route
+  try { route = await wbChatRoute(body, control.live, true) }
+  catch (e) { return wbAnthropicError(e.status || 503, e.status === 400 ? e.message : '无法确认 WorkBuddy 会话') }
   chat.model = picked.model
   chat.stream = true
   const dropUnsigned = () => {
@@ -287,18 +291,17 @@ async function wbRelayMessages(event, method, control) {
   let lastAnswer = null
   for (let n = 0; n < 8; n++) {
     wbForwardCheck(control)
-    const target = await wbRouteSelect({ model: 'workbuddy:' + picked.model }, event.path || '', tried, '', { ignoreCatalog: false })
+    const target = await wbRouteSelect({ ...body, model: 'workbuddy:' + picked.model }, event.path || '', tried, route.turn, route)
     wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
     if (!target.account) {
       const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503
       wbForwardCountFailure(control.live)
-      return lastAnswer || wbAnthropicError(st, target.error)
+      return lastAnswer || wbAnthropicError(target.conflict ? 409 : st, target.error)
     }
     const a = target.account
     tried.add(a.id)
     wbLiveUpdate(control.live, { accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    const requestIdentity = wbIdentityOf(a)
-    const site = wbForwardSite(a)
+    const site = wbSite(a.site)
     const start = Date.now()
     let account = a
     let res = null
@@ -307,15 +310,17 @@ async function wbRelayMessages(event, method, control) {
     let renewed = false
     for (;;) {
       try {
-        account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
+        account = await wbEnsureFresh(account)
       } catch (e) {
         await wbNoteAccountError(account, e)
         wbForwardCountFailure(control.live)
-        return wbAnthropicError(401, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id))
+        return wbAnthropicError(e.status || 502, wbScrubText(e.message, account))
       }
       wbForwardCheck(control)
-      const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), (await wbLoadState()).salt || '')
+      const ids = await wbChatIds(account, route)
       headers = await wbForwardChatHeaders(site, account, ids, chat.model)
+      try { await wbClaimChat(control.live, account) }
+      catch (e) { return wbAnthropicError(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
       try {
         wbLiveUpdate(control.live, { stage: 'open' }, account)
         res = await wbForwardOpen(site.endpoint + '/v1/messages', headers, sentBody, control)
@@ -325,7 +330,7 @@ async function wbRelayMessages(event, method, control) {
         wbForwardCountFailure(control.live)
         return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
       }
-      if (res.status === 401 && !renewed && account.refresh && wbInvalidBearer(res.headers)) {
+      if (res.status === 401 && !renewed && wbRefreshable(account) && wbInvalidBearer(res.headers)) {
         renewed = true
         res.body = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || ''
         res.handle = ''
@@ -333,7 +338,7 @@ async function wbRelayMessages(event, method, control) {
         try {
           const fresh = await wbEnsureFresh(account, { force: true })
           if (!wbRecoveredAccess(account, fresh)) break
-          account = Object.assign({}, fresh, { identity: requestIdentity })
+          account = fresh
           continue
         } catch (e) { break }
       }
@@ -345,31 +350,10 @@ async function wbRelayMessages(event, method, control) {
     }
     let errText = ''
     try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : res.body || '' } catch (e) { errText = '' }
-    // 11159: a thinking signature WorkBuddy doesn't accept — drop all thinking once and retry once.
-    if (res.status === 400 && WB_BAD_SIGNATURE.test(errText)) {
-      let dropped = 0
-      for (const m of Array.isArray(chat.messages) ? chat.messages : []) {
-        if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue
-        const kept = m.content.filter((p) => !(p && p.type === 'thinking'))
-        if (kept.length === m.content.length) continue
-        dropped++
-        m.content = kept.length ? kept : [{ type: 'text', text: '' }]
-      }
-      if (dropped) {
-        try {
-          const again = await wbForwardOpen(site.endpoint + '/v1/messages', headers, JSON.stringify(chat), control)
-          if (again.status < 400) {
-            wbLiveUpdate(control.live, { stage: 'response', status: again.status }, account)
-            return wbRelayStreamRespond(event, { streaming, upstreamHandle: again.handle, model: picked.model }, account, control.live)
-          }
-          errText = again.handle ? await wbForwardReadAll(again.handle, 256 * 1024).catch(() => '') : ''
-          res = again
-        } catch (e) {}
-      }
-    }
     const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
-    if (refusal && refusal.revoked) await wbMarkExpired(account, 'refresh token revoked')
-    const answer = wbAnthropicError(res.status, wbRelayErrorMessage(res.status, errText, account), res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
+    if (refusal?.revoked) await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
+    if (res.status === 401 && refusal?.reason === 'rate-limit') await wbRouteBlock(account, picked.model, refusal)
+    const answer = wbAnthropicError(res.status, wbJsonParse(wbUpstreamError(res.status, res.headers, errText).body).value.error.message, res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
     lastAnswer = answer
@@ -378,13 +362,6 @@ async function wbRelayMessages(event, method, control) {
   }
   wbForwardCountFailure(control.live)
   return lastAnswer || wbAnthropicError(503, 'Routing attempt limit reached')
-}
-
-function wbRelayErrorMessage(status, text, account) {
-  const parsed = wbJsonParse(text || '')
-  const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-  const err = env.error && typeof env.error === 'object' ? env.error : env
-  return wbScrubText(String(err.message || err.msg || env.msg || env.message || '') || 'HTTP ' + status, account)
 }
 
 /** Incremental Anthropic SSE join state (for stream:false). */
@@ -625,7 +602,7 @@ async function wbRelayImage(event, method, control, kind) {
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
     // No cached catalogue yet: try to read it from the first usable account before refusing.
     try {
-      const acc = (await wbListAccounts()).find((a) => !a.expired && a.site === (picked.siteId || 'workbuddy') && wbCatalogCapable(a))
+      const acc = (await wbListAccounts()).find((a) => a.site === (picked.siteId || 'workbuddy') && wbCanAuthorize(a))
       if (acc) {
         const full = await wbModelCatalogAll(acc).catch(() => null)
         if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) }
@@ -647,7 +624,7 @@ async function wbRelayImage(event, method, control, kind) {
     blockKind: 'image',
     liveModel: modelRow.id,
     run: async (account, target) => {
-      const site = wbForwardSite(account)
+      const site = wbSite(account.site)
       try {
         const res = await wbRelayAuthed(account, 'image', async (a, st) => ({
           url: st.endpoint + (kind === 'edit' ? '/v2/images/edits' : '/v2/images/generations'),
@@ -690,18 +667,20 @@ const wbRelayCatalogMem = {}
 
 async function wbRelaySiteMediaModels(siteId) {
   const wanted = siteId === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'
-  if (wbRelayCatalogMem[wanted] && Date.now() - wbRelayCatalogMem[wanted].at < WB_CATALOG_TTL_MS) return wbRelayCatalogMem[wanted].media
+  const accounts = (await wbListAccounts()).filter(a => a.site === wanted && wbCanAuthorize(a))
+  const scope = wbCatalogScope(accounts, wanted)
+  if (!accounts.length) { delete wbRelayCatalogMem[wanted]; return null }
+  if (wbRelayCatalogMem[wanted]?.scope === scope && Date.now() - wbRelayCatalogMem[wanted].at < WB_CATALOG_TTL_MS) return wbRelayCatalogMem[wanted].media
   const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const rec = state[wanted]
+  const rec = state[wanted]?.scope === scope ? state[wanted] : null
   if (rec && rec.catalog && Array.isArray(rec.catalog.media) && rec.catalog.at && Date.now() - rec.catalog.at < WB_CATALOG_TTL_MS) {
-    wbRelayCatalogMem[wanted] = { at: rec.catalog.at, media: rec.catalog.media }
+    wbRelayCatalogMem[wanted] = { scope, at: rec.catalog.at, media: rec.catalog.media }
     return rec.catalog.media
   }
-  const accounts = (await wbListAccounts()).filter((a) => a.site === wanted && !a.expired && wbCatalogCapable(a))
   for (const acc of accounts) {
     try {
       const full = await wbModelCatalogAll(acc)
-      wbRelayCatalogMem[wanted] = { at: Date.now(), media: full.media }
+      wbRelayCatalogMem[wanted] = { scope, at: Date.now(), media: full.media }
       return full.media
     } catch (e) {}
   }
@@ -839,10 +818,10 @@ async function wbMediaPollTaskOnce(task, now) {
   while (wbMediaCancellations.has(task.id)) await wbMediaCancellations.get(task.id)
   if (!wbMediaTaskPending(task)) return task
   // A renewed sign-in keeps the same local account ID. Do not lose or re-route the ticket.
-  if (account?.expired && task.upstreamId) return task
+  if (account && !wbCanAuthorize(account) && task.upstreamId) return task
   task.lastPollAt = now
   if (account === undefined) return task // Storage failed; the account may still exist.
-  if (!account || account.expired) {
+  if (!wbCanAuthorize(account)) {
     task.status = 'lost'
     task.error = '提交任务的账号已不可用，无法继续轮询（上游可能已扣费）'
     task.completed_at = Math.floor(now / 1000)
@@ -927,7 +906,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   let modelRow = null
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
     try {
-      const acc = (await wbListAccounts()).find((a) => !a.expired && a.site === (picked.siteId || 'workbuddy') && wbCatalogCapable(a))
+      const acc = (await wbListAccounts()).find((a) => a.site === (picked.siteId || 'workbuddy') && wbCanAuthorize(a))
       if (acc) { const full = await wbModelCatalogAll(acc).catch(() => null); if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) } }
     } catch (err2) {}
     if (!modelRow) return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })

@@ -84,7 +84,8 @@ test('a failing catalogue writes no made-up model list, keeps the error and a pl
   assert.equal(snap.data.providers.workbuddy.placeholder, 'error')
   assert.deepEqual(snap.data.providers.workbuddy.available, [])
   assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
-  assert.ok(snap.data.providers.workbuddy.lastError.includes('boom'))
+  assert.match(snap.data.providers.workbuddy.lastError, /HTTP 500.*5000/)
+  assert.doesNotMatch(snap.data.providers.workbuddy.lastError, /boom/)
   const status = await plugin.exports.status({})
   assert.ok(status.includes('模型目录读取失败'), status)
 })
@@ -296,7 +297,8 @@ test('a failed refresh keeps the last real catalogue, reports the error and wait
   assert.equal(snap.data.providers.workbuddy.source, 'catalog')
   assert.equal(snap.data.providers.workbuddy.catalogStale, true)
   assert.ok(snap.data.providers.workbuddy.lastError.includes('模型目录读取失败'))
-  assert.ok(snap.data.providers.workbuddy.catalogError.includes('boom'))
+  assert.match(snap.data.providers.workbuddy.catalogError, /HTTP 500.*5000/)
+  assert.doesNotMatch(snap.data.providers.workbuddy.catalogError, /boom/)
   // Failing attempts are not repeated on the next minute's wake, only after another 60 minutes.
   plugin.clock.now = start + 61 * 60000
   await wake(plugin)

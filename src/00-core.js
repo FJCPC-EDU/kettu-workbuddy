@@ -7,13 +7,7 @@
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
 const WB_VERSION = '0.5.15'
-const WB_IDENTITIES = ['desktop', 'vscode', 'cli']
-
-function wbIdentityOf(account) {
-  return account && WB_IDENTITIES.indexOf(account.identity) >= 0 ? account.identity : 'desktop'
-}
-
-const WB_FORWARD_LISTENER = 'WorkBuddy models'
+const WB_USER_AGENT = 'kettu-workbuddy/' + WB_VERSION
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
 const WB_MODEL_PLACEHOLDER_LOGIN = 'workbuddy-login'
@@ -35,20 +29,14 @@ const WB_SITES = {
     nameZh: 'WorkBuddy 国内版',
     short: '国内版',
     endpoint: 'https://copilot.tencent.com',
-    origin: 'https://www.workbuddy.cn',
+    // WorkBuddy's personal and enterprise resource meters share this billing origin.
     billing: 'https://www.codebuddy.cn',
     chatBase: 'https://copilot.tencent.com/v2',
     platform: 'workbuddy',
-    app: '5.13.2',
-    cli: '2.185.0',
-    appName: 'WorkBuddy',
     ai: false,
-    keysUrl: 'https://www.workbuddy.cn/profile/keys',
     billingLanguage: 'zh',
-    electron: { name: 'WorkBuddy', chrome: '138.0.7204.251', version: '37.10.3' },
     providerId: 'cn',
     providerName: 'WorkBuddy (国内版)',
-    keySetting: 'api_key_cn',
   },
   'workbuddy-ai': {
     id: 'workbuddy-ai',
@@ -56,27 +44,20 @@ const WB_SITES = {
     nameZh: 'WorkBuddy AI 国际版',
     short: '国际版',
     endpoint: 'https://www.workbuddy.ai',
-    origin: 'https://www.workbuddy.ai',
     billing: 'https://www.workbuddy.ai',
     chatBase: 'https://www.workbuddy.ai/v2',
     platform: 'workbuddy-ai',
-    app: '5.13.4',
-    cli: '2.185.0',
-    appName: 'workbuddy-ai',
     ai: true,
-    keysUrl: 'https://www.workbuddy.ai/profile/keys',
     billingLanguage: 'en',
-    electron: { name: 'WorkBuddyAI', chrome: '138.0.7204.251', version: '37.10.3' },
     providerId: 'ai',
     providerName: 'WorkBuddy AI (国际版)',
-    keySetting: 'api_key_ai',
   },
 }
 
 const WB_SITE_IDS = ['workbuddy', 'workbuddy-ai']
 
 function wbSite(id) {
-  return WB_SITES[id] || WB_SITES.workbuddy
+  return WB_SITE_IDS.includes(id) ? WB_SITES[id] : WB_SITES.workbuddy
 }
 
 function wbPad2(n) {
@@ -187,7 +168,7 @@ function wbDropped(e) {
 function wbScrubText(text, account) {
   let s = String(text === undefined || text === null ? '' : text)
   if (account) {
-    for (const key of ['access', 'refresh', 'deviceToken', 'device_token']) {
+    for (const key of ['access', 'refresh', 'key', 'deviceToken', 'device_token']) {
       const value = account[key]
       if (typeof value === 'string' && value.length >= 8) s = s.split(value).join('[token]')
     }
@@ -234,12 +215,6 @@ const WB_DEVICE_TOKEN_MAX_BYTES = 131072
 const WB_AUTH_PAUSE_MS = 5 * 60 * 1000
 /** New browser sign-ins start in an optional low-priority warm-up window (hub default: off). */
 const WB_LOGIN_WARMUP_MAX_MINUTES = 10080
-/** Optional official desktop session presence (/sessions/report + /heartbeat), off by default. */
-const WB_SESSION_HEARTBEAT_MIN_SEC = 10
-const WB_SESSION_HEARTBEAT_MAX_SEC = 3600
-const WB_SESSION_HEARTBEAT_UNSUPPORTED_BACKOFF_SEC = 1800
-const WB_SESSION_HEARTBEAT_TRANSIENT_BASE_SEC = 30
-const WB_SESSION_HEARTBEAT_TRANSIENT_MAX_SEC = 300
 
 /** Validates an X-Device-Token: trimmed, at most 128 KiB, single-line visible ASCII. */
 function wbCleanDeviceToken(raw) {
@@ -278,13 +253,17 @@ function wbGatewayHtml(headers, body) {
 
 function wbRevokedResponse(headers, body) {
   if (wbGatewayHtml(headers, body)) return false
-  const env = wbJsonParse(body || '').value || {}
-  const signal = wbAuthSignal(401, env.code || (env.error && env.error.code), body, headers)
-  return signal.gone || /\binvalid_grant\b/i.test(body)
+  const parsed = wbJsonParse(body || '')
+  const env = parsed.value || {}
+  if (env.externalRevocation === true || env.data?.externalRevocation === true || env.error?.externalRevocation === true) return true
+  const code = wbResponseCode(env)
+  const why = parsed.ok ? [env.msg, env.message, env.error?.message, env.error_description, env.error?.code,
+    typeof env.error === 'string' ? env.error : '', code].filter(Boolean).join(' ') : body
+  return /\binvalid_grant\b/i.test(why) || wbAuthSignal(401, code, why, headers).gone
 }
 
 function wbCanRenewChallenge(headers, body) {
-  return wbInvalidBearer(headers) && !wbGatewayHtml(headers, body) && !wbRevokedResponse(headers, body)
+  return !wbRouteHeader(headers, 'retry-after') && wbInvalidBearer(headers) && !wbGatewayHtml(headers, body) && !wbRevokedResponse(headers, body)
 }
 
 /**

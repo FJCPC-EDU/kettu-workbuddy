@@ -4,12 +4,25 @@
 
 'use strict'
 
+// Only login.start can name a target account. The other login actions use
+// the pending approval ID. Explicit invalid selectors must never add an account.
+function wbLoginTarget(msg) {
+  const has = key => Object.prototype.hasOwnProperty.call(msg, key)
+  if (!has('accountId') && !has('id')) return undefined
+  const target = has('accountId') ? msg.accountId : msg.id
+  if (typeof target !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(target) ||
+      Object.prototype.hasOwnProperty.call(Object.prototype, target) || (has('id') && msg.id !== target)) {
+    throw wbErr('重新登录的目标账号无效，请重新选择')
+  }
+  return target
+}
+
 function wbPublicLogin(login) {
   return {
     id: login.id,
     site: login.site,
     siteName: wbSite(login.site).nameZh,
-    url: login.url,
+    ...(login.accountId ? { accountId: login.accountId } : {}),
     createdAt: login.createdAt,
     expiresAt: login.expiresAt,
   }
@@ -56,7 +69,7 @@ async function wbSidebarUsage() {
   const accountPromise = wbListAccounts()
   const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
   const prefs = wbNormalizePrefs(storedPrefs)
-  const accounts = rawAccounts.map((a) => ({ id: a.id, name: a.name || a.uid || 'WorkBuddy', site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !!a.expired, routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const accounts = rawAccounts.map((a) => ({ id: a.id, name: wbDisplayName(a), site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !wbAccessValid(a), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
   const credit = wbCreditCurrent()
   const stats = credit.metrics
   const active = rows.filter((r) => r.state === 'running' && !wbLiveDiagnostic(r) && wbDay(r.startedAt) === day)
@@ -105,8 +118,6 @@ async function wbSidebarUsage() {
   }
 }
 
-let wbAdoptTask = null
-
 async function wbBuildSnapshot() {
   const now = Date.now()
   // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
@@ -147,18 +158,8 @@ async function wbBuildSnapshot() {
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
       modelLimits: wbQuotaModelLimits(a, quotaRows, routingState || {}, now, quotaNames[a.site] || {}),
-      // The User-Agent the chat relay actually sends for this account (identity + build).
-      userAgent: wbIdentityUserAgent(a),
     })
   })
-  // A fresh install id with no accounts adopts the previous install's records once, without
-  // slowing the relay boot: it runs here, after the snapshot is built, only when it is empty.
-  if (!accounts.length && !wbAdoptTask && !(await wbStoreGet('adopt-done', null))) {
-    wbAdoptTask = wbAdoptAccountsOnce()
-      .then((count) => { if (count > 0) return wbEnsureProviders(true) })
-      .catch((e) => console.error('adopt accounts: ' + (e && e.message)))
-      .finally(() => { wbAdoptTask = null })
-  }
   const logins = (rawLogins || [])
     .filter((l) => l.expiresAt > now)
     .map(wbPublicLogin)
@@ -166,7 +167,7 @@ async function wbBuildSnapshot() {
   const providers = wbMaskRelaySecrets(wbProviderPublic(providerState || {}, settings, now))
   const checkinTimes = wbParseTimes(settings.checkinTime)
   const creditUsage = wbCreditPublic()
-  const deviceToken = await wbDeviceTokenStatusPublic(rawAccounts, false)
+  const workbuddyStatus = await wbWorkBuddyStatus()
   return {
     version: WB_VERSION,
     now: now,
@@ -183,7 +184,7 @@ async function wbBuildSnapshot() {
     log: log,
     providers: providers,
     tasks: wbTasksPublic(tasksState, rawAccounts),
-    deviceToken: deviceToken,
+    workbuddyStatus,
     mediaTasks: mediaTasks,
     settings: {
       autoCheckin: settings.autoCheckin,
@@ -256,17 +257,6 @@ async function wbHandleUiMessage(message, frame) {
     wbAutoRefreshAccounts().catch((e) => console.error('auto refresh: ' + (e && e.message)))
     return
   }
-  if (type === 'key.add') {
-    let account
-    try {
-      account = await wbAddKeyAccount(String(msg.site || ''), String(msg.key || ''))
-    } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e.message || String(e), null) })
-    }
-    await wbEnsureProviders(true).catch(() => {})
-    await reply({ type: 'toast', tone: 'ok', message: '已添加 ' + wbSite(account.site).nameZh + ' API Key 账号' })
-    return await snapReply()
-  }
   if (type === 'media.tasks') {
     return await reply({ type: 'media.tasks', data: await wbMediaTasksListPublic() })
   }
@@ -317,38 +307,31 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'login.start') {
-    const login = await wbLoginStart(String(msg.site || ''))
-    let opened = false
-    try {
-      await kettu.call('system.open', login.url)
-      opened = true
-    } catch (e) {
-      opened = false
-    }
-    await wbLog('开始登录 ' + wbSite(login.site).nameZh + (opened ? '（已在浏览器打开登录页）' : '（请手动打开登录页）'), 'info')
+    const { login, opened } = await wbLoginStart(msg.site, wbLoginTarget(msg))
     await reply({ type: 'login.started', login: wbPublicLogin(login), opened: opened })
     return await snapReply()
   }
 
   if (type === 'login.open') {
-    const login = await wbLoadLogin(String(msg.id || ''))
+    const login = await wbLoadLogin(msg.id, true)
     if (!login) return await reply({ type: 'error', message: '登录已结束，请重新开始添加账号' })
-    if (Date.now() > login.expiresAt) return await reply({ type: 'error', message: '登录已超时，请重新开始添加账号' })
+    if (Date.now() >= login.expiresAt) return await reply({ type: 'error', message: '登录已超时，请重新开始添加账号' })
     try {
-      await kettu.call('system.open', login.url)
+      await wbCheckLoginAccount(login)
+      if (await kettu.call('system.open', login.url) === false) throw wbErr('无法打开浏览器')
     } catch (e) {
-      return await reply({ type: 'error', message: '无法打开浏览器：' + (e.message || e) })
+      return await reply({ type: 'error', message: '无法打开浏览器，请重试登录' })
     }
     return await reply({ type: 'toast', tone: 'ok', message: '已在浏览器打开登录页' })
   }
 
   if (type === 'login.poll') {
-    const login = await wbLoadLogin(String(msg.id || ''))
+    const login = await wbLoadLogin(msg.id, true)
     if (!login) {
       await reply({ type: 'login.gone' })
       return await snapReply()
     }
-    if (Date.now() > login.expiresAt) {
+    if (Date.now() >= login.expiresAt) {
       await wbRemoveLogin(login.id)
       await reply({ type: 'login.expired' })
       return await snapReply()
@@ -365,13 +348,15 @@ async function wbHandleUiMessage(message, frame) {
       return await snapReply()
     }
     if (got.status === 'pending') return await reply({ type: 'login.pending', id: login.id })
-    const account = got.account
-    const refresh = await wbRefreshAccount(account).catch(() => null)
-    await wbEnsureProviders(true).catch(() => {})
+    if (got.status === 'gone' || got.status === 'expired') {
+      await reply({ type: 'login.' + got.status })
+      return await snapReply()
+    }
+    const { account, refresh } = got
     await reply({
       type: 'login.done',
       id: login.id,
-      account: wbPublicAccount((await wbLoadAccount(account.id)) || account),
+      account: wbPublicAccount(account),
       refresh: refresh ? refresh.text : '',
     })
     await wbNotify('WorkBuddy 已登录', (account.name || 'WorkBuddy') + '（' + wbSite(account.site).nameZh + '）')
@@ -379,7 +364,8 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'login.cancel') {
-    await wbRemoveLogin(String(msg.id || ''))
+    if (typeof msg.id !== 'string' || !msg.id) return await reply({ type: 'error', message: '登录请求无效' })
+    await wbRemoveLogin(msg.id)
     return await snapReply()
   }
 
@@ -393,92 +379,6 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
-  if (type === 'account.import') {
-    let result
-    try {
-      result = await wbImportAccounts(msg.text, msg.kind === 'url' ? 'url' : 'file')
-    } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
-    }
-    if (!result.ok) return await reply({ type: 'error', message: result.message })
-    await wbEnsureProviders(true).catch(() => {})
-    await reply({ type: 'toast', tone: 'ok', message: result.message })
-    return await snapReply({ saved: 'account.import' })
-  }
-
-  if (type === 'account.importPath') {
-    // Tier 3: read a local account-export file the user picked with the system file dialog in
-    // the panel. The companion reads only regular files ≤ 2 MB, read-only; the text is parsed
-    // by the same importer (tokens never reach logs or messages).
-    const path = String(msg.path || '').trim()
-    if (!path) return await reply({ type: 'error', message: '请选择要导入的账号文件' })
-    let got
-    try {
-      got = await wbNativeRequest('importRead', { path: path, maxBytes: WB_NATIVE_IMPORT_MAX_BYTES }, 5000)
-    } catch (e) {
-      return await reply({ type: 'error', message: '无法读取账号文件：' + wbScrubText(e && e.message ? e.message : String(e), null) })
-    }
-    const text = got && typeof got.text === 'string' ? got.text : ''
-    if (!text) return await reply({ type: 'error', message: '账号文件不是 UTF-8 文本或为空' })
-    if (text.length > WB_IMPORT_TEXT_MAX) return await reply({ type: 'error', message: '账号文件过大（最多 1 MB）' })
-    let result
-    try {
-      result = await wbImportAccounts(text, 'file')
-    } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e && e.message ? e.message : String(e), null) })
-    }
-    if (!result.ok) return await reply({ type: 'error', message: result.message })
-    await wbEnsureProviders(true).catch(() => {})
-    await reply({ type: 'toast', tone: 'ok', message: result.message })
-    return await snapReply({ saved: 'account.importPath' })
-  }
-
-  if (type === 'account.importAuto') {
-    // Tier 3 one-click import: scan fixed local WorkBuddy desktop/CLI credential and export
-    // locations through the companion (metadata only), read candidates with the bounded
-    // importRead, and merge them with the existing importer. Tokens never reach logs or
-    // panel messages; when nothing is found the panel opens the manual form as a fallback.
-    let result
-    try {
-      result = await wbImportAuto()
-    } catch (e) {
-      result = { ok: false, found: 0, message: wbScrubText(e && e.message ? e.message : String(e), null) }
-    }
-    if (!result.ok) {
-      const message = wbScrubText(result.message || '没有找到可导入的本机账号凭证', null)
-      await reply({ type: 'toast', tone: 'error', message: message })
-      return await snapReply({ saved: 'account.importAuto', importFallback: true, message: message })
-    }
-    await wbEnsureProviders(true).catch(() => {})
-    await reply({ type: 'toast', tone: 'ok', message: result.message })
-    return await snapReply({ saved: 'account.importAuto' })
-  }
-
-  if (type === 'account.export') {
-    // Tier 3 one-click export: the companion writes the full-credential JSON to the fixed
-    // Downloads path. Only the resulting path goes back to the panel; tokens stay in the
-    // export file and local account storage.
-    let result
-    try {
-      result = await wbExportAccounts()
-    } catch (e) {
-      result = { ok: false, message: wbScrubText(e && e.message ? e.message : String(e), null) }
-    }
-    if (!result.ok) return await reply({ type: 'error', message: wbScrubText(result.message || '导出失败', null) })
-    await reply({ type: 'toast', tone: 'ok', message: result.message })
-    return await snapReply({ saved: 'account.export' })
-  }
-
-  if (type === 'account.identity') {
-    if (WB_IDENTITIES.indexOf(msg.identity) < 0) return await reply({ type: 'error', message: '未知的转发身份' })
-    const account = await wbLoadAccount(String(msg.id || ''))
-    if (!account) return await reply({ type: 'error', message: '账号不存在' })
-    account.identity = msg.identity
-    await wbUpdateAccount(account.id, (latest) => { latest.identity = account.identity })
-    if (!wbJobLocked && !account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
-    return await snapReply()
-  }
-
   if (type === 'account.toggle') {
     const id = String(msg.id || '')
     const account = await wbLoadAccount(id)
@@ -488,8 +388,10 @@ async function wbHandleUiMessage(message, frame) {
       const routing = wbRoutePrefs(current.routing)
       const prev = routing.accounts[id] || { enabled: true, order: 0, weight: 1, models: {} }
       const next = Object.assign({}, prev, { enabled: enabled })
-      // A manual switch-on clears the automatic revoked-account flag.
-      if (enabled) { delete next.autoDisabled; delete next.autoDisabledReason; delete next.autoDisabledAt }
+      // A manual decision always takes precedence over automatic recovery.
+      delete next.autoDisabled
+      delete next.autoDisabledReason
+      delete next.autoDisabledAt
       routing.accounts[id] = next
       return { routing: routing }
     })
@@ -497,7 +399,7 @@ async function wbHandleUiMessage(message, frame) {
       // Switching an account back on retries recovered cooldowns/unknown restrictions; a fresh
       // account refresh then confirms the balance and lifts a positive-balance block.
       await wbRouteRecover(id).catch(() => {})
-      if (!wbJobLocked && !account.expired && !wbIsKeyAccount(account)) await wbRefreshAccount(account).catch(() => {})
+      if (!wbJobLocked && wbCanAuthorize(account)) await wbRefreshAccount(account).catch(() => {})
     }
     return await snapReply()
   }
@@ -515,7 +417,7 @@ async function wbHandleUiMessage(message, frame) {
 
   if (type === 'checkin.run') {
     if (Array.isArray(msg.ids) && !msg.ids.length) return await reply({ type: 'error', message: '未选择签到账号' })
-    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !wbIsKeyAccount(a))
+    const accounts = (await wbResolveAccounts(msg)).filter((a) => wbCanAuthorize(a) && !a.enterpriseId)
     if (!accounts.length) return await reply({ type: 'error', message: '没有可签到的账号（已过期的账号需要重新登录）' })
     const started = await wbStartJob({ kind: 'checkin', accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
@@ -523,7 +425,7 @@ async function wbHandleUiMessage(message, frame) {
   }
 
   if (type === 'refresh.run') {
-    const accounts = (await wbResolveAccounts(msg)).filter((a) => !a.expired && !wbIsKeyAccount(a))
+    const accounts = (await wbResolveAccounts(msg)).filter(wbCanAuthorize)
     if (!accounts.length) return await reply({ type: 'error', message: '没有可刷新的账号' })
     const started = await wbStartJob({ kind: 'refresh', accountIds: accounts.map((a) => a.id), trigger: 'manual' })
     if (started.error) return await reply({ type: 'error', message: started.error })
@@ -531,11 +433,9 @@ async function wbHandleUiMessage(message, frame) {
   }
 
 
-  if (type === 'deviceToken.refresh') {
-    const refreshed = await wbAutoDeviceTokenEnsure(true).catch(() => null)
-    const status = await wbDeviceTokenStatusPublic(null, true)
-    await reply({ type: 'toast', tone: refreshed && status.ready ? 'ok' : 'warn', message: refreshed && status.ready ? '设备令牌已生成并生效' : '未能生成设备令牌：' + (status.lastError || '未找到可用的官方客户端') })
-    return await snapReply({ saved: 'deviceToken.refresh' })
+  if (type === 'workbuddyStatus.refresh') {
+    await wbWorkBuddyStatus(true)
+    return await snapReply({ saved: 'workbuddyStatus.refresh' })
   }
   if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {
@@ -747,5 +647,5 @@ async function wbHandleUiMessage(message, frame) {
     return await snapReply()
   }
 
-  return await reply({ type: 'error', message: '未知操作：' + type })
+  return await reply({ type: 'error', message: '未知操作，请使用 WorkBuddy 面板' })
 }

@@ -18,7 +18,7 @@ async function wbTaskRewards(a, row, section, force) {
     if (calls++) await wbRewardGap()
     const start = items.length
     try {
-      const account = await wbTaskAccount(a.id)
+      const account = await wbTaskAccount(a)
       const opts = { ...WB_TASK_OPTIONS, base }
       const data = post ? await wbRequest(account, 'POST', path, { ...opts, body: {} }) : await wbGet(account, path, opts)
       if (!data || typeof data !== 'object') throw wbErr('未返回状态')
@@ -143,5 +143,5 @@ async function wbTaskRewards(a, row, section, force) {
   const pending = (old.pending || []).filter(p => !wbRewardSettled(p, items))
   sections[section] = { revision: await wbRandomHex(24), pending, restricted, stopped: !!stopped, blocked: !!stopped || (!items.length && !!errors.length), at: items.length ? Date.now() : old.at || 0, error: clean(errors.join(' · ')), items: !items.length && errors.length ? old.items || [] : items }
   wbRewardMarkPending(sections[section])
-  await wbTaskSave(a.id, row)
+  await wbTaskSave(a, row)
 }
