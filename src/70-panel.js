@@ -69,7 +69,11 @@ async function wbSidebarUsage() {
   const accountPromise = wbListAccounts()
   const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
   const prefs = wbNormalizePrefs(storedPrefs)
-  const accounts = rawAccounts.map((a) => ({ id: a.id, name: wbDisplayName(a, rawAccounts), needsLogin: !wbCanAuthorize(a), site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !wbAccessValid(a), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const accounts = rawAccounts.map(a => {
+    const row = wbPublicAccount(a, rawAccounts)
+    return { id: row.id, name: row.name, needsLogin: row.needsLogin, site: row.site, siteShort: row.siteShort, intl: row.intl,
+      expired: row.expired, disabled: row.disabled, authPaused: row.authPaused, authState: row.authState, routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }
+  })
   const credit = wbCreditCurrent()
   const stats = credit.metrics
   const active = rows.filter((r) => r.state === 'running' && !wbLiveDiagnostic(r) && wbDay(r.startedAt) === day)

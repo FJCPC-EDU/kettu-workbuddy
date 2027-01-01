@@ -12,7 +12,7 @@ async function hello(plugin) {
   return reply.data
 }
 
-test('B1: a revoked refresh token persists routing off for that account and shows as auto-disabled', async () => {
+test('B1: a revoked refresh token excludes its login without changing routing switches', async () => {
   const revoked = makeAccount({ id: 'rev', name: '被吊销的号', uid: 'u-rev', expires: Date.now() - 1000 })
   const healthy = makeAccount({ id: 'ok', name: '正常号', uid: 'u-ok', access: 'access-token-ok', refresh: 'refresh-token-ok' })
   const fetch = async (url) => {
@@ -24,32 +24,27 @@ test('B1: a revoked refresh token persists routing off for that account and show
   const plugin = loadPlugin({ storage: storageWithAccounts([revoked, healthy]), prefs: { registerProviders: false }, fetch })
   await plugin.settle()
   await plugin.exports.checkin({})
-  await plugin.waitFor(() => {
-    const routing = plugin.store.get('prefs')?.routing?.accounts?.rev
-    return routing && routing.autoDisabled === true && routing.enabled === false ? routing : null
-  })
-  const routing = plugin.store.get('prefs').routing.accounts
-  assert.equal(routing.rev.enabled, false)
-  assert.equal(routing.rev.autoDisabled, true)
-  assert.ok(String(routing.rev.autoDisabledReason || '').length > 0)
+  await plugin.waitFor(() => plugin.store.get('account:rev')?.expired)
+  const routing = plugin.store.get('prefs').routing?.accounts || {}
+  assert.equal(routing.rev, undefined)
   assert.equal(routing.ok, undefined, 'the healthy account keeps routing on')
 
   const snap = await hello(plugin)
   const a = snap.accounts.find((x) => x.id === 'rev')
   const b = snap.accounts.find((x) => x.id === 'ok')
   assert.equal(a.expired, true)
-  assert.equal(a.routingEnabled, false)
-  assert.equal(a.routingAutoDisabled, true)
+  assert.equal(a.routingEnabled, true)
+  assert.equal(a.routingAutoDisabled, false)
   assert.equal(b.routingEnabled, true)
   assert.equal(b.routingAutoDisabled, false)
 
   const status = await plugin.exports.status()
-  assert.ok(status.includes('路由自动停用 被吊销的号'), status)
+  assert.ok(status.includes('被吊销的号'), status)
   const accountsText = await plugin.exports.accounts()
-  assert.ok(accountsText.includes('会话路由已自动停用'), accountsText)
+  assert.ok(accountsText.includes('待登录'), accountsText)
 })
 
-test('B1: startup normalizes historical revoked accounts, leaving manual off-switches and ordinary expiry alone', async () => {
+test('B1: startup keeps revoked logins unavailable without changing user switches', async () => {
   const now = Date.now()
   const old = makeAccount({ id: 'old', name: '旧吊销', uid: 'u-old', expires: now - 5000, expired: true, expiredReason: 'refresh token revoked', refreshExpiresAt: 0 })
   const manual = makeAccount({ id: 'manual', name: '手动关闭', uid: 'u-manual', expires: now - 5000, expired: true, expiredReason: 'refresh token revoked', refreshExpiresAt: 0 })
@@ -60,17 +55,16 @@ test('B1: startup normalizes historical revoked accounts, leaving manual off-swi
     fetch: async () => apiResponse({}),
   })
   await plugin.settle()
-  await plugin.waitFor(() => plugin.store.get('prefs')?.routing?.accounts?.old?.autoDisabled === true)
   const routing = plugin.store.get('prefs').routing.accounts
-  assert.equal(routing.old.enabled, false)
-  assert.equal(routing.old.autoDisabled, true)
+  assert.equal(routing.old, undefined)
+  assert.equal((await hello(plugin)).accounts.find(a => a.id === 'old').needsLogin, true)
   assert.equal(routing.manual.enabled, false)
   assert.notEqual(routing.manual.autoDisabled, true, 'a manual off switch has no autoDisabled flag')
   assert.equal(routing.plain, undefined, 'ordinary expiry is not a revoked sign-in')
   // A second boot is idempotent.
   const again = loadPlugin({ storage: Object.fromEntries(plugin.store), prefs: plugin.store.get('prefs'), fetch: async () => apiResponse({}) })
   await again.settle()
-  assert.equal(again.store.get('prefs').routing.accounts.old.autoDisabled, true)
+  assert.equal(again.store.get('prefs').routing.accounts.old, undefined)
 })
 
 test('B1: signing in again re-enables an auto-disabled account but never a manually disabled one', async () => {

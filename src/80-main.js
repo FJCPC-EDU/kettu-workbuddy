@@ -4,13 +4,18 @@
 
 // ---- views and actions -------------------------------------------------------
 
+function wbAccountAuthLabel(a) {
+  return a.disabled ? '账号已停用' : a.needsLogin ? '待登录' : a.authPaused ? '授权暂时受限' :
+    a.expired ? '等待续期' : a.authState === 'catalog-refused' ? '目录鉴权待核实' : ''
+}
+
 function wbOverviewData(snap) {
   const rows = []
   const today = wbDay()
   for (const a of snap.accounts) {
     const routingOn = a.routingEnabled !== false
     const badges = [
-      { text: a.expired ? a.needsLogin ? '待登录' : '等待续期' : routingOn ? '已启用' : '未启用 · 仅签到任务', tone: a.expired ? 'danger' : routingOn ? 'success' : 'warning' },
+      { text: wbAccountAuthLabel(a) || (routingOn ? '已启用' : '未启用 · 仅签到任务'), tone: a.needsLogin ? 'danger' : wbAccountAuthLabel(a) ? 'warning' : routingOn ? 'success' : 'warning' },
       { text: a.siteShort, tone: 'info' },
     ]
     if (a.routingAutoDisabled) badges.push({ text: '会话已吊销', tone: 'danger' })
@@ -303,7 +308,7 @@ async function wbSidebarUsageFallback() {
       id: 'acc:' + a.id,
       title: a.name,
       subtitle: a.siteShort + (a.routingEnabled ? '' : ' · 未启用路由'),
-      badges: [{ text: a.expired ? a.needsLogin ? '待登录' : '等待续期' : '可用', tone: a.expired ? 'danger' : 'success' }],
+      badges: [{ text: wbAccountAuthLabel(a) || '可用', tone: a.needsLogin ? 'danger' : wbAccountAuthLabel(a) ? 'warning' : 'success' }],
     })
   }
   for (const r of data.rows.slice(0, 20)) {
@@ -388,7 +393,9 @@ function wbToolAccountsText(accounts) {
   if (!accounts.length) return '还没有登录任何 WorkBuddy 账号。请在 Kettu 左侧栏的 WorkBuddy 面板添加账号。'
   return accounts
     .map((a) => {
-      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', a.expired ? a.expiredReason : '登录正常']
+      const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', wbAccountAuthLabel(a) || '登录正常']
+      if (a.expiredReason) parts.push(a.expiredReason)
+      if (a.catalogCheck) parts.push('目录核验 ' + a.catalogCheck.kind + ' · HTTP ' + a.catalogCheck.httpStatus + ' · ' + wbDay(a.catalogCheck.at) + ' ' + wbClock(a.catalogCheck.at))
       if (!a.expired) parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
@@ -476,6 +483,7 @@ exports.status = async () => {
     lines.push('模型供应商 ' + p.name + '：' + stateText)
   }
   for (const a of snap.accounts) {
+    if (wbAccountAuthLabel(a)) lines.push(a.name + '：' + wbAccountAuthLabel(a) + (a.expiredReason ? ' · ' + a.expiredReason : ''))
     if (a.routingAutoDisabled) lines.push('路由自动停用 ' + a.name + '：登录已被 WorkBuddy 吊销，重新登录后自动恢复')
     else if (a.routingBlocks && a.routingBlocks.length) lines.push('路由冷却 ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, snap.now))
   }
@@ -491,7 +499,6 @@ exports.status = async () => {
 
 wbListenerKey().then(() => wbStoreSet('boot-version', WB_VERSION)).catch(() => console.error('listener settings unavailable'))
 wbBootJobPending = wbBootJob().catch((e) => console.error('boot job: ' + (e && e.message))).finally(() => { wbBootJobPending = null })
-wbNormalizeRevokedAccounts().catch((e) => console.error('normalize revoked: ' + (e && e.message)))
 // Browser authorization and the loopback listener work independently of the
 // optional companion. Register providers after Kettu assigns the listener URL.
 wbEnsureAccessKey().catch(() => console.error('access key unavailable'))

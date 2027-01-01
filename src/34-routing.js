@@ -785,7 +785,7 @@ async function wbChatRefused(account, model, refusal, answer) {
 
 async function wbRouteBlock(account, model, refusal, kind) {
   if (!refusal) return
-  // A revoked sign-in stays off for routing (persisted in prefs) until the user signs in again.
+  // Authentication state excludes revoked logins without editing user preferences.
   if (refusal.reason === 'revoked') {
     await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
     return
@@ -1012,25 +1012,6 @@ function wbRouteAccountEnabled(routing, id) {
   const opt = routing && routing.accounts && routing.accounts[id]
   return !opt || opt.enabled !== false
 }
-
-/** Boot normalization: accounts whose sign-in was revoked upstream get persistent routing off. */
-async function wbNormalizeRevokedAccounts() {
-  try {
-    const accounts = await wbListAccounts()
-    for (const a of accounts) {
-      if (!wbWorkBuddyGrant(a) || !a.expired) continue
-      if (!wbRevokedReason(String(a.expiredReason || '') + ' ' + String(a.lastError || ''))) continue
-      const prefs = await wbLoadPrefs()
-      const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
-      if (opt && opt.enabled === false && opt.autoDisabled === true) continue
-      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked', a)
-    }
-  } catch (e) {
-    console.error('normalize revoked accounts: ' + (e && e.message))
-  }
-}
-
-
 
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
 function wbChatModelLike(model) {

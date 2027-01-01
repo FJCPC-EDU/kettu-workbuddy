@@ -170,7 +170,7 @@ for (const kind of ['12153', 'invalid_token', 'revoked']) test('task auth refusa
   const saved = p.store.get('account:' + account.id)
   if (kind === 'revoked') {
     assert.equal(saved.expired, true)
-    assert.equal(p.store.get('prefs').routing.accounts[account.id].autoDisabled, true)
+    assert.equal(p.store.get('prefs').routing?.accounts?.[account.id], undefined)
     await assert.rejects(hooks.wbEnsureFresh(account), { signInGone: true })
   } else {
     assert.equal(saved.authPauseUntil, undefined)

@@ -501,7 +501,7 @@ test('disabled accounts are skipped by routing, all-disabled returns clear error
 const challenge = { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' }
 const revoked = { status: 401, headers: {}, body: JSON.stringify({ code: 12153, msg: 'refresh token failed:idsvc token: invalid_grant: refresh token revoked' }) }
 
-test('same-turn optional config 401 cannot spend a refresh token or drain four accounts', async () => {
+test('same-turn config challenge renews only its pinned login and never drains four accounts', async () => {
   const list = [...accounts, makeAccount({ id: 'a3', uid: 'u3' })]
   const seen = new Set()
   let refreshes = 0
@@ -520,7 +520,7 @@ test('same-turn optional config 401 cannot spend a refresh token or drain four a
     p.clock.now += 6000
   }
   assert.deepEqual({ statuses, refreshes, expired: list.filter(a => p.store.get('account:' + a.id).expired).length },
-    { statuses: [200, ...Array(8).fill(401)], refreshes: 0, expired: 0 })
+    { statuses: [200, 401, ...Array(7).fill(409)], refreshes: 1, expired: 1 })
   assert.equal(seen.size, 1)
   assert.deepEqual(users(p), ['u0'])
 })
@@ -540,25 +540,25 @@ test('only a new WorkBuddy browser grant restores a revoked account', async () =
     return refused && url.endsWith('/v3/config') ? revoked : apiResponse({})
   } }, [a])
   const stored = () => p.store.get('account:' + a.id)
-  const routing = () => p.store.get('prefs').routing.accounts[a.id]
+  const routing = () => p.store.get('prefs').routing.accounts?.[a.id]
   assert.equal((await send(p, 'gone')).status, 401)
   assert.equal(users(p).length, 0)
   assert.match(stored().expiredReason, /invalid_grant/)
-  assert.equal(routing().autoDisabled, true)
+  assert.equal(routing(), undefined)
   await p.sendFromPanel({ type: 'account.import', text: JSON.stringify(a) }, m => m.type === 'error')
   assert.equal(stored().expired, true)
-  assert.equal(routing().autoDisabled, true)
+  assert.equal(routing(), undefined)
   refused = false
   await authorize(p, a.site)
   assert.equal(stored().refresh, '')
   assert.equal(stored().refreshExpiresAt, 0)
   assert.equal(stored().expired, false)
   assert.equal(stored().heartbeatStopped, undefined)
-  assert.equal(routing().enabled, true)
+  assert.equal(routing(), undefined)
   assert.equal((await send(p, 'back')).status, 200)
 })
 
-test('an optional config challenge stops chat, and a later chat challenge renews only for future requests', async () => {
+test('a repeated config challenge pauses its login; a later chat challenge is never replayed', async () => {
   let opens = 0, renewals = 0
   let refused = true
   const p = await boot('smart', {
@@ -566,7 +566,7 @@ test('an optional config challenge stops chat, and a later chat challenge renews
       if (url.endsWith('/v3/config')) return refused ? challenge : apiResponse({})
       if (url.endsWith('/auth/token/refresh')) {
         renewals++
-        return apiResponse({ accessToken: 'new-access-token', refreshToken: 'rotated-refresh-token', expiresIn: 3600 })
+        return apiResponse({ accessToken: 'new-access-token-' + renewals, refreshToken: 'rotated-refresh-token', expiresIn: 3600 })
       }
       return apiResponse({})
     },
@@ -574,13 +574,18 @@ test('an optional config challenge stops chat, and a later chat challenge renews
     read: async handle => ({ data: handle === 'denied' ? '{}' : sse({}), done: true })
   }, [accounts[0]])
   assert.equal((await send(p, 'config')).status, 401)
-  assert.deepEqual([opens, renewals], [0, 0])
+  assert.deepEqual([opens, renewals], [0, 1])
+  assert.equal(p.store.get('account:a0').authFailed401, true)
   refused = false
+  p.clock.now += 3600000
   assert.equal((await send(p, 'renew')).status, 401)
-  assert.deepEqual([opens, renewals], [1, 1])
+  assert.deepEqual([opens, renewals], [1, 2])
+  assert.equal((await send(p, 'paused')).status, 503)
+  assert.equal(opens, 1)
+  p.clock.now += 300001
   assert.equal((await send(p, 'next')).status, 200)
   assert.equal(opens, 2)
-  assert.equal(renewals, 1)
+  assert.equal(renewals, 2)
   assert.equal(p.store.get('account:a0').refresh, 'rotated-refresh-token')
 })
 

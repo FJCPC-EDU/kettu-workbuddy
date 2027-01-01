@@ -1323,7 +1323,7 @@ const FILTER_OPTIONS = {
 function accountFields(a, tasks) {
   const tags = accountTags(a)
   const limited = accountBalanceReserved(a) || a.routingBlocks?.length || a.modelLimits?.some(m => m.blocked)
-  const status = a.disabled ? 'disabled' : needsLogin(a) ? 'login' : a.expired ? 'renewing' : a.authPaused ? 'paused' : limited ? 'limited' : 'signed'
+  const status = a.disabled ? 'disabled' : needsLogin(a) ? 'login' : a.authPaused || a.authState === 'catalog-refused' ? 'paused' : a.expired ? 'renewing' : limited ? 'limited' : 'signed'
   const calls = a.disabled || manuallyDisabled(a) ? 'off' : participatesInRouting(a) ? 'usable' : 'unavailable'
   const personal = personalAccount(a)
   const scope = !personal ? 'none' : a.authPaused ? 'paused' : tasksPaused(a) ? 'taskPaused' : a.intl || a.site === 'workbuddy-ai' ? 'checkin' : 'daily'
@@ -1494,6 +1494,16 @@ function accountActions(a) {
   return row
 }
 
+function catalogueCheckText(check) {
+  const labels = { ok: ['正常', 'Valid'], empty: ['空目录', 'Empty catalogue'], revoked: ['授权已撤销', 'Grant revoked'],
+    unusable: ['需重新登录', 'Sign-in required'], challenge: ['令牌核验失败', 'Bearer rejected'], unauthorized: ['鉴权待核实', 'Authorization unverified'],
+    verification: ['需要官方验证', 'Official verification required'], denied: ['无目录权限', 'Catalogue access denied'],
+    server: ['服务暂时异常', 'Temporary server failure'], business: ['业务拒绝', 'Business refusal'],
+    format: ['目录格式异常', 'Incompatible catalogue'], network: ['网络异常', 'Network failure'], failed: ['核验失败', 'Check failed'] }
+  return localText('目录核验：', 'Catalogue check: ') + localText(...(labels[check.kind] || labels.failed)) +
+    (check.httpStatus ? ' · HTTP ' + check.httpStatus : '') + (check.code ? ' · code ' + check.code : '') + ' · ' + fmtTime(check.at)
+}
+
 function renderAccountCard(a) {
   const intl = a.intl || a.site === 'workbuddy-ai'
   const pending = state.startingLogin?.accountId === a.id || [...state.logins.values()].some(l => l.accountId === a.id)
@@ -1501,8 +1511,9 @@ function renderAccountCard(a) {
   if (pending) badges.push(el('span', { class: 'badge info', text: t('pendingSection') }))
   else if (a.disabled) badges.push(el('span', { class: 'badge warning', text: localText(...FILTER_OPTIONS.disabled) }))
   else if (needsLogin(a)) badges.push(el('span', { class: 'badge danger', text: t(a.isKey ? 'expired' : 'loginRequired') }))
-  else if (a.expired) badges.push(el('span', { class: 'badge warning', text: t('awaitingRenewal') }))
   else if (a.authPaused) badges.push(el('span', { class: 'badge warning', text: t('authPaused') }))
+  else if (a.expired) badges.push(el('span', { class: 'badge warning', text: t('awaitingRenewal') }))
+  else if (a.authState === 'catalog-refused') badges.push(el('span', { class: 'badge warning', text: localText('目录鉴权待核实', 'Catalogue authorization unverified') }))
   else if (!a.isKey) badges.push(el('span', { class: 'badge success', text: t('signedIn') }))
   if (!a.disabled && !hasCurrentAccess(a) && manuallyDisabled(a)) badges.push(el('span', { class: 'badge warning', text: t('routingOffBtn') }))
   const reserved = accountBalanceReserved(a)
@@ -1535,6 +1546,8 @@ function renderAccountCard(a) {
       el('div', { class: 'account-badges' }, badges)),
     meta.length ? el('div', { class: 'account-meta' }, meta) : null,
     dailySlicePackages(a.credits),
+    a.expiredReason && a.expired ? el('div', { class: 'hint', text: displayText(a.expiredReason) }) : null,
+    a.catalogCheck ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogCheck) }) : null,
     ...(a.routingBlocks || []).filter(b => b && (!b.model || !a.modelLimits?.some(r => r.blocked && r.model === b.model)))
       .map(b => el('div', { class: 'hint routing-block', text: [b.model, routeReason(b.reason),
         b.until && localText('恢复时间 ', 'Resumes ') + fmtTime(b.until)].filter(Boolean).join(' · ') })),

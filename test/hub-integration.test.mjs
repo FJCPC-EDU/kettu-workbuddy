@@ -89,7 +89,8 @@ test('a streamed revocation reaches the next slow ticket before release. Later l
   assert.equal((await next).status, 200)
   await p.waitFor(() => p.finishes.length === 2)
   const snap = (await panel(p, 'hello')).data
-  assert.equal(snap.accounts[0].routingAutoDisabled, true)
+  assert.equal(snap.accounts[0].routingAutoDisabled, false)
+  assert.equal(snap.accounts[0].routingEnabled, true)
   assert.equal(snap.accounts[0].needsLogin, true)
   assert.equal(snap.accounts[1].needsLogin, false)
   assert.deepEqual(uids(p), [a.uid, b.uid])

@@ -205,6 +205,10 @@ function installPreview(snapshot, themes) {
     Object.assign(snapshot.routingCenter.channels[0], { waiting: 2, accountId: 'wb_demo1' })
   }
   if (params.get('renewing') === '1') Object.assign(snapshot.accounts[2], { needsLogin: false, hasRefresh: true, routingAutoDisabled: false, expiredReason: '等待 WorkBuddy 续期' })
+  if (params.get('auth') === 'revoked') Object.assign(snapshot.accounts[0], { expired: true, needsLogin: true, authState: 'needs-login',
+    expiredReason: '登录已被 WorkBuddy 撤销，请重新登录', catalogCheck: { kind: 'revoked', at: snapshot.now, httpStatus: 401, code: 12153 } })
+  if (params.get('auth') === 'refused') Object.assign(snapshot.accounts[0], { authState: 'catalog-refused',
+    catalogCheck: { kind: 'unauthorized', at: snapshot.now, httpStatus: 401, code: 0 } })
   const catalogues = structuredClone(snapshot.providers)
   const demoKey = 'preview-only-demo'
   if (params.get('empty') === '1') {
@@ -488,7 +492,7 @@ function installPreview(snapshot, themes) {
           if (!original) snapshot.accounts.push(account)
           const opt = snapshot.settings.routing.accounts[account.id]
           if (opt?.autoDisabled) { opt.enabled = true; delete opt.autoDisabled }
-          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false,
+          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false, authState: 'ready', catalogCheck: null, refreshCheck: null,
             routingEnabled: opt?.enabled !== false, expiresAt: Date.now() + 86400000 * 20 })
           updateAccounts()
           emit({ type: 'login.done', id, account, refresh: '' })

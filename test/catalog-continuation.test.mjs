@@ -121,7 +121,7 @@ test('a renewal during the catalogue read discards the stale challenge and check
   assert.equal(sent[1].headers.Authorization, reads[3].Authorization)
 })
 
-test('an explicit provider refresh rejection wins over a pending continuation, without rotating or resending', async () => {
+test('an explicit provider refresh revocation wins over a pending continuation, without rotating or resending', async () => {
   let release
   const { p, reads, sent, send, sync, rotations } = await boot({ config: n => n === 3 ? new Promise(r => { release = r }) : ok() })
   await send()
@@ -129,7 +129,7 @@ test('an explicit provider refresh rejection wins over a pending continuation, w
   await p.waitFor(() => release)
   const follow = send(true)
   await p.settle()
-  release(challenge)
+  release(revoked)
   await refresh
   assert.equal((await follow).status, 401)
   assert.deepEqual([reads.length, sent.length, rotations.length], [3, 1, 0])
@@ -154,7 +154,9 @@ for (const [why, renewal, remaining, expired] of [
   assert.equal(account().expired, expired)
   assert.deepEqual([rotations.length, reads.length - before, sent.length], [1, 1 + remaining, 1])
   assert.ok(reads.slice(before).every(h => h['X-User-Id'] === a.uid))
-  assert.deepEqual(p.store.get('account:second'), b)
+  const { catalogCheck, ...other } = p.store.get('account:second')
+  assert.deepEqual(other, b)
+  assert.equal(catalogCheck.kind, 'ok')
   assert.equal(p.store.get('credit-daily').calls.total, 1)
 })
 

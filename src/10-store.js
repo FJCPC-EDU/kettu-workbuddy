@@ -222,6 +222,12 @@ function wbAccountTags(value, accounts, strict = false) {
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
+function wbPublicAuthCheck(check) {
+  if (!check || !WB_AUTH_CHECK_KINDS.includes(check.kind) || !Number.isFinite(check.at) || check.at <= 0) return null
+  return { kind: check.kind, at: check.at, httpStatus: Number.isInteger(check.httpStatus) && check.httpStatus >= 100 && check.httpStatus <= 599 ? check.httpStatus : 0,
+    code: Number.isSafeInteger(check.code) ? check.code : 0 }
+}
+
 function wbPublicAccount(a, accounts = [a]) {
   const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
   const fields = (src, keys) => {
@@ -236,6 +242,9 @@ function wbPublicAccount(a, accounts = [a]) {
   }
   const expired = !wbAccessValid(a)
   const needsLogin = !wbCanAuthorize(a)
+  const catalogRefused = ['unauthorized', 'verification', 'denied'].includes(a.catalogCheck?.kind)
+  const authState = wbAccountDisabled(a) ? 'disabled' : needsLogin ? 'needs-login' : wbAuthPaused(a) ? 'paused' :
+    expired ? 'renewing' : catalogRefused ? 'catalog-refused' : 'ready'
   const credits = fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at'])
   if (credits && Number.isFinite(a.credits.resourcePointsRemain) && a.credits.resourcePointsRemain >= 0) {
     credits.resourcePointsRemain = a.credits.resourcePointsRemain
@@ -264,6 +273,9 @@ function wbPublicAccount(a, accounts = [a]) {
     enterpriseName: clean(a.enterpriseName),
     expired,
     needsLogin,
+    authState,
+    catalogCheck: wbPublicAuthCheck(a.catalogCheck),
+    refreshCheck: wbPublicAuthCheck(a.refreshCheck),
     expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
       a.uncertainRefreshDigest ? WB_REFRESH_UNKNOWN :
       wbWorkBuddyGrant(a) && a.expiredReason ? wbScrubText(a.expiredReason, a) : '需要登录 WorkBuddy',

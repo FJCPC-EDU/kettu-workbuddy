@@ -122,7 +122,9 @@ test('an unexpired 0.5.15 WorkBuddy login remains usable without a browser, impo
 
 test('browser approval upgrades the matching site and UID in place while keeping manual routing, settings and history', async () => {
   const previous = { ...legacy, custom: { note: 'unchanged' }, checkin: { day: '2026-12-29', outcome: 'done' },
-    refresh: 'ignored-old', device_token: 'ignored-old', authPauseUntil: now + 300000, identity: 'cli' }
+    refresh: 'ignored-old', device_token: 'ignored-old', authPauseUntil: now + 300000, identity: 'cli',
+    catalogCheck: { kind: 'revoked', at: now - 1000, httpStatus: 401, code: 12153 },
+    refreshCheck: { kind: 'unusable', at: now - 1000, httpStatus: 400, code: 12153 } }
   const other = makeAccount({ id: 'intl', uid: previous.uid, site: 'workbuddy-ai', expires: now + 3600000 })
   const route = { enabled: false, order: 3, weight: 7, custom: 'keep' }
   const prefs = { routing: { mode: 'weight', accounts: { [previous.id]: route } }, access: { lan: false, key: 'fixture-local-account-key' },
@@ -142,9 +144,13 @@ test('browser approval upgrades the matching site and UID in place while keeping
   assert.equal(record.createdAt, previous.createdAt)
   assert.deepEqual(record.checkin, previous.checkin)
   assert.deepEqual(record.custom, previous.custom)
+  assert.equal(record.refreshCheck, undefined)
+  assert.notEqual(record.catalogCheck?.kind, 'revoked')
   for (const key of ['identity', 'device_token', 'authPauseUntil']) assert.equal(record[key], undefined)
   assert.deepEqual(p.store.get('account-index'), [previous.id, other.id])
-  assert.deepEqual(p.store.get('account:intl'), other)
+  const { catalogCheck, ...otherSaved } = p.store.get('account:intl')
+  assert.deepEqual(otherSaved, other)
+  assert.equal(catalogCheck.kind, 'ok')
   assert.deepEqual(p.store.get('prefs'), originalPrefs)
   await p.waitFor(() => p.store.get('tasks:v2:' + previous.id)?.tasks)
   assert.deepEqual(p.store.get('tasks:receipts:' + previous.id), receipts)
