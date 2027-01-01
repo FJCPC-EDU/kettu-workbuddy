@@ -121,6 +121,9 @@ function wbBuildStatusView(snap, locale) {
   }
   const fields = [
     { label: t('Relay status', '本机转发状态'), value: running ? t('Running', '运行中') : t('Stopped', '已停止') },
+    { label: t('Native companion', '原生伴随程序'), value: snap.native?.running
+      ? [t('Running', '运行中'), snap.native.version].filter(Boolean).join(' · ')
+      : snap.native?.state === 'starting' ? t('Connecting', '正在连接') : t('Disconnected', '未连接') },
     { label: t('Relay address', '转发地址'), value: relayOrigin, mono: true },
     { label: t('Accounts', '账号总数'), value: String(accounts.length) },
     { label: t('Usable accounts', '可用账号'), value: String(usable) },
@@ -394,6 +397,7 @@ if (typeof __wbTestHooks === 'object' && __wbTestHooks) {
 
 function wbToolAccountsText(accounts) {
   if (!accounts.length) return '还没有登录任何 WorkBuddy 账号。请在 Kettu 左侧栏的 WorkBuddy 面板添加账号。'
+  const today = wbDay()
   return accounts
     .map((a) => {
       const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', wbAccountAuthLabel(a) || '登录正常']
@@ -402,7 +406,7 @@ function wbToolAccountsText(accounts) {
       if (!a.expired) parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
-      if (a.checkin) parts.push('今日：' + wbCheckinLabel(a.checkin))
+      if (a.checkin?.day === today) parts.push('今日：' + wbCheckinLabel(a.checkin))
       parts.push('id: ' + a.id)
       return '- ' + parts.join('；')
     })

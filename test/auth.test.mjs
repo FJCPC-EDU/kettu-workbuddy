@@ -275,6 +275,17 @@ test('accounts tool lists accounts without tokens', async () => {
   assert.ok(!text.includes(account.refresh))
 })
 
+test('accounts only labels a check-in as today until Beijing midnight', async () => {
+  const now = Date.parse('2026-12-31T23:59:59+08:00')
+  const account = makeAccount({ expires: now + 3600000, checkin: { day: '2026-12-31', outcome: 'claimed', credit: 10 } })
+  const plugin = loadPlugin({ now, storage: storageWithAccounts([account]), prefs: { registerProviders: false } })
+  await plugin.settle()
+  assert.match(await plugin.exports.accounts(), /今日：签到成功，\+10 积分/)
+  plugin.clock.now += 1000
+  assert.doesNotMatch(await plugin.exports.accounts(), /签到成功/)
+  assert.deepEqual(plugin.store.get('account:' + account.id).checkin, account.checkin)
+})
+
 test('long-lived sign-ins renew after a day, backing off on a confirmed pre-send failure', async () => {
   const now = Math.floor(Date.now() / 1000) * 1000
   const day = 86400000

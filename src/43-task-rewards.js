@@ -1,8 +1,15 @@
 // Reward status reads. Never probe eligibility with claim, viewed or consumption calls.
 'use strict'
 
+/** @type {Record<string, number>} */
 const WB_REWARD_TTL = { travel: 120000, box: 120000, streak: 300000, benefits: 900000 }
 
+/**
+ * @typedef {{type:string, action?:string, done?:boolean, code?:string, campaign?:string}} WBTaskReward
+ * @typedef {{revision:string, loginAt:number, at:number, blocked:boolean, stopped:boolean,
+ *   items:WBTaskReward[], pending:WBTaskReward[], failed?:string[]}} WBTaskSection
+ */
+/** @param {{loginAt?:number}} a @param {string} section @param {WBTaskSection} data */
 function wbRewardCurrent(a, section, data) {
   return !!data?.revision && data.loginAt === (a.loginAt || 0) && !data.blocked && !data.stopped &&
     Number.isFinite(data.at) && data.at <= Date.now() && wbDay(data.at) === wbDay() && Date.now() - data.at < WB_REWARD_TTL[section]

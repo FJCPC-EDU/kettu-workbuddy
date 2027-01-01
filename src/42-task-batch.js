@@ -25,11 +25,15 @@ const WB_PANEL_REWARDS = {
   benefits: ['gift', 'compensation', 'campaign'],
 }
 
+/** @typedef {{action:string, state:string, reason:string, credit?:number, address?:boolean, prize?:string, accepted?:number, claimed?:number}} WBPanelStep */
+/** @param {string} action @param {string} state */
 function wbPanelStep(action, state, reason = '') {
   return { action, state, reason }
 }
 
+/** @param {{id:string}} a @param {string} mode @param {string} day @param {WBPanelStep[]} results */
 async function wbPanelRewards(a, mode, day, results) {
+  /** @type {{sections:Record<string, WBTaskSection>}} */
   const row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
   for (const [section, actions] of Object.entries(WB_PANEL_REWARDS)) {
     if (mode !== 'all' && !actions.includes(mode)) continue
@@ -72,9 +76,17 @@ async function wbPanelRewards(a, mode, day, results) {
   }
 }
 
+/**
+ * @param {{id:string}} account
+ * @param {string} mode
+ * @param {((account: {id:string}) => boolean) | null} checkin
+ * @param {string} day
+ * @param {WBPanelStep[]} results
+ */
 async function wbPanelTaskAccount(account, mode, checkin, day, results) {
   return wbWithTaskLock(account.id, async () => {
     const a = await wbLoadAccount(account.id, true)
+    /** @param {string} reason */
     const skip = reason => results.push(wbPanelStep(mode, 'skipped', reason))
     if (wbDay() !== day || !wbSameLogin(a, account)) return skip('changed')
     if (!wbCanAuthorize(a) || a.enterpriseId) return skip('ineligible')
@@ -141,11 +153,12 @@ async function wbRunPanelTasks(msg, reply) {
     let success = 0, failed = 0, done = 0
     for (const a of list) {
       if (done) await wbWaitAccountGap('tasks', wbRandomInt(300, 799))
+      /** @type {WBPanelStep[]} */
       const results = []
       try {
         await wbPanelTaskAccount(a, mode, checkin, day, results)
       } catch (e) {
-        results.push(wbPanelStep(mode, 'failed', e.authChanged ? 'changed' : wbTaskStop(e) ? 'paused' : 'failed'))
+        results.push(wbPanelStep(mode, 'failed', wbTaskStop(e) ? e.authChanged ? 'changed' : 'paused' : 'failed'))
       }
       if (results.some(r => r.state === 'failed' || r.state === 'pending')) failed++
       else if (results.some(r => r.state === 'done')) success++

@@ -44,6 +44,9 @@ const wbNative = {
   version: '',
   reason: '',
   startFailures: 0,
+  exitedWhileStarting: false,
+  waitHello: /** @type {(() => void) | null} */ (null),
+  restored: false,
   seq: 0,
   pending: new Map(), // request id -> { resolve, reject, timer, type }
   lastError: '',
@@ -52,7 +55,7 @@ const wbNative = {
   lastExit: null,
   restartTimer: null,
   restartAt: 0,
-  startTask: null,
+  startTask: /** @type {Promise<boolean> | null} */ (null),
   // Network info reported by the companion (no secrets).
   net: { at: 0, savedAt: 0, restored: false, primary: '', lanIps: [], allIps: [], hostname: '', os: '', arch: '', version: '' },
   // Fixed-address proxy state (managed by 41-lan.js).
@@ -102,7 +105,7 @@ function wbNativeStart() {
         reason = ''
         break
       } catch (e) {
-        const message = String(e?.message || '')
+        const message = e && typeof e === 'object' && 'message' in e ? String(e.message || '') : ''
         reason = /brings no program|does not say that the program works/i.test(message) ? 'missing' :
           /permission|not allowed|not what was checked|denied/i.test(message) ? 'permission' :
           /stay(?:ed|s) down/i.test(message) ? 'down' : 'start'
@@ -114,11 +117,11 @@ function wbNativeStart() {
     }
     if (!reason && !wbNative.hello && !wbNative.exitedWhileStarting) {
       // One deadline avoids accumulating timer delays on a busy Windows host.
-      let timer
+      let timer = 0
       try {
         await new Promise(resolve => {
-          wbNative.waitHello = resolve
-          timer = setTimeout(resolve, WB_NATIVE_HELLO_MS)
+          wbNative.waitHello = () => resolve(undefined)
+          timer = setTimeout(wbNative.waitHello, WB_NATIVE_HELLO_MS)
         })
       } finally {
         clearTimeout(timer)
@@ -145,6 +148,7 @@ function wbNativeStart() {
   return task
 }
 
+/** @param {unknown} version */
 function wbNativeReady(version) {
   wbNative.hello = true
   wbNative.version = typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : ''
@@ -169,7 +173,7 @@ async function wbNativeRequest(type, fields, timeoutMs) {
   return wbNativeSend(type, fields, timeoutMs)
 }
 
-/** @returns {Promise<any>} */
+/** @param {string} type @param {object} fields @param {number} timeoutMs @returns {Promise<any>} */
 async function wbNativeSend(type, fields, timeoutMs) {
   const id = 'n' + (++wbNative.seq)
   const frame = Object.assign({ type: type, id: id }, fields || {})

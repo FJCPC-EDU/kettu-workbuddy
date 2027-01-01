@@ -103,7 +103,7 @@ async function boot(opts = {}) {
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.28')
+  assert.equal(manifest.version, '0.5.29')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -122,7 +122,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.28')
+  assert.equal(pkg.version, '0.5.29')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -311,6 +311,8 @@ test('a transient host stop during load is retried once ready, independently of 
   assert.equal(snap.native.version, '0.5.3')
   assert.deepEqual(snap.native, snap.access.native)
   assert.equal(snap.workbuddyStatus.nativeLoginSupported, false)
+  const [status] = await p.emit('view.data', { view: 'status', locale: 'zh-CN' })
+  assert.equal(status.fields.find(f => f.label === '原生伴随程序').value, '运行中 · 0.5.3')
   assert.equal(snap.access.lanIp, '192.168.31.20')
   assert.equal(snap.access.enabled, false)
   assert.deepEqual(native.reverseCalls, [])
@@ -327,6 +329,8 @@ test('a stopped host and a user stop are distinct and saved network data cannot 
   assert.equal(toast.tone, 'error')
   assert.equal(snapshot.data.native.version, '')
   assert.equal(snapshot.data.native.reason, 'start')
+  const [status] = await p.emit('view.data', { view: 'status', locale: 'en' })
+  assert.equal(status.fields.find(f => f.label === 'Native companion').value, 'Disconnected')
   await emitExited({ outcome: 'stopped' })
   native.startFail = ''
   const before = native.starts

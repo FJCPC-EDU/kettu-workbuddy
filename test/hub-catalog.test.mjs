@@ -194,6 +194,9 @@ test('CN split chat lists keep their distinct members through projection, select
     ? payload : { agents: { chat: { models: ['common', 'other'] } } }), [{ ...cn, tier: { paid: false } }, other], ['other', 'prior'])
   const info = await snapshot(p)
   assert.deepEqual(info.available.map(m => m.id), ['common', 'craft-1', 'craft-2', 'ask-1', 'plan-1', 'shared', 'chat-1', 'inline-1', 'other'])
+  const catalogues = p.store.get('routing-state').catalogs
+  assert.deepEqual(catalogues[cn.id].counts, { groups: 11, references: 20, distinct: 17, nonChat: 3 })
+  assert.deepEqual(catalogues[other.id].counts, { groups: 1, references: 2, distinct: 2, nonChat: 0 })
   assert.equal(info.available.find(m => m.id === 'inline-1').supportsToolCall, true)
   assert.deepEqual(info.selected, ['other', 'prior'])
   assert.deepEqual(ids(p), ['other'])

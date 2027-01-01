@@ -199,7 +199,8 @@ async function wbRoutePersist(d) {
     aliasOwners: d.aliasOwners, quotaResets: resets, holds: d.holds })
 }
 
-async function wbRouteCatalog(account, models, aliasGroups, policy, grant) {
+/** @param {{groups:number, references:number, distinct:number, nonChat:number}} counts */
+async function wbRouteCatalog(account, models, aliasGroups, policy, grant, counts) {
   if (!account || !account.id) return
   const list = Array.isArray(models) ? models : []
   const owner = await wbCatalogOwner(account)
@@ -210,6 +211,7 @@ async function wbRouteCatalog(account, models, aliasGroups, policy, grant) {
     if (list.length) {
       d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
       d.catalogs[account.id].owner = owner
+      d.catalogs[account.id].counts = counts
       if (policy) d.catalogs[account.id].policy = policy.denied.length > 200 ? { closed: true } : policy
       changed = true
     }

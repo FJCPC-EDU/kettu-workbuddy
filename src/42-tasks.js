@@ -19,25 +19,30 @@ function wbTasksPaused(a) {
     (a.checkin.outcome === 'blocked' || a.checkin.authRefused === true))
 }
 
+/** @typedef {{pauseUntil?:number, restrictedDay?:string, sweepAt?:number, tripAt?:number, at?:number, error?:string}} WBTaskTimes */
+/** @param {{id:string}} a @param {WBTaskTimes} row @param {Record<string,string>} restricted @param {string} day */
 function wbTaskHold(a, row, restricted, day) {
-  return wbTasksPaused(a) || row?.pauseUntil > Date.now() || row?.restrictedDay === day || restricted?.[a.id] === day
+  return wbTasksPaused(a) || (row?.pauseUntil || 0) > Date.now() || row?.restrictedDay === day || restricted?.[a.id] === day
 }
 
 // 0.5.28 wrote the generated refusal text and the sweep start, but no cause.
 // Only the matching local midnight and a demonstrably older 401 prove a stale hold.
+/** @param {{loginAt:number, taskPauseUntil?:number, checkin?:{authRefused?:boolean, message?:string, at:number}}} a @param {WBTaskTimes} row */
 function wbOldTaskAuth(a, row) {
-  const until = a.taskPauseUntil
-  if (!Number.isFinite(until) || until <= 0 || until >= 8640000000000000 || (row.pauseUntil > Date.now() && row.pauseUntil !== until)) return false
+  const until = a.taskPauseUntil || 0
+  if (!Number.isFinite(until) || until <= 0 || until >= 8640000000000000 || ((row.pauseUntil || 0) > Date.now() && row.pauseUntil !== until)) return false
   const suffix = '，任务已暂停至北京时间 ' + wbDay(until) + ' ' + wbClock(until)
+  /** @param {unknown} text @param {number} at */
   const matches = (text, at) => at > 0 && at < a.loginAt && wbRouteNextBeijingMidnight(at) === until &&
     typeof text === 'string' && text.endsWith(suffix) && /^(任务|签到)鉴权失败（HTTP (401(，code 12153)?|200，code 12153)）$/.test(text.slice(0, -suffix.length))
   const attempt = Math.max(row.sweepAt || 0, row.tripAt || 0)
-  return (row.pauseUntil === until && !(row.at > attempt) && matches(row.error, attempt)) ||
+  return (row.pauseUntil === until && !((row.at || 0) > attempt) && matches(row.error, attempt)) ||
     (a.checkin?.authRefused && matches(a.checkin.message, a.checkin.at))
 }
 
 // Run after approval has committed (also on upgrade for an already re-signed-in card).
 // Serialize with both account and task writes. Never remove a pending receipt.
+/** @param {{id:string, source?:string, loginAt?:number, taskPauseUntil?:number, checkin?:{authRefused?:boolean}}} account */
 async function wbResumeLoginTasks(account, approved = false) {
   if (account.source !== 'workbuddy' || !account.loginAt || !wbAccessValid(account)) return
   if (!approved && !account.taskPauseUntil && !account.checkin?.authRefused) return
@@ -144,7 +149,7 @@ function wbTaskAllowed(data, unit) {
       if (value !== false && value !== 0) return false
     } else if (field === 'cooldown_seconds' && wbTaskNumber(value) !== 0) return false
     else if (field === 'cooldown_until' && value && !(wbTaskTime(value) <= Date.now())) return false
-    else if (field === 'remaining_count' && !(wbTaskNumber(value) > 0)) return false
+    else if (field === 'remaining_count' && (wbTaskNumber(value) ?? 0) <= 0) return false
     else if (['can_claim', 'is_eligible', 'can_receive'].includes(field) && value !== true) return false
     else if (['expired', 'is_expired', 'is_locked'].includes(field) && value !== false) return false
     else if (field === 'is_free' && value !== true) return false
@@ -201,6 +206,7 @@ function wbTaskItem(t, a) {
 
 async function wbTasksLoad(list) {
   const legacy = await wbStoreGet('tasks-state', {})
+  /** @type {Record<string, WBTaskTimes>} */
   const accounts = {}
   await wbAccountMap(list.filter(wbTaskEligible), async ({ id }) => {
     const row = await wbStoreGet('tasks:v2:' + id, null)
@@ -214,7 +220,9 @@ function wbTasksPublic(state, accounts) {
   const rows = accounts.filter(wbTaskEligible).map(a => {
     const row = state.accounts[a.id] || {}
     const stale = !row.at || wbDay(row.at) !== wbDay() || !!row.error || Date.now() - (row.at || 0) > 60000
-    const tasks = row.tasks || [], sections = {}
+    const tasks = row.tasks || []
+    /** @type {Record<string, WBTaskSection>} */
+    const sections = {}
     for (const [key, status] of Object.entries(row.sections || {})) {
       if (!Object.prototype.hasOwnProperty.call(WB_REWARD_TTL, key) || !status) continue
       sections[key] = wbRewardCurrent(a, key, status) ? status : { ...status, blocked: true, revision: '' }
@@ -237,6 +245,7 @@ function wbTaskSave(account, row, receipts = false) {
 
 function wbReceiptKey(t, action) { return JSON.stringify([t.code, t.period, action]) }
 
+/** @returns {Promise<Array<NonNullable<ReturnType<typeof wbTaskItem>> & {pending?:boolean}>>} */
 async function wbTaskList(a, row, receipts) {
   const data = await wbGet(await wbTaskAccount(a), '/v2/activity/growth/tasks', WB_TASK_OPTIONS)
   if (!data || !Array.isArray(data.tasks)) throw wbErr('任务列表不完整，请刷新')
@@ -422,7 +431,8 @@ async function wbTaskRun(a, msg, result) {
 }
 
 function wbTaskResult() {
-  return { accepted: 0, alreadyAccepted: 0, claimed: 0, alreadyClaimed: 0, pending: 0, skipped: 0, credit: 0, energy: 0, unknownCredit: 0, errors: [] }
+  return { accepted: 0, alreadyAccepted: 0, claimed: 0, alreadyClaimed: 0, pending: 0, skipped: 0, credit: 0, energy: 0, unknownCredit: 0,
+    balanceStale: false, address: false, prize: '', notice: '', errors: /** @type {string[]} */ ([]) }
 }
 
 async function wbTasksBatch(msg, progress) {
@@ -432,6 +442,10 @@ async function wbTasksBatch(msg, progress) {
   try { return await wbTaskBatchItems(msg, progress) } finally { wbReleaseJobLock() }
 }
 
+/**
+ * @param {{type:string, account?:string, accountIds?:string[], section?:string, mode?:string}} msg
+ * @param {(update:object) => Promise<unknown>} progress
+ */
 async function wbTaskBatchItems(msg, progress) {
   const single = msg.type === 'tasks.reward' || msg.type === 'tasks.accept' || msg.type === 'tasks.claim'
   const ids = single ? [msg.account] : msg.accountIds
@@ -455,7 +469,7 @@ async function wbTaskBatchItems(msg, progress) {
         if (msg.type === 'tasks.refresh') wbTaskReads.set(key, run)
         try { await run } finally { if (wbTaskReads.get(key) === run) wbTaskReads.delete(key) }
       }
-    } catch (e) { result.errors.push(wbTaskText(a.name + ' ' + e.message, a)) }
+    } catch (e) { result.errors.push(wbTaskText(a.name + ' ' + (e instanceof Error ? e.message : '任务执行失败'), a)) }
   }
   return result
 }

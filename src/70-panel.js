@@ -166,7 +166,7 @@ async function wbBuildSnapshot(preview) {
     if (tasksState.restricted?.[a.id] === wbDay(now) || task?.restrictedDay === wbDay(now)) {
       account.taskPauseUntil = Math.max(account.taskPauseUntil, wbRouteNextBeijingMidnight(now))
       account.taskPauseKind = 'restricted'
-    } else if (task?.pauseUntil > Math.max(account.taskPauseUntil, now)) {
+    } else if (task?.pauseUntil && task.pauseUntil > Math.max(account.taskPauseUntil, now)) {
       account.taskPauseUntil = task.pauseUntil
       account.taskPauseKind = 'cooldown'
     }
@@ -504,11 +504,16 @@ async function wbHandleUiMessage(message, frame) {
     await wbWorkBuddyStatus(true)
     return await snapReply({ saved: 'workbuddyStatus.refresh' })
   }
+  /** @param {unknown} error */
+  function taskError(error) {
+    const message = error instanceof Error ? wbScrubText(error.message) : '任务执行失败'
+    return reply({ type: 'error', message, busy: !!(error && typeof error === 'object' && 'busy' in error && error.busy) })
+  }
   if (type === 'tasks.execute' || type === 'tasks.retryFailed' || type === 'tasks.sweepEligible' || type === 'tasks.quickCheckin') {
     try {
       await wbRunPanelTasks(msg, reply)
     } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e.message), busy: !!e.busy })
+      return await taskError(e)
     }
     return await snapReply({ saved: type })
   }
@@ -538,7 +543,7 @@ async function wbHandleUiMessage(message, frame) {
       }
       return await snapReply({ saved: type })
     } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e.message), busy: !!e.busy })
+      return await taskError(e)
     }
   }
   if (type === 'provider.sync') {
@@ -565,7 +570,7 @@ async function wbHandleUiMessage(message, frame) {
     // never in the snapshot's secret fields). Falls back to the typed IP when unavailable.
     const net = await wbNativeDetect()
     const data = await wbBuildSnapshot()
-    const detected = !!net.primary && !net.restored && data.native.running && !data.native.lastError
+    const detected = !!net.primary && !net.restored && data.native?.running && !data.native.lastError
     await reply({ type: 'access', data: wbAccessSummary(await wbReadSettings()) })
     await reply({
       type: 'toast',

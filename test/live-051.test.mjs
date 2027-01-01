@@ -281,17 +281,17 @@ test('a failing forward-live write backs off exponentially across forward stages
   assert.equal(stat.forwardFails, failedBeforeClear, 'live.clear is a single forced write, not a retry')
 })
 
-test('0.5.28 manifest version and about limits', async () => {
+test('0.5.29 manifest version and about limits', async () => {
   const { readFileSync } = await import('node:fs')
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.5.28')
-  assert.equal(pkg.version, '0.5.28')
+  assert.equal(manifest.version, '0.5.29')
+  assert.equal(pkg.version, '0.5.29')
   for (const locale of ['zh-CN', 'en']) {
     assert.ok(manifest.locales[locale].about.length <= 4000, locale + ' about length ' + manifest.locales[locale].about.length)
   }
   const raw = readFileSync(new URL('../sh.kettu/main.js', import.meta.url), 'utf8')
-  assert.ok(raw.includes("const WB_VERSION = '0.5.28'"))
+  assert.ok(raw.includes("const WB_VERSION = '0.5.29'"))
 })
 
 

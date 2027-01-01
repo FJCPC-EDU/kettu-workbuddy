@@ -656,7 +656,7 @@ async function wbReadCatalog(account, chatCatalog = false) {
   }
   const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
   const capAliases = wbModelCapAliasGroups(cfg)
-  const entry = rows.length && await wbRouteCatalog(account, rows, capAliases, cfg.policy, cfg.grant)
+  const entry = rows.length && await wbRouteCatalog(account, rows, capAliases, cfg.policy, cfg.grant, cfg.counts)
   if (!rows.length) await wbClearLoginCatalog(account, startedAt)
   else if (!entry) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
   const media = wbMediaModelsFromConfig(cfg)

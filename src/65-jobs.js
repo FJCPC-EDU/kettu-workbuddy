@@ -7,6 +7,7 @@
 let wbJob = null // the running job, or the last one started in this script instance
 let wbJobPromise = null
 let wbJobLocked = false
+/** @type {Promise<unknown> | null} */
 let wbBootJobPending = null
 let wbJobCleanupPending = null
 let wbJobCleanupTask = null
@@ -343,8 +344,17 @@ async function wbAutoRefreshAccounts(opts) {
   return task
 }
 
+/**
+ * @typedef {{authChanged?:boolean, stopped?:boolean, taskPauseUntil?:number, taskPauseKind?:string, redirect?:boolean,
+ *   restricted?:boolean, signInGone?:boolean, status?:number, code?:number|string}} WBTaskFailure
+ * @param {unknown} e
+ * @returns {e is WBTaskFailure}
+ */
 function wbTaskStop(e) {
-  return e.authChanged || e.stopped || !!e.taskPauseUntil || e.redirect || e.restricted || e.signInGone || [401, 403, 429].includes(e.status) || Number(e.code) === 12153
+  if (!e || typeof e !== 'object') return false
+  const failure = /** @type {WBTaskFailure} */ (e)
+  return !!(failure.authChanged || failure.stopped || failure.taskPauseUntil || failure.redirect || failure.restricted ||
+    failure.signInGone || [401, 403, 429].includes(failure.status || 0) || Number(failure.code) === 12153)
 }
 
 // Called inside the account lock. Persist the attempt before network I/O, including on restart.
