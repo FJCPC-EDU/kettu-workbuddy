@@ -26,7 +26,7 @@ function mount(locale = 'zh-CN', blocked = false) {
     job: { kind: 'checkin', state: 'failed', startedAt: now, results: [{ accountId: 'a', ok: false, text: 'Failed A' }] },
     log: [{ at: now, text: 'Log A' }] }
   vm.runInNewContext(source.slice(0, source.indexOf('kettu.onMessage(')) +
-    'state.snap = snap; render = () => renderTaskCenter(panel); render()',
+    "state.tab = 'tasks'; state.snap = snap; render = () => renderTaskCenter(panel); render()",
   { document, kettu: host.kettu, panel, snap, setTimeout, clearTimeout })
   const button = label => panel.querySelectorAll('button').find(b => text(b).includes(label))
   return { panel, host, button }
@@ -42,7 +42,8 @@ test('schedule, queue and latest run use snapshot data and respect Beijing midni
   button('执行记录').click()
   assert.match(text(panel), /Failed A/)
   button('队列').click()
-  assert.equal(button('一键签到'), undefined)
+  button('一键签到').click()
+  assert.deepEqual(host.requests('tasks.quickCheckin')[0].accountIds, ['a', 'b'])
   assert.equal(host.requests('checkin.run').length, 0)
 })
 
@@ -54,11 +55,29 @@ test('reward cards retain completed tasks and campaign details with read-only re
   assert.equal(host.requests('tasks.refresh')[0].section, 'travel')
 })
 
-test('task views never submit manual actions or require confirmation', () => {
+test('task controls cover each category and require a current quote and a separate click to spend', () => {
   for (const blocked of [true, false]) {
-    const { panel } = mount('zh-CN', blocked)
+    const { panel, host, button } = mount('zh-CN', blocked)
     assert.match(text(panel), /活动券仅查询/)
-    assert.doesNotMatch(text(panel), /开一次|确认执行|一键签到|仅领达标|补领清扫|自动签到已关闭/)
+    const bar = panel.querySelector('.tc-controls')
+    for (const label of ['一键签到', '一键执行（签到+任务）', '成长接取与领取', '到站领奖', '派出旅行', '开盒', '补签昨日', '连签兑换', '抽奖', '领取礼包', '领取补偿', '活动领奖']) {
+      assert.ok(text(bar).includes(label), label)
+    }
+    assert.equal(host.requests().length, 0)
+    const open = panel.querySelectorAll('.tc-item-action').find(b => text(b).includes(blocked ? '请先刷新' : '开盒'))
+    assert.equal(open.disabled, blocked)
+    if (blocked) continue
+    open.click()
+    assert.equal(host.requests('tasks.reward').length, 0)
+    assert.match(text(panel), /开一次，消耗 8 能量/)
+    const confirm = button('确认执行')
+    confirm.click()
+    confirm.click()
+    const writes = host.requests('tasks.reward')
+    assert.equal(writes.length, 1)
+    const { account, section, action, index, revision, confirmed } = writes[0]
+    assert.deepEqual({ account, section, action, index, revision, confirmed }, {
+      account: 'a', section: 'box', action: 'open', index: 1, revision: 'box1', confirmed: true,
+    })
   }
-  assert.doesNotMatch(source, /checkin\.run|tasks\.(reward|accept|claim|sweep)/)
 })

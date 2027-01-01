@@ -378,8 +378,13 @@ async function wbAutomaticTasks(account, day, slot) {
     notes.push(...await wbScheduledRewards(account, day, travelOnly))
   } catch (e) {
     if (wbTaskStop(e)) {
+      if (e.authChanged) throw e
       const latest = await wbStoreGet(key, {}, true)
-      latest.pauseUntil = latest.pauseUntil > Date.now() ? latest.pauseUntil : e.taskPauseUntil || Date.now() + WB_TASK_PAUSE_MS
+      if (!(latest.pauseUntil > Date.now())) {
+        latest.pauseUntil = e.taskPauseUntil || Date.now() + WB_TASK_PAUSE_MS
+        latest.pauseKind = e.signInGone ? 'auth' : e.taskPauseKind || 'cooldown'
+        if (e.signInGone) latest.pauseLoginAt = account.loginAt || 0
+      }
       if (e.restricted) latest.restrictedDay = day
       await wbTaskSave(account, latest)
       throw e
@@ -601,6 +606,7 @@ async function wbBootJob() {
     job.message = '插件重载或 Kettu 退出时任务被中断'
     await wbSaveJob(job)
   }
+  for (const account of await wbListAccounts()) await wbResumeLoginTasks(account)
   return job
 }
 
@@ -610,7 +616,7 @@ let wbStatusLast = { set: false, text: null }
 async function wbUpdateStatus(snapshot) {
   try {
     const snap = snapshot || (await wbBuildSnapshot())
-    const alive = snap.accounts.filter((a) => !a.expired).length
+    const alive = snap.accounts.filter(wbPublicChatAvailable).length
     let text = null
     if (!snap.accounts.length) text = null
     else if (snap.busy && snap.job) text = '正在执行：' + (snap.job.kind === 'checkin' ? '签到' : '刷新') + ' ' + snap.job.progress.done + '/' + snap.job.progress.total

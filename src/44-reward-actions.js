@@ -39,14 +39,17 @@ async function wbRewardRequest(a, item) {
   }
 }
 
+const WB_REWARD_CONFIRM = ['depart', 'open', 'makeup', 'redeem', 'draw']
+
 async function wbRewardSubmit(a, msg, result) {
   const { section, action, index } = msg
   const day = wbDay(), row = await wbStoreGet('tasks:v2:' + a.id, {}, true)
   const old = row.sections?.[section]
   const item = old?.items?.[index]
-  if (!Number.isInteger(index) || !item || !action || item.action !== action || !old.revision || old.revision !== msg.revision ||
-      old.blocked || item.pending || wbDay(old.at) !== day || Date.now() - old.at >= WB_REWARD_TTL[section]) throw wbErr('请刷新后重新选择奖励')
-  if (['depart', 'open', 'makeup', 'redeem', 'draw'].includes(action) && msg.confirmed !== true) throw wbErr('请先确认本次消耗')
+  if (!Number.isInteger(index) || !item || !action || item.action !== action || item.pending ||
+      old.revision !== msg.revision || !wbRewardCurrent(a, section, old)) throw wbErr('请刷新后重新选择奖励')
+  if (WB_REWARD_CONFIRM.includes(action) && msg.confirmed !== true) throw wbErr('请先确认本次消耗')
+  if (['depart', 'open'].includes(action) && row.sections.travel?.pending?.length) throw wbErr('旅行结果待核对，请刷新旅行')
 
   await wbTaskRewards(a, row, section, true)
   const fresh = row.sections[section]
@@ -54,8 +57,7 @@ async function wbRewardSubmit(a, msg, result) {
   const keys = Object.keys(item)
   const matches = fresh.items.filter(i => Object.keys(i).length === keys.length && keys.every(k => i[k] === item[k]))
   if (fresh.blocked || matches.length !== 1) throw wbErr(fresh.error || '资格或费用已变化，请重新核对')
-  const selected = action === 'depart' ? wbRandomDestination(fresh.items) : item
-  return wbRewardExecute(a, row, section, selected, day, result)
+  return wbRewardExecute(a, row, section, matches[0], day, result)
 }
 
 function wbRandomDestination(items) {
@@ -99,6 +101,8 @@ async function wbRewardExecute(a, row, section, source, day, result) {
   const prize = data?.prize || data || {}
   const name = wbTaskText(data?.prize_name || prize.name || data?.buddy?.name || data?.buddies?.[0]?.name, a)
   const address = [data, prize].some(p => p && (p.need_address || p.require_address || /physical|实物/i.test(p.prize_type || p.type)))
+  result.address = address
+  result.prize = name
   result.notice = [result.pending ? '已提交' : '已回查确认', name, address && '实物奖励请到官方客户端填写收货地址'].filter(Boolean).join(' · ')
   if (!result.pending && !data?.already_claimed) {
     result.credit = wbTaskNumber(data?.reward_credit ?? data?.credit)

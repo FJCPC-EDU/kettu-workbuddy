@@ -325,17 +325,20 @@ async function wbSidebarUsageFallback() {
 kettu.on('ui.message', async ({ view, message, frame }) => {
   // The host provides both identifiers. Never accept an origin from a page's payload.
   if (typeof frame !== 'string' || !frame.trim()) return
-  if (view !== 'panel' && !(view === 'live-usage' && ['usage.poll', 'live.limit'].includes(message?.type))) return
-  try {
-    await wbHandleUiMessage(message, frame)
-  } catch (e) {
+  if (!message || typeof message !== 'object' || !('type' in message) || typeof message.type !== 'string') return
+  if (view !== 'panel' && !(view === 'live-usage' && ['usage.poll', 'live.limit'].includes(message.type))) return
+  const work = wbHandleUiMessage(message, frame).catch(async e => {
     const text = wbScrubText(e && e.message ? e.message : String(e), null)
     try {
-      await kettu.call('ui.postMessage', { type: 'error', message: text, ...(message && Number.isSafeInteger(message.requestId) ? { requestId: message.requestId } : {}) }, frame !== undefined && frame !== null ? { frame: frame } : { view: view || 'panel' })
+      await kettu.call('ui.postMessage', { type: 'error', message: text, ...('requestId' in message && Number.isSafeInteger(message.requestId) ? { requestId: message.requestId } : {}) }, { frame })
     } catch (err) {
       console.error('ui.postMessage failed: ' + (err && err.message))
     }
-  }
+  })
+  // A multi-account run and its readbacks can outlive the 115 s UI event.
+  // Progress and the final snapshot are addressed to the requesting frame.
+  if ('background' in message && message.background === true && /^tasks\./.test(message.type)) return
+  await work
 })
 
 kettu.on('background.wake', async () => {
@@ -377,8 +380,8 @@ function wbNativeBoot() {
       console.error('native companion unavailable: ' + ((e && e.message) || e))
     })
 }
-// Providers.register reads wbForwardUrl; the native boot runs alongside it.
-wbNativeBoot()
+// Register all events first and let the host finish loading the plugin.
+setTimeout(wbNativeBoot, 0)
 // Expose the pure native helpers to the offline test harness (it tests wbNativeRequest
 // timeouts and the fixed-address source restore directly). No effect inside Kettu.
 if (typeof __wbTestHooks === 'object' && __wbTestHooks) {

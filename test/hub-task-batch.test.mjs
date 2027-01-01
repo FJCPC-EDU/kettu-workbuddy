@@ -41,6 +41,102 @@ const writes = p => p.requests.filter(r => r.init.method === 'POST' && ![
   billing + '/v2/billing/meter/get-user-resource', intl + '/v2/billing/meter/get-user-resource',
 ].includes(r.url)).map(r => r.url)
 
+async function execute(p, action, accountIds = [a.id], requestId = 122) {
+  const messages = () => p.posted.filter(r => r.to?.frame === 'runner' && r.message.requestId === requestId).map(r => r.message)
+  await p.sendFromPanel({ type: 'tasks.execute', action, accountIds, requestId }, null, 'runner')
+  await p.waitFor(() => messages().some(m => m.type === 'snapshot' || m.type === 'error'))
+  return messages()
+}
+
+test('check-in plus tasks continues after an independent failure, reports each account and never confirms spending', async () => {
+  const seen = [], writes = []
+  const done = { ...b, checkin: { day, outcome: 'done' } }
+  const held = make('held', { taskPauseUntil: midnight })
+  const p = await boot([a, done, held], async (url, init) => {
+    const u = new URL(url), path = u.pathname, op = path.split('/').pop()
+    seen.push(init.headers['X-User-Id'])
+    if (path === status) return apiError(503, { msg: 'private-failure' })
+    if (path === growth) return apiResponse({ tasks: [
+      { ...task, claimed: writes.includes(claim) }, { task_code: 'ai_chat', status: writes.includes(growth + '/accept') ? 'accepted' : 'not_accepted' },
+      { ...task, task_code: 'expert_use_paid', cost_type: 'credits' }, { ...task, task_code: 'expert_use_idle', cooldown_seconds: 12 },
+    ] })
+    if (path === '/portal/activity/tasks') return apiResponse({ tasks: [{ task_code: 'demo', target_count: 1, progress: 1,
+      claimed_at: writes.includes('/portal/activity/tasks/demo/claim') ? now : null }] })
+    if (path.endsWith('/travel/config')) return apiResponse({ locations: [{ id: 2, name: 'Demo' }] })
+    const data = {
+      info: { name: 'Buddy' }, status: { state: writes.some(x => x.endsWith('/travel/claim')) ? 'idle' : 'arrived', daily_limit_reached: false },
+      energy: { balance: 12 }, quota: { energy_cost: 4, affordable: 3, max_open_count: 1 },
+      streak: { makeup_cards: { balance: 1 }, redemption_status: { tiers: [{ days: 7, status: 'available' }] } },
+      heatmap: { cells: [{ date: '2026-12-29', score: 0 }] }, summary: { module: { enabled: true }, chances: 1 },
+      'compensation-status': { active: true, claimed: false, deduct_credits: 5 },
+      'get-user-resource': { can_claim_gift: true, gift_claimed: writes.includes('/billing/meter/claim-gift') },
+      config: { in_period: u.search.includes('starbucks') }, vouchers: { items: [{ prize_code: 'demo', claimable: true }] },
+    }[op]
+    if (data) return apiResponse(data)
+    if (init.method === 'POST' && !path.includes('resource')) writes.push(path)
+    if (op === 'accept') return apiResponse({ results: [{ task_code: 'ai_chat', status: 'accepted' }] })
+    return apiResponse({ claimed: true })
+  })
+  const messages = await execute(p, 'all', [a.id, b.id, a.id, held.id])
+  const reports = messages.filter(m => m.type === 'tasks.progress')
+  assert.deepEqual(reports.map(m => m.data.accountId), [a.id, b.id, held.id])
+  assert.equal(reports.at(-1).data.failed, 1)
+  assert.deepEqual([...new Set(seen)], [a.uid])
+  const steps = Object.fromEntries(reports[0].results.map(r => [r.action, r]))
+  assert.equal(steps.checkin.state, 'failed')
+  assert.equal(steps.growth.accepted, 1)
+  assert.equal(steps.growth.claimed, 1)
+  for (const op of ['arrival', 'gift', 'campaign']) assert.equal(steps[op].state, 'done', op)
+  for (const op of ['depart', 'open', 'makeup', 'redeem', 'draw']) assert.equal(steps[op].state, 'confirm', op)
+  assert.equal(steps.compensation.state, 'skipped')
+  assert.equal(reports[1].results[0].reason, 'complete')
+  assert.equal(reports[2].results[0].reason, 'paused')
+  assert.deepEqual(writes.sort(), [claim, growth + '/accept', '/activity/growth/buddy/travel/claim', '/billing/meter/claim-gift', '/portal/activity/tasks/demo/claim'].sort())
+  assert.equal(messages.at(-1).saved, 'tasks.execute')
+  assert.doesNotMatch(JSON.stringify(messages), /private-failure|fixture-secret/)
+  await execute(p, 'all')
+  assert.equal(writes.length, 5)
+})
+
+test('a category only handles the requested reward, skips runstate holds, and never upgrades caller confirmation', async () => {
+  let count = 0
+  const p = await boot([a, make('limited')], async url => {
+    if (url.endsWith('/claim-compensation')) count++
+    if (url.endsWith('/compensation-status')) return apiResponse({ active: true, claimed: !!count })
+    if (url.endsWith('/get-user-resource')) return apiResponse({ can_claim_gift: true, gift_claimed: false })
+    return apiResponse({})
+  }, now, { ...storageWithAccounts([a, make('limited')]), runstate: { restricted: { limited: day } } })
+  const rows = (await execute(p, 'compensation', [a.id, 'limited'])).filter(m => m.type === 'tasks.progress')
+  assert.equal(rows[0].results[0].state, 'done')
+  assert.equal(rows[1].results[0].reason, 'paused')
+  assert.equal(count, 1)
+  assert.ok(p.requests.every(r => !r.url.includes('claim-gift') && !r.url.includes('growth/') && r.init.headers['X-User-Id'] === a.uid))
+  const n = p.requests.length
+  for (const fields of [{ action: 'open', confirmed: true }, { action: 'all', dryRun: true }, { action: 'draw' }, { action: 'all', accountIds: [] }]) {
+    await p.sendFromPanel({ type: 'tasks.execute', requestId: 813, accountIds: [a.id], ...fields }, m => m.type === 'error')
+  }
+  assert.equal(p.requests.length, n)
+})
+
+for (const scheduled of [true, false]) test('auto tasks and one-click tasks share the lock, scheduled first ' + scheduled, async () => {
+  let release, probes = 0
+  const p = await boot([a], async url => {
+    if (url.endsWith(growth) && ++probes === 1) return new Promise(resolve => { release = resolve })
+    return apiResponse({ tasks: [] })
+  })
+  const wake = () => p.emit('background.wake')
+  const first = scheduled ? wake() : execute(p, 'growth')
+  await p.waitFor(() => release)
+  try {
+    if (!scheduled) await wake()
+    assert.ok((await execute(p, 'all', [a.id], 222)).some(m => m.type === 'error'))
+    await p.sendFromPanel({ type: 'tasks.claim', account: a.id, code: 'expert' })
+    assert.deepEqual(p.requests.map(r => new URL(r.url).pathname), [growth])
+  } finally { release(apiResponse({ tasks: [] })) }
+  await first
+  assert.equal(probes, 1)
+})
+
 test('account.tags edits only this account, trims and de-duplicates tags, never sends credentials', async () => {
   const p = await boot([a, b])
   const edit = tags => p.sendFromPanel({ type: 'account.tags', id: a.id, tags, requestId: 81 })

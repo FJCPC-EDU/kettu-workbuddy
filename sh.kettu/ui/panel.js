@@ -163,7 +163,7 @@ const STR = {
     modelCatalogErrorHint: '本次未能读取模型目录，请稍后刷新。',
     modelCatalogStaleHint: '缓存目录仅供参考，当前账号可用的模型尚未确认。',
     modelPickTitle: '选择要让 Kettu 看到的模型',
-    modelPickHint: '点选模型即可切换是否写入 Kettu；按模型开发商分组，可搜索和查找。',
+    modelPickHint: '可搜索和查找账号目录中的模型。点击模型即可切换勾选，Kettu 供应商只列出已勾选的聊天模型。',
     modelSearchPh: '搜索模型名称或 ID…',
     modelSearchClear: '清除搜索',
     modelFilterAll: '全部',
@@ -233,7 +233,7 @@ const STR = {
     accessManual: '手动覆盖',
     accessNativeLabel: '原生伴随程序',
     accessNativeOn: '运行中（版本 {v}）',
-    accessNativeOff: '不可用：沿用旧版方式（可手动填写局域网 IP）',
+    accessNativeOff: '未连接，可手动填写局域网 IP',
     accessNativeHost: '主机 {h}',
     accessLanIpsLabel: '本机局域网 IPv4（点击切换）',
     accessFixedBase: '局域网健康检查地址',
@@ -434,7 +434,7 @@ const STR = {
     modelCatalogErrorHint: 'Unable to read the catalogue. Try refreshing later.',
     modelCatalogStaleHint: 'This cached catalogue is for reference. Current model access is unconfirmed.',
     modelPickTitle: 'Choose the models Kettu should see',
-    modelPickHint: 'Click a model to toggle whether it is written to Kettu; grouped by developer, with search and filters.',
+    modelPickHint: 'Search or filter your catalogue. Kettu lists only the selected chat models. Click a model to toggle it.',
     modelSearchPh: 'Search model name or ID…',
     modelSearchClear: 'Clear search',
     modelFilterAll: 'All',
@@ -498,7 +498,7 @@ const STR = {
     accessManual: 'Manual override',
     accessNativeLabel: 'Native companion',
     accessNativeOn: 'Running (version {v})',
-    accessNativeOff: 'Unavailable: using the older behaviour (type a LAN IP manually)',
+    accessNativeOff: 'Disconnected. You can enter a LAN IP manually.',
     accessNativeHost: 'Host {h}',
     accessLanIpsLabel: 'This computer\'s LAN IPv4 (click to switch)',
     accessFixedBase: 'LAN health check',
@@ -668,6 +668,8 @@ const state = {
   taskSite: '',
   taskRequest: null,
   taskBatch: null,
+  taskPicker: '',
+  taskConfirm: '',
   taskMembers: '',
   liveLimitDraft: '',
   refreshingSite: '',
@@ -956,7 +958,23 @@ function tasksPaused(a) {
 
 function taskPauseText(a) {
   const until = beijingTime(a.taskPauseUntil)
-  return localText('任务已暂停', 'Tasks paused') + (until ? localText('至 ', ' until ') + until.slice(5, 16) + ' UTC+8' : '')
+  const reasons = {
+    auth: ['任务鉴权失败，可重新登录', 'Task authorization failed. Sign in again'],
+    verification: ['需官方验证', 'Official verification required'], limited: ['上游限流', 'Rate limited'],
+    restricted: ['活动或安全限制', 'Activity or security restriction'], cooldown: ['仍在冷却', 'Cooldown active'],
+  }
+  const cause = reasons[a.taskPauseKind]
+  return [cause && localText(...cause), localText('任务已暂停', 'Tasks paused') +
+    (until ? localText('至 ', ' until ') + until.slice(5, 16) + ' UTC+8' : '')].filter(Boolean).join(' · ')
+}
+
+function taskErrorText(value) {
+  const text = displayText(value)
+  if (lang() !== 'en' || !/[\u3400-\u9fff]/.test(text)) return text
+  const status = text.match(/HTTP \d{3}/)?.[0]
+  const hint = /限流/.test(text) ? 'Rate limited' : /鉴权/.test(text) ? 'Task authorization failed' :
+    /暂停|受限/.test(text) ? 'Tasks paused' : /待核对|待确认/.test(text) ? 'Result pending verification' : 'Could not refresh task status'
+  return [hint, status].filter(Boolean).join(' · ')
 }
 
 function jobStateLabel(job) {
@@ -1461,6 +1479,7 @@ function accountActions(a) {
     return row
   }
   const refreshing = state.refreshing.has(a.id)
+  row.append(accountCheckinButton(a))
   if (canRefresh(a)) row.append(el('button', {
     class: 'btn small', type: 'button', disabled: refreshing || state.snap.busy || state.removing === a.id,
     on: { click: () => {
@@ -1469,7 +1488,7 @@ function accountActions(a) {
       render()
     } },
   }, icon('refresh', 14), el('span', { text: refreshing ? '…' : t('refreshAccount') })))
-  if (!a.isKey && !a.disabled && (needsLogin(a) || a.authState === 'catalog-refused') && !loginBusy()) row.append(loginButton(a))
+  if (!a.isKey && !a.disabled && (needsLogin(a) || a.authState === 'catalog-refused' || a.taskPauseKind === 'auth') && !loginBusy()) row.append(loginButton(a))
   if (a.loginWarmupUntil > state.snap.now) row.append(el('button', {
     class: 'btn small end-warmup', type: 'button', text: localText('结束预热', 'End warm-up'),
     on: { click: () => post({ type: 'account.endWarmup', id: a.id, until: a.loginWarmupUntil }) },
@@ -1874,7 +1893,7 @@ function failedToday(result, job) {
 }
 
 function canRetryCheckin(a) {
-  if (!personalAccount(a) || a.authPaused || a.routingAutoDisabled || tasksPaused(a)) return false
+  if (!personalAccount(a) || a.authPaused || a.routingAutoDisabled || tasksPaused(a) || a.checkinPending) return false
   if (a.checkin?.day === bjToday()) return a.checkin.outcome === 'failed'
   const job = state.snap.job
   return job?.state !== 'running' && job?.results?.some(r => r.accountId === a.id && r.at && !r.partial && failedToday(r, job))
@@ -1889,26 +1908,62 @@ function canSweepRewards(a) {
   return domesticPersonal(a) && !a.routingAutoDisabled
 }
 
+const TASK_ACTIONS = {
+  all: ['一键执行（签到+任务）', 'Run all (check-in + tasks)'], checkin: ['签到', 'Check in'],
+  growth: ['成长接取与领取', 'Accept & claim growth tasks'], accept: ['接取任务', 'Accept task'], claim: ['领取奖励', 'Claim reward'],
+  arrival: ['到站领奖', 'Claim arrival'], depart: ['派出旅行', 'Start trip'], open: ['开盒', 'Open box'],
+  makeup: ['补签昨日', 'Make up yesterday'], redeem: ['连签兑换', 'Redeem streak'], draw: ['抽奖', 'Draw'],
+  gift: ['领取礼包', 'Claim gift'], compensation: ['领取补偿', 'Claim compensation'], campaign: ['活动领奖', 'Claim campaign rewards'],
+}
+const QUOTE_SECTIONS = { depart: 'travel', open: 'box', makeup: 'streak', redeem: 'streak', draw: 'streak' }
+
 function batchTitle(action) {
+  if (Object.hasOwn(TASK_ACTIONS, action)) return localText(...TASK_ACTIONS[action])
   if (action === 'quickCheckin') return localText('快捷补签', 'Check in missing accounts')
   return action === 'retryFailed' ? localText('重签失败项', 'Retry failed check-ins') : localText('补领达标奖励', 'Collect eligible rewards')
+}
+
+function startTaskAction(action, message) {
+  if (taskBusy() || panelGate.isHidden()) return
+  const accountIds = message.accountIds || [message.account]
+  if (!accountIds.length) return
+  const requestId = ++state.draftSequence
+  state.taskConfirm = ''
+  state.taskBatch = { action, type: message.type, requestId, accountIds, total: accountIds.length, done: 0, success: 0, failed: 0, reports: [] }
+  post({ ...message, requestId, background: true })
+  render()
+}
+
+function accountCheckinButton(a) {
+  const active = state.taskBatch?.requestId && ['quickCheckin', 'retryFailed', 'all'].includes(state.taskBatch.action) && state.taskBatch.accountIds.includes(a.id)
+  const ready = canQuickCheckin(a)
+  const reason = a.isKey || a.enterprise ? localText('仅个人账号', 'Personal accounts only') :
+    a.disabled ? localText('账号已停用', 'Account disabled') : needsLogin(a) || a.routingAutoDisabled ? t('loginRequired') :
+    accountCheckedToday(a) ? localText('已签到', 'Checked in') : a.checkinPending ? localText('待核对', 'Pending verification') :
+    a.authPaused || tasksPaused(a) ? localText('已暂停', 'Paused') : !ready ? localText('活动不可用', 'Activity unavailable') : ''
+  const label = active ? localText('签到中…', 'Checking in…') : accountCheckedToday(a) ? localText('已签到', 'Checked in') :
+    [batchTitle('checkin'), reason || (a.checkin?.day === bjToday() && a.checkin.outcome === 'failed' && localText('失败重试', 'Retry'))].filter(Boolean).join(' · ')
+  const button = taskButton(label, () => {
+    if (ready) startTaskAction('quickCheckin', { type: 'tasks.quickCheckin', accountIds: [a.id] })
+  }, !ready || taskBusy() || state.refreshing.has(a.id) || state.removing === a.id)
+  button.classList.add('account-checkin')
+  button.setAttribute('aria-label', label + ' · ' + a.name)
+  button.title = tasksPaused(a) ? taskPauseText(a) : label
+  return button
 }
 
 function batchButton(action, accounts, single = false) {
   const ids = new Set(accounts.map(a => a.id))
   const batch = state.taskBatch
   const running = batch?.requestId && batch.action === action && batch.accountIds.every(id => ids.has(id))
-  const title = single ? localText('重签', 'Retry') : batchTitle(action)
+  const title = single ? localText('重签', 'Retry') : action === 'quickCheckin' && state.tab === 'tasks' ? localText('一键签到', 'Check in all') : batchTitle(action)
   const label = title + (running ? ' ' + batch.done + '/' + batch.total : single ? '' : ' (' + ids.size + ')')
   const button = taskButton(label, () => {
     if (taskBusy() || panelGate.isHidden()) return
     const eligible = action === 'retryFailed' ? canRetryCheckin : action === 'quickCheckin' ? canQuickCheckin : canSweepRewards
     const accountIds = [...new Set(state.snap.accounts.filter(a => ids.has(a.id) && eligible(a)).map(a => a.id))]
     if (!accountIds.length) return
-    const requestId = ++state.draftSequence
-    state.taskBatch = { action, requestId, accountIds, total: accountIds.length, done: 0, success: 0, failed: 0 }
-    post({ type: 'tasks.' + action, requestId, accountIds })
-    render()
+    startTaskAction(action, { type: 'tasks.' + action, accountIds })
   }, taskBusy())
   button.classList.add(single ? 'tc-retry-one' : 'tc-' + action)
   if (single) button.setAttribute('aria-label', label + ' · ' + accounts[0].name)
@@ -1917,27 +1972,58 @@ function batchButton(action, accounts, single = false) {
   return button
 }
 
+function taskResultText(step) {
+  const labels = {
+    done: ['已完成', 'Completed'], pending: ['结果待核对，请刷新', 'Pending verification. Refresh to check'],
+    confirm: ['待单独确认', 'Confirmation required'], failed: ['失败，请刷新核对', 'Failed. Refresh to check'],
+    skipped: ['已跳过', 'Skipped'], complete: ['已完成，跳过', 'Already complete'],
+    unavailable: ['未达标、受限或未开放', 'Requirements unmet or activity closed'],
+    inactive: ['活动未开放', 'Activity closed'], ineligible: ['账号不适用', 'Account ineligible'],
+    international: ['国际版仅支持签到', 'International accounts support check-in only'],
+    paused: ['已暂停，请查看账号状态', 'Paused. Check account status'], busy: ['正在执行其他任务', 'Another task is running'],
+    changed: ['状态变化，请刷新', 'Status changed. Refresh'], read: ['状态读取失败', 'Status check failed'],
+    blocked: ['安全限制', 'Security restriction'], claimed: ['签到成功', 'Checked in'],
+  }
+  const outcome = localText(...(labels[step.reason] || labels[step.state] || labels.skipped))
+  if (step.reason === 'international') return outcome
+  return [batchTitle(step.action), outcome,
+    step.accepted && localText('已接取 ', 'Accepted ') + step.accepted, step.claimed && localText('已领取 ', 'Claimed ') + step.claimed,
+    step.prize && displayText(step.prize),
+    step.credit > 0 && '+' + step.credit + ' ' + t('credits'), step.address && localText('请到官方客户端填写收货地址', 'Provide your delivery address in the official app')].filter(Boolean).join(' · ')
+}
+
 function batchProgress() {
   const batch = state.taskBatch
   if (!batch) return null
   const { action, done, total, success, failed, accountId, requestId, error } = batch
   const title = batchTitle(action)
   const skipped = done - success - failed
-  const status = error ? localText('执行失败，请刷新核对后重试。', 'Failed. Refresh to check the result before retrying.')
+  const confirmations = batch.reports.reduce((n, r) => n + r.results.filter(step => step.state === 'confirm').length, 0)
+  const status = batch.busy ? localText('已有任务正在运行，请稍后再试。', 'Another task is running. Try again later.')
+    : error ? localText('执行失败，请刷新核对后重试。', 'Failed. Refresh to check the result before retrying.')
     : requestId ? localText('逐号处理中', 'Processing in sequence')
       : total === 0 ? localText('暂无符合条件的账号', 'No eligible accounts')
       : done < total ? localText('回执不完整，请刷新核对。', 'Incomplete report. Refresh to check the result.')
-        : failed ? localText('存在失败项，请核对记录。', 'Some accounts failed. Check the log.') : localText('已完成', 'Completed')
+        : failed ? localText('存在失败项或待核对结果，请查看详情。', 'Some tasks failed or need verification. See details below.') : localText('已完成', 'Completed')
   return el('section', { class: 'tc-panel tc-batch', role: failed || error ? 'alert' : 'status' },
     el('div', { class: 'tc-row' }, el('strong', { text: title + ' ' + done + '/' + total }),
       accountId && el('span', { text: routeAccountName(accountId) }),
       el('span', { text: t('liveDone') + ' ' + success + ' · ' + t('liveFailed') + ' ' + failed }),
-      skipped > 0 && el('span', { text: localText('无需操作 ', 'No action needed ') + skipped }),
+      skipped > 0 && el('span', { text: (confirmations ? localText('待确认或跳过 ', 'Skipped or awaiting confirmation ') : localText('无需操作 ', 'No action needed ')) + skipped }),
+      confirmations > 0 && el('span', { text: confirmations + localText(' 项待单独确认', ' items need confirmation') }),
       el('span', { class: failed || error ? 'account-error' : 'tc-note', text: status })),
-    el('progress', { value: done, max: total || 1, 'aria-label': title }))
+    el('progress', { value: done, max: total || 1, 'aria-label': title }),
+    el('div', { class: 'tc-list tc-results' }, (batch.reports || []).map(report =>
+      el('div', { class: 'tc-result' }, el('strong', { text: routeAccountName(report.accountId) }),
+        el('div', { class: 'tc-result-items' }, report.results.map(step =>
+          el('span', { class: 'tc-outcome', 'data-state': step.state, text: taskResultText(step) })))))))
 }
 
 function batchReply(msg) {
+  if (msg.type === 'toast' && state.taskRequest && state.taskRequest.requestId === msg.requestId) {
+    if (state.taskRequest.force && !panelGate.isHidden()) showToast(localText('部分状态未更新，请核对账号。', 'Some items did not refresh. Check the account.'), 'error')
+    return true
+  }
   const batch = state.taskBatch
   if (!batch?.requestId || msg.requestId !== batch.requestId) return false
   if (msg.type === 'tasks.progress') {
@@ -1945,12 +2031,16 @@ function batchReply(msg) {
     if (![done, total, success, failed].every(v => Number.isSafeInteger(v) && v >= 0)
       || total > batch.accountIds.length || done > total || done < batch.done || success + failed > done
       || (accountId && !batch.accountIds.includes(accountId))) return true
+    if (accountId && done > batch.done && Array.isArray(msg.results)) batch.reports.push({ accountId, results: msg.results })
     Object.assign(batch, { done, total, success, failed, accountId })
-  } else if (msg.type === 'toast' && msg.tone === 'warn' && !batch.done) {
-    batch.total = 0
-  } else if (msg.type === 'error' || (msg.type === 'snapshot' && msg.saved === 'tasks.' + batch.action)) {
+  } else if (msg.type === 'toast') {
+    if (msg.tone === 'warn' && !batch.done) batch.total = 0
+    // The translated per-account results already include the outcome and any delivery notice.
+    if (batch.reports.length) return true
+  } else if (msg.type === 'error' || (msg.type === 'snapshot' && msg.saved === batch.type)) {
     batch.requestId = null
     batch.error = msg.type === 'error'
+    batch.busy = msg.busy === true
   } else return false
   if (state.tab === 'tasks') markPanelDirty(['full'])
   else if (state.tab === 'accounts' && batch.action === 'quickCheckin') markPanelDirty(['accounts'])
@@ -1970,7 +2060,7 @@ function taskQueue(accounts) {
     const failed = a.checkin?.day === bjToday() ? ['failed', 'blocked'].includes(a.checkin.outcome) : failedToday(result, job)
     if (failed) {
       failures.append(el('div', { class: 'tc-row' }, el('strong', { text: a.name }),
-        taskHint(displayText(a.checkin?.day === bjToday() && a.checkin.message || result?.text || status)),
+        taskHint(tasksPaused(a) ? taskPauseText(a) : taskErrorText(a.checkin?.day === bjToday() && a.checkin.message || result?.text || status)),
         retryable.includes(a) && batchButton('retryFailed', [a], true)))
     }
   }
@@ -1998,6 +2088,100 @@ function taskHistory(view, accounts) {
   return taskPanel(localText('插件日志', 'Plugin log'), taskHint(String(entries.length)), list)
 }
 
+function rewardChoice(row, section, data, item, index, placement) {
+  const action = item.action
+  if (!Object.hasOwn(TASK_ACTIONS, action)) return null
+  const quote = Object.hasOwn(QUOTE_SECTIONS, action)
+  const key = JSON.stringify([placement, row.id, section, data.revision, index, action])
+  const confirm = quote && state.taskConfirm === key
+  const tripPending = ['open', 'depart'].includes(action) && row.sections.travel?.pending?.length
+  const stale = !data.revision || data.blocked || data.stopped || item.pending || item.disabled || tripPending
+  const running = state.taskBatch?.requestId && state.taskBatch.action === action && state.taskBatch.accountIds.includes(row.id)
+  const details = {
+    depart: localText('派往 ', 'Travel to ') + item.name,
+    open: localText('开一次，消耗 ', 'Open one for ') + item.cost + localText(' 能量', ' energy'),
+    makeup: item.name + localText(' · 消耗 1 张补签卡', ' · Use one make-up card'),
+    redeem: item.days + localText(' 天档 · 使用连签券', '-day tier · Use streak vouchers') + (item.voucherCost != null ? ' × ' + item.voucherCost : ''),
+    draw: localText('抽一次，消耗 1 次机会', 'Draw once for one chance'),
+  }
+  const label = running ? localText('执行中…', 'Running…') : stale ? localText('请先刷新', 'Refresh first') :
+    confirm ? localText('确认执行', 'Confirm') : batchTitle(action)
+  const button = taskButton(label, event => {
+    if (taskBusy() || stale || panelGate.isHidden() || event?.detail > 1) return
+    if (quote && (!confirm || state.taskConfirm !== key)) { state.taskConfirm = key; render(); return }
+    startTaskAction(action, { type: 'tasks.reward', account: row.id, section, action, index, revision: data.revision, confirmed: confirm })
+  }, taskBusy() || stale, confirm)
+  button.setAttribute('aria-label', [label, row.name, details[action] || item.name || batchTitle(action)].join(' · '))
+  button.classList.add(confirm ? 'tc-confirm' : 'tc-item-action')
+  return el('div', { class: 'tc-batch-buttons tc-choice' }, quote && taskHint(details[action]), button,
+    confirm && taskButton(t('cancel'), () => { state.taskConfirm = ''; render() }))
+}
+
+function taskPicker(accounts) {
+  const action = state.taskPicker, section = QUOTE_SECTIONS[action]
+  if (!section) return null
+  const list = el('div', { class: 'tc-list' })
+  const rows = new Map((state.snap.tasks?.accounts || []).map(row => [row.id, row]))
+  for (const account of accounts) {
+    const row = rows.get(account.id), data = row?.sections?.[section]
+    const choices = el('div', { class: 'tc-choices' })
+    if (!state.taskRequest && !data?.blocked) data?.items?.forEach((item, i) => {
+      if (item.action === action) choices.append(rewardChoice(row, section, data, item, i, 'picker'))
+    })
+    if (!choices.childElementCount) {
+      const unavailable = {
+        depart: ['未空闲、次数用尽或没有可选目的地', 'Trip active, limit reached or no destinations'],
+        open: ['需旅程空闲，且费用、能量和开盒次数均符合要求', 'Requires an idle trip, known cost, energy and remaining openings'],
+        makeup: ['无需补签或无可用补签卡', 'Already covered or no make-up card'],
+        redeem: ['暂无可兑换档位', 'No eligible tiers'], draw: ['抽奖未开放或机会不足', 'Lottery closed or no chances left'],
+      }
+      choices.append(taskHint(state.taskRequest ? t('tasksBusy') : data?.error || data?.blocked ? localText('读取失败，请刷新', 'Check failed. Refresh') :
+        data?.pending?.some(p => p.action === action) ? localText('结果待核对', 'Pending verification') : localText(...unavailable[action])))
+    }
+    list.append(el('div', { class: 'tc-row' }, el('strong', { text: account.name }), choices))
+  }
+  return el('div', { class: 'tc-picker' }, el('div', { class: 'tc-row' }, el('strong', { text: batchTitle(action) }),
+    taskButton(localText('收起', 'Close'), () => { state.taskPicker = state.taskConfirm = ''; render() })), list)
+}
+
+function taskControls(accounts) {
+  const pending = accounts.filter(canQuickCheckin), domestic = accounts.filter(canSweepRewards)
+  const checkin = pending.length ? batchButton('quickCheckin', pending) : taskButton(
+    localText('一键签到', 'Check in all') + ' · ' + (accounts.length && accounts.every(accountCheckedToday) ? localText('已签到', 'Checked in') : localText('暂无可签', 'None eligible')), () => {}, true)
+  const run = action => {
+    const all = action === 'all', section = QUOTE_SECTIONS[action]
+    const active = state.taskBatch?.requestId && state.taskBatch.action === action || (section && state.taskRequest && state.taskPicker === action)
+    const available = domestic.length || (all && pending.length)
+    const title = batchTitle(action) + (active ? localText(' · 执行中…', ' · Running…') : '')
+    const button = taskButton(title, () => {
+      if (taskBusy() || !available || panelGate.isHidden()) return
+      state.taskConfirm = ''
+      state.taskPicker = section ? action : ''
+      if (section) {
+        requestTasks(domestic, section, true)
+        render()
+      } else {
+        const targets = all ? accounts : domestic
+        startTaskAction(action, { type: 'tasks.execute', action, accountIds: targets.map(a => a.id) })
+      }
+    }, taskBusy() || !available, all)
+    button.setAttribute('data-task', action)
+    if (section) button.setAttribute('aria-expanded', String(state.taskPicker === action))
+    if (!available) button.title = localText('没有符合条件的账号', 'No eligible accounts')
+    return button
+  }
+  const actionRow = (caption, actions) => el('div', { class: 'tc-run-row' }, taskHint(caption), el('div', { class: 'tc-batch-buttons' }, actions.map(run)))
+  return el('section', { class: 'tc-controls card' },
+    el('div', { class: 'tc-main-actions' }, el('div', { class: 'tc-batch-buttons' }, checkin, run('all')),
+      taskHint(state.snap.busy ? localText('其他任务执行中', 'Another task is running') : state.taskRequest ? t('tasksBusy') :
+        localText('当前列表 ', 'In this list ') + accounts.length + localText(' 个账号，国内可执行 ', ' accounts · China eligible ') + domestic.length)),
+    actionRow(localText('按项执行', 'Run separately'), ['growth', 'arrival', 'gift', 'compensation', 'campaign']),
+    actionRow(localText('逐项确认', 'Confirm separately'), Object.keys(QUOTE_SECTIONS)),
+    taskHint(localText('一键执行会签到、接取成长任务并领取已达标奖励。派出旅行和消耗类操作需逐号选择并确认。',
+      'Run all checks in, accepts growth tasks and collects earned rewards. Confirm trips and spending separately for each account.')),
+    taskPicker(domestic))
+}
+
 function renderTaskCenter(panel) {
   const eligible = state.snap.accounts.filter(personalAccount)
   const searchLabel = localText('查找账号', 'Find account')
@@ -2005,15 +2189,14 @@ function renderTaskCenter(panel) {
   const site = el('select', { class: 'input task-site', id: 'task-site', 'aria-label': localText('选择站点', 'Filter sites') })
   for (const id of ['', 'workbuddy', 'workbuddy-ai']) site.append(el('option', { value: id, selected: state.taskSite === id,
     text: id ? routeSiteName(id) : localText('全部站点', 'All sites') }))
-  site.addEventListener('change', () => { state.taskSite = site.value; update() })
+  site.addEventListener('change', () => { state.taskSite = site.value; state.taskConfirm = state.taskPicker = ''; update() })
   const nav = el('div', { class: 'tc-tabs' })
-  const content = el('div'), categories = el('div', { class: 'tc-grid' })
+  const controls = el('div'), content = el('div'), categories = el('div', { class: 'tc-grid' })
   function update() {
     const q = (state.taskQuery || '').trim().toLowerCase()
     const accounts = eligible.filter(a => (!state.taskSite || state.taskSite === a.site) && [a.name, a.siteName, editionName(a)].join(' ').toLowerCase().includes(q))
     content.replaceChildren(state.taskView === 'queue' ? taskQueue(accounts) : taskHistory(state.taskView, accounts))
-    const pending = accounts.filter(canQuickCheckin)
-    if (state.taskView === 'queue' && pending.length) content.append(el('div', { class: 'btn-row' }, batchButton('quickCheckin', pending)))
+    controls.replaceChildren(taskControls(accounts))
     renderTasks(categories, accounts)
   }
   for (const [key, zh, en] of [['queue', '队列', 'Queue'], ['records', '执行记录', 'Runs'], ['log', '日志', 'Log']]) {
@@ -2021,15 +2204,15 @@ function renderTaskCenter(panel) {
     button.setAttribute('aria-pressed', String(state.taskView === key))
     nav.append(button)
   }
-  search.addEventListener('input', () => { state.taskQuery = search.value; update() })
+  search.addEventListener('input', () => { state.taskQuery = search.value; state.taskConfirm = state.taskPicker = ''; update() })
   update()
   const empty = !eligible.length && el('div', { class: 'card section-head' },
     taskHint(localText('个人账号支持每日签到。企业账号和密钥账号不参与个人任务。',
       'Daily check-in is available to personal accounts. Enterprise and key accounts are ineligible.')),
     taskButton(localText('前往账号页', 'Go to accounts'), () => switchTab('accounts')))
-  panel.replaceChildren(el('div', { class: 'tc-stack' }, empty, taskSchedule(eligible),
+  panel.replaceChildren(el('div', { class: 'tc-stack' }, empty,
     el('div', { class: 'tc-tools' }, nav, eligible.length ? site : null, eligible.length ? search : null),
-    batchProgress(), content, categories))
+    controls, batchProgress(), taskSchedule(eligible), content, categories))
 }
 
 function renderCheckin(accounts) {
@@ -2040,7 +2223,7 @@ function renderCheckin(accounts) {
     const at = checked && Number(a.checkin.at)
     const time = at && Number.isFinite(at) && Math.abs(at) < 8e15 ? new Date(at + 8 * 3600000).toISOString().slice(11, 16) : ''
     const suffix = !time ? '' : (a.checkin.outcome === 'done' ? localText(' · 确认于 ', ' · confirmed at ') : ' ') + time
-    const status = checked ? localText('已签到', 'Checked in') + suffix : checkinText(a)
+    const status = checked ? localText('已签到', 'Checked in') + suffix : tasksPaused(a) ? taskPauseText(a) : checkinText(a)
     rows.append(el('div', { class: 'tc-row' }, el('div', {}, el('strong', { text: a.name }),
       taskHint([editionName(a), status, a.authPaused && t('authPaused')].filter(Boolean).join(' · ')))))
   }
@@ -2140,12 +2323,12 @@ function modelMatches(m, query) {
 function toggleModel(siteId, p, id) {
   if (state.savingModels) return
   const all = (p.available || []).map((m) => m.id)
-  const sel = modelSelSet(p)
+  // A partial refresh must not drop saved IDs that are temporarily absent.
+  const sel = new Set(Array.isArray(p.selected) ? p.selected : all)
   if (sel.has(id)) sel.delete(id)
   else sel.add(id)
-  const ids = all.filter((x) => sel.has(x))
   state.savingModels = true
-  post({ type: 'models.save', site: siteId, ids: ids.length === all.length ? null : ids })
+  post({ type: 'models.save', site: siteId, ids: [...sel] })
   render()
 }
 
@@ -2330,7 +2513,7 @@ function renderModelPicker(siteId, p) {
       el('button', {
         class: 'btn small',
         type: 'button',
-        disabled: state.savingModels || picked === total,
+        disabled: state.savingModels || p.selected == null,
         on: {
           click: () => {
             state.savingModels = true
@@ -2899,7 +3082,7 @@ function renderNonChatModels(p) {
   return card
 }
 
-function taskCard(task, done) {
+function taskCard(task, done, row) {
   const kids = []
   const reward = [task.rewardCredit != null ? t('tasksReward', { credit: String(task.rewardCredit) }) : '',
     task.rewardEnergy != null ? localText('能量 ', 'Energy ') + task.rewardEnergy : '', task.rewardBuddy ? 'Buddy' : ''].filter(Boolean).join(' · ')
@@ -2919,6 +3102,17 @@ function taskCard(task, done) {
     else if (task.action === 'accept') status = localText('待接取', 'Available')
     else if (task.manual) status = localText('请在官方应用中完成', 'Complete in the official app')
     kids.push(taskHint(status))
+    if (task.code && ['claim', 'accept'].includes(task.action) && !task.pending && !task.locked) {
+      const action = task.action, stale = row.stale || !!row.error
+      const active = state.taskBatch?.requestId && state.taskBatch.action === action && state.taskBatch.accountIds.includes(row.id)
+      const label = stale ? localText('请先刷新', 'Refresh first') : active ? localText('执行中…', 'Running…') : batchTitle(action)
+      const button = taskButton(label, () => {
+        if (!stale) startTaskAction(action, { type: 'tasks.' + action, account: row.id, code: task.code, period: task.period })
+      }, taskBusy() || stale)
+      button.setAttribute('aria-label', [label, row.name, task.name].join(' · '))
+      button.classList.add('tc-' + action)
+      kids.push(button)
+    }
   }
   return el('div', { class: 'task-card' + (done ? ' is-done' : '') }, ...kids)
 }
@@ -2930,7 +3124,7 @@ const TASK_SECTIONS = {
 }
 
 const REWARD_LABELS = {
-  gift: ['新手礼包', 'Starter gift'], travel: ['旅程', 'Trip'], buddy: ['当前 Buddy', 'Buddy'],
+  gift: ['新手礼包', 'Starter gift'], travel: ['旅程', 'Trip'], buddy: ['当前 Buddy', 'Buddy'], destination: ['目的地', 'Destination'],
   quota: ['开盒额度', 'Box quota'], energy: ['能量', 'Energy'], streak: ['连签', 'Streak'],
   tier: ['兑换档位', 'Streak tier'], heat: ['活跃', 'Activity'], lottery: ['抽奖', 'Lottery'],
   compensation: ['补偿', 'Compensation'], campaign: ['活动任务', 'Campaign task'], voucher: ['券', 'Voucher'],
@@ -2944,7 +3138,8 @@ const REWARD_LABELS = {
   locked: ['未解锁', 'Locked'], available: ['可兑换', 'Redeemable'], redeemed: ['已兑换', 'Redeemed'],
 }
 
-function rewardCard(item, blocked) {
+function rewardCard(item, row, section, data, index) {
+  const blocked = data.blocked || data.stopped
   const label = key => Object.hasOwn(REWARD_LABELS, key) ? localText(...REWARD_LABELS[key]) : ''
   const facts = []
   if (item.type === 'voucher') facts.push(localText('活动券仅查询', 'Campaign voucher · read only'))
@@ -2963,7 +3158,8 @@ function rewardCard(item, blocked) {
   }
   if (item.start || item.end) facts.push(fmtTime(item.start) + ' → ' + fmtTime(item.end))
   return el('div', { class: 'task-card' }, el('strong', { text: [label(item.type), item.name].filter(Boolean).join(' · ') }),
-    el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : localText('状态待确认', 'Awaiting status')) }))
+    el('span', { class: 'task-progress', text: facts.join(' · ') || (item.name ? '' : localText('状态待确认', 'Awaiting status')) }),
+    item.action && data.revision && rewardChoice(row, section, data, item, index, 'card'))
 }
 
 function domesticPersonal(a) {
@@ -2974,8 +3170,8 @@ function requestTasks(accounts, section = '', force = false) {
   const accountIds = accounts.filter(domesticPersonal).map(a => a.id)
   if (panelGate.isHidden() || taskBusy() || !accountIds.length) return
   const requestId = ++state.draftSequence
-  state.taskRequest = { requestId, section }
-  post({ type: 'tasks.refresh', accountIds, force, requestId, ...(section ? { section } : !force ? { includeTravel: true } : {}) })
+  state.taskRequest = { requestId, section, force }
+  post({ type: 'tasks.refresh', accountIds, force, requestId, background: true, ...(section ? { section } : !force ? { includeTravel: true } : {}) })
 }
 
 function renderTasks(panel, accounts) {
@@ -3003,11 +3199,11 @@ function renderTasks(panel, accounts) {
     sweep.length ? batchButton('sweepEligible', sweep) : null)
   for (const a of rows) {
     const card = el('div', { class: 'tc-account' }, head(a, a.at))
-    if (a.error) card.append(el('span', { class: 'account-error', text: a.error }))
+    if (a.error) card.append(el('span', { class: 'account-error', text: taskErrorText(a.error) }))
     else if (a.stale) card.append(taskHint(state.taskRequest ? t('tasksBusy') : localText('请刷新任务以确认最新进度', 'Refresh to confirm current progress')))
     else if (!a.open?.length && !a.done?.length) card.append(taskHint(t('tasksEmpty')))
-    for (const task of a.open || []) card.append(taskCard(task, false))
-    for (const task of a.done || []) card.append(taskCard(task, true))
+    for (const task of a.open || []) card.append(taskCard(task, false, a))
+    for (const task of a.done || []) card.append(taskCard(task, true, a))
     growth.append(card)
   }
   const panels = [renderCheckin(accounts)]
@@ -3020,7 +3216,7 @@ function renderTasks(panel, accounts) {
     for (const a of rows) {
       const s = a.sections?.[section] || {}, items = s.items || []
       const card = el('div', { class: 'tc-account' }, head(a, s.at))
-      if (s.error) card.append(taskHint(s.error))
+      if (s.error) card.append(taskHint(taskErrorText(s.error)))
       if (s.blocked && !s.error) card.append(taskHint(localText('状态已变化，请刷新', 'Status changed. Refresh to continue.')))
       if (s.pending?.length) card.append(el('span', { class: 'account-error', text: localText('结果待核对，可刷新状态', 'Result pending. Refresh to check status.') }))
       const idle = items.some(i => i.type === 'travel' && i.state === 'idle')
@@ -3030,17 +3226,18 @@ function renderTasks(panel, accounts) {
       }
       if (isTravel && items.some(i => i.type === 'buddy' && !i.name)) card.append(taskHint(localText('请在官方客户端核对 Buddy 和首次协议', 'Check your Buddy and agreement in the official client.')))
       let shown = 0
-      items.forEach(item => {
+      items.forEach((item, index) => {
         if (section === 'benefits') {
           const group = item.type === 'compensation' ? 'compensation' : (item.type === 'voucher' || item.type.startsWith('campaign')) ? 'campaign' : 'benefits'
           if (group !== key) return
         }
         if (!Object.hasOwn(REWARD_LABELS, item.type) || (item.type === 'buddy' && (!isTravel || !item.name)) || (item.type === 'travel' && !isTravel)) return
-        card.append(rewardCard(item, s.blocked || s.stopped))
+        if (item.type === 'destination' && !s.revision) return
+        card.append(rewardCard(item, a, section, s, index))
         shown++
       })
       if (isTravel && !s.blocked && !s.stopped && items.some(i => i.type === 'destination' && i.action === 'depart' && !i.disabled && !i.pending)) {
-        card.append(taskHint(localText('空闲时随机派出', 'Random destination when idle')))
+        card.append(taskHint(localText('自动任务在空闲时随机派出，手动可指定目的地。', 'Automatic trips pick a random destination when idle. Choose one for a manual trip.')))
         shown++
       }
       if (!shown && !s.error) card.append(taskHint(state.taskRequest?.section === section ? t('tasksBusy') : key === 'benefits' && s.at
@@ -3137,7 +3334,10 @@ function renderProvider(panel) {
       ),
     )
     const dl = el('dl', { class: 'kv' })
-    if (status.count) dl.append(el('dt', { text: t('models') }), el('dd', { text: String(status.count) }))
+    if (p.available?.length && !status.cached) {
+      dl.append(el('dt', { text: localText('聊天目录', 'Chat catalogue') }), el('dd', { text: String(p.available.length) }),
+        el('dt', { text: localText('已写入 Kettu', 'Registered in Kettu') }), el('dd', { text: String(status.count) }))
+    }
     if (p.availableAt && (status.linked || status.cached)) {
       dl.append(el('dt', { text: t('catalogAt') }), el('dd', { text: fmtTime(p.availableAt) }))
     }
@@ -3372,12 +3572,32 @@ function hideAccessKey() {
   state.accessShowKey = false
 }
 
+function nativeStatusText(native, version) {
+  if (native.running) {
+    return [t('accessNativeOn', { v: native.version || '—' }),
+      native.version && native.version !== version && localText('伴随程序版本与插件不同', 'Companion and plugin versions differ'),
+      native.hostname && t('accessNativeHost', { h: native.hostname }),
+      native.lastError && localText('网络信息读取失败', 'Network detection failed')].filter(Boolean).join(' · ')
+  }
+  if (native.state === 'starting' || (native.state === 'unknown' && !native.reason)) return localText('正在连接…', 'Connecting…')
+  const reasons = {
+    missing: ['缺少适用于本机的程序，请检查 Windows x64 安装包', 'Check that the Windows x64 companion is installed'],
+    permission: ['Kettu 未允许启动，请检查插件权限和程序确认', 'Check permissions and program approval in Kettu'],
+    stopped: ['已停止，请在插件页启动', 'Stopped. Start it on the plugin page'],
+    down: ['多次退出，请在插件页检查后启动', 'Repeated exits. Check and start it on the plugin page'],
+    start: ['启动失败，可点重新检测', 'Start failed. Try detecting again'],
+    handshake: ['未收到握手响应，可点重新检测', 'No handshake response. Try detecting again'],
+    exit: ['进程已退出，正在重试', 'Exited. Retrying'],
+  }
+  return reasons[native.reason] ? localText(...reasons[native.reason]) : t('accessNativeOff')
+}
+
 function renderAccessSection(snap) {
   const summary = (snap && snap.access) || {}
   const info = state.accessShowKey ? state.access : null
   const enabled = (snap && snap.access && snap.access.enabled === true) || (!snap && info && info.enabled === true)
   const lanIp = String((info && info.lanIp) || summary.lanIp || '')
-  const native = (info && info.native) || summary.native || (snap && snap.native) || null
+  const native = snap.native || summary.native || info?.native
   const fixed = (info && info.fixed) || null
   const fixedOn = !!(fixed && fixed.active)
   const host = 'loopback'
@@ -3401,11 +3621,10 @@ function renderAccessSection(snap) {
   )
   // Tier 3 native companion status (0.5.0): shows whether real LAN IPs are auto-detected.
   if (native) {
-    const on = native.running === true
     card.append(el('div', { class: 'pref-row access-native-row' },
       el('div', { class: 'pref-text' },
         el('div', { class: 'pref-title', text: t('accessNativeLabel') }),
-        el('div', { class: 'pref-desc access-native-state', text: on ? t('accessNativeOn').replace('{v}', String(native.version || (snap && snap.version) || '—')) + (native.hostname ? ' · ' + t('accessNativeHost').replace('{h}', String(native.hostname)) : '') : t('accessNativeOff') })),
+        el('div', { class: 'pref-desc access-native-state', text: nativeStatusText(native, snap.version) })),
     ))
   }
   // Editable access key: the key is shown here in the Settings page only.
@@ -4831,6 +5050,7 @@ function switchTab(tab) {
     if (state.tab === 'accounts' && state.logins.size) document.getElementById('panel-accounts').replaceChildren()
     document.documentElement.scrollTop = 0
     state.taskMembers = ''
+    state.taskConfirm = state.taskPicker = ''
   }
   state.tab = tab
   if (!state.snap) { renderBoot(); return }

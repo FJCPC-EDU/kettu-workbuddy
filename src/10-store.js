@@ -275,6 +275,8 @@ function wbPublicAccount(a, accounts = [a]) {
     disabled: wbAccountDisabled(a),
     authPaused: wbAuthPaused(a),
     taskPauseUntil: a.taskPauseUntil > Date.now() ? a.taskPauseUntil : 0,
+    taskPauseAt: a.taskPauseUntil > Date.now() && Number.isFinite(a.taskPause?.at) ? a.taskPause.at : 0,
+    taskPauseKind: a.taskPauseUntil > Date.now() && ['auth', 'limited', 'restricted', 'verification', 'cooldown'].includes(a.taskPause?.kind) ? a.taskPause.kind : '',
     enterpriseName: clean(a.enterpriseName),
     expired,
     needsLogin,

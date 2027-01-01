@@ -62,7 +62,7 @@ function wbCatalogId(value, account) {
 }
 
 function wbChatModelId(id, d) {
-  if (/^(?:lite|wb-lite|auto|fast-model|balanced-model|primary-model|deep-model|quick-answer|hy-image-3\.5|kling-video-v3|workbuddy-tts|workbuddy-transcribe|bge-m3)$/i.test(id) ||
+  if (/^(?:lite|wb-lite|auto|default|fast-model|balanced-model|primary-model|deep-model|quick-answer|hy-image-3\.5|kling-video-v3|workbuddy-tts|workbuddy-transcribe|bge-m3)$/i.test(id) ||
       /^(?:codewise-|completion-|default-)|-(?:image-alpha(?:-edit)?|taco-completion)$/i.test(id)) return false
   if (d?.imageGeneration || d?.videoGeneration || d?.supportsChat === false ||
       /^(?:image|video|embedding|tts|asr|audio|speech)$/i.test(d?.type || d?.kind || '')) return false
@@ -144,6 +144,7 @@ function wbProductConfig(payload, options = {}) {
   const permitted = id => !restricted && !denied.has(id.toLowerCase()) && lists.every(list => list.includes(id))
   const active = id => permitted(id) && wbChatModelId(id, details.get(id.toLowerCase()))
   let best, hasList = false, hasAgents = false, hadIds = false, malformed = '', nonChat = false
+  const conversations = new Map()
   for (const root of roots) {
     const agents = root.agents
     if (agents === undefined) continue
@@ -174,13 +175,22 @@ function wbProductConfig(payload, options = {}) {
         seen.add(key)
         models.push(id)
       }
+      const group = String(name || '').trim().toLowerCase()
+      // CN without a cli picker splits chat membership across conversation modes.
+      // Completion, commit and web helpers cannot grant a chat model on their own.
+      if (account.site === 'workbuddy') {
+        if (/^(?:craft|ask|plan|agent|chat|inline-?chat|workbuddy)$/.test(group)) {
+          for (const id of models) if (!conversations.has(id.toLowerCase())) conversations.set(id.toLowerCase(), id)
+        } else if (/^(?:codecompletion.*|commitmessage|remoteagentproxy|terminal|web-fetch)$/.test(group)) continue
+      }
       if (!models.length) continue
       // 'cli' is just the historical JSON key for the picker's membership.
-      const cli = String(name || '').trim().toLowerCase() === 'cli'
+      const cli = group === 'cli'
       if (!best || (cli && !best.cli) || (cli === best.cli && models.length > best.models.length)) best = { name, cli, models }
     }
   }
-  const ids = (best?.models || []).filter(permitted)
+  const members = !best?.cli && conversations.size ? [...conversations.values()] : best?.models || []
+  const ids = members.filter(permitted)
   // An enterprise config may contain switches alone (magpie plugins #2915).
   // Only its separate, authenticated console list can establish membership.
   const consoleOnly = account.site === 'workbuddy' && !hasAgents && !malformed && !!account.enterpriseId &&

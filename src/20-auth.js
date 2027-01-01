@@ -847,6 +847,7 @@ async function wbLoginPollSafe(login) {
     if (!current || current.state !== login.state || current.site !== login.site || current.createdAt !== login.createdAt) return { status: 'gone' }
     const result = await wbLoginPoll(current, job)
     if (result.status === 'done') {
+      await wbResumeLoginTasks(result.account, true).catch(() => console.error('任务暂停状态核对失败'))
       if (!wbSameLogin(result.account, await wbLoadAccount(result.account.id, true))) return { status: 'gone' }
       result.refresh = await wbRefreshLogin(result.account)
       const stored = await wbLoadAccount(result.account.id, true)
@@ -1016,7 +1017,7 @@ async function wbRequest(account, method, path, options = {}) {
       if (!wbRefreshable(a)) return failExpired(a)
       await wbPauseAccountAuth(a, 'invalid_token', '目录拒绝访问令牌，等待续期核验', wbRetryAfterAt(res.headers))
     }
-    if (taskDay && status < 500 && (WB_CHECKIN_BLOCKED.test(reason) || code === 11140)) {
+    if (taskDay && status < 500 && (WB_CHECKIN_BLOCKED.test(reason) || code === 11140 || wbIsRestricted(status, env))) {
       return wbTaskRefusal(a, wbErr('任务被安全检查拦截', { status, code, blocked: true, restricted: true, retryAt: wbRetryAfterAt(res.headers) }))
     }
     if (status === 401 || code === 12153 || (verification && (status >= 400 || code || env.error))) {

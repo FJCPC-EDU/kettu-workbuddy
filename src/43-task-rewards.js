@@ -3,12 +3,17 @@
 
 const WB_REWARD_TTL = { travel: 120000, box: 120000, streak: 300000, benefits: 900000 }
 
+function wbRewardCurrent(a, section, data) {
+  return !!data?.revision && data.loginAt === (a.loginAt || 0) && !data.blocked && !data.stopped &&
+    Number.isFinite(data.at) && data.at <= Date.now() && wbDay(data.at) === wbDay() && Date.now() - data.at < WB_REWARD_TTL[section]
+}
+
 async function wbTaskRewards(a, row, section, force) {
   if (!Object.prototype.hasOwnProperty.call(WB_REWARD_TTL, section)) throw wbErr('未知任务分区')
   const sections = row.sections || (row.sections = {})
   const old = sections[section] || {}
-  if (!force && old.revision && !old.blocked && !old.pending?.length && wbDay(old.at) === wbDay() && !old.error && Date.now() - old.at < WB_REWARD_TTL[section]) return
-  const items = [], errors = []
+  if (!force && wbRewardCurrent(a, section, old) && !old.pending?.length && !old.error) return
+  const items = [], errors = [], failed = new Set()
   const clean = value => wbTaskText(value, a)
   const num = wbTaskNumber
   const billing = wbSite(a.site).billing
@@ -31,6 +36,10 @@ async function wbTaskRewards(a, row, section, force) {
       if (e.signInGone) await wbNoteAccountError(a, e)
       wbPauseTaskAuth(row, e)
       errors.push(clean(e.message))
+      const actions = section === 'benefits' ? [path.includes('compensation') ? 'compensation' : path.includes('get-user-resource') ? 'gift' : 'campaign'] :
+        section === 'travel' ? ['arrival', 'depart'] : section === 'box' ? ['open'] :
+          path.endsWith('/summary') ? ['draw'] : path.endsWith('/heatmap') ? ['makeup'] : ['makeup', 'redeem']
+      for (const action of actions) failed.add(action)
       restricted = !!e.restricted
       stopped = wbTaskStop(e)
     }
@@ -71,7 +80,8 @@ async function wbTaskRewards(a, row, section, force) {
         const tier = t.tier ?? (t.days + 'd')
         const days = num(String(tier).replace(/d$/, ''))
         const state = clean(redemption['tier_' + days + 'd_status'] || redemption['tier_' + tier + '_status'] || t.status)
-        items.push({ type: 'tier', disabled: t.can_redeem === false || !wbTaskAllowed(t, 'voucher') || !wbTaskAllowed(redemption), days, tier: /^(7|14|28)d?$/.test(String(tier)) && (t.days == null || num(t.days) === days) ? tier : null, state, done: ['claimed', 'redeemed'].includes(state), credit: num(t.credit), energy: num(t.energy), cards: num(t.cards), chances: num(t.chances) })
+        items.push({ type: 'tier', disabled: t.can_redeem === false || !wbTaskAllowed(t, 'voucher') || !wbTaskAllowed(redemption), days, tier: /^(7|14|28)d?$/.test(String(tier)) && (t.days == null || num(t.days) === days) ? tier : null, state, done: ['claimed', 'redeemed'].includes(state),
+          voucherCost: num(t.voucher_cost), voucherBalance: num(t.voucher_balance), credit: num(t.credit), energy: num(t.energy), cards: num(t.cards), chances: num(t.chances) })
       }
     })
     await read(growth + 'heatmap', d => {
@@ -141,7 +151,9 @@ async function wbTaskRewards(a, row, section, force) {
     for (const i of items) delete i.action
   }
   const pending = (old.pending || []).filter(p => !wbRewardSettled(p, items))
-  sections[section] = { revision: await wbRandomHex(24), pending, restricted, stopped: !!stopped, blocked: !!stopped || (!items.length && !!errors.length), at: items.length ? Date.now() : old.at || 0, error: clean(errors.join(' · ')), items: !items.length && errors.length ? old.items || [] : items }
+  sections[section] = { revision: await wbRandomHex(24), loginAt: a.loginAt || 0, pending, restricted,
+    stopped: !!stopped, blocked: !!stopped || (!items.length && !!errors.length), at: items.length ? Date.now() : old.at || 0,
+    error: clean(errors.join(' · ')), failed: [...failed], items: !items.length && errors.length ? old.items || [] : items }
   wbRewardMarkPending(sections[section])
   await wbTaskSave(a, row)
 }

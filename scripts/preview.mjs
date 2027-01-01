@@ -10,7 +10,7 @@ const uiDir = join(root, 'sh.kettu', 'ui')
 const port = Number(process.env.PORT || 4183)
 // Opt in with npm run preview -- --fixture after build. Only the synthetic
 // test host runs. Reloading the browser keeps this process's in-memory store.
-const host = process.argv.includes('--fixture') ? await (await import('../test/panel-fixture.mjs')).panelFixture() : null
+const host = process.argv.includes('--fixture') ? await (await import('../test/panel-fixture.mjs')).panelFixture({ taskDemo: process.argv.includes('--tasks') }) : null
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' }
 const themes = JSON.parse(readFileSync(join(root, 'scripts', 'theme-tokens.json'), 'utf8'))
 const demoModels = JSON.parse(readFileSync(join(root, 'scripts', 'demo-models.json'), 'utf8'))
@@ -353,11 +353,12 @@ function installPreview(snapshot, themes) {
       // Retain a safe trace for checking UI events, without input fields or addresses.
       const { type, requestId, site, id, accountId, accountIds, section, force, includeTravel } = message
       window.__sent ||= []
-      window.__sent.push({ type, requestId, site, id, accountId, accountIds, section, force, includeTravel })
+      window.__sent.push({ type, requestId, site, id, accountId, accountIds, section, force, includeTravel, action: message.action })
       if (window.__fixture && this.view === 'panel') {
         fetch('/fixture', { method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ frame: window.__fixture, message }) }).then(r => r.json()).then(({ replies, copies }) => {
+          body: JSON.stringify({ frame: window.__fixture, message }) }).then(r => r.json()).then(({ replies, copies, writes, wakes }) => {
           window.__fixtureCopies = copies
+          window.__tasks = { writes, wakes }
           for (const reply of replies) listeners.forEach(fn => fn(reply))
           if (type === 'hello' && params.get('tab')) setTimeout(() => document.getElementById('tab-' + params.get('tab'))?.click(), 120)
         }).catch(() => listeners.forEach(fn => fn({ type: 'error', requestId, message: preview })))
@@ -385,6 +386,8 @@ function installPreview(snapshot, themes) {
           emit({ type: 'tasks.progress', data: { done, total, success: done - failed, failed, accountId: id } })
           if (done === total) snap(type)
         }, 500 * (index + 1)))
+      } else if (type === 'tasks.execute' || type === 'tasks.reward' || type === 'tasks.accept' || type === 'tasks.claim') {
+        emit({ type: 'error', message: preview })
       } else if (type === 'tasks.refresh') {
         const at = Date.now()
         for (const row of snapshot.tasks.accounts) {
@@ -615,7 +618,7 @@ const server = createServer(async (req, res) => {
       host.plugin.clock.now = Date.now()
       const replies = await host.dispatch(message, frame)
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ replies, copies: host.slots.copies }))
+      res.end(JSON.stringify({ replies, copies: host.slots.copies, writes: host.slots.writes, wakes: host.slots.wakes }))
     } catch { res.writeHead(400).end() }
     return
   }

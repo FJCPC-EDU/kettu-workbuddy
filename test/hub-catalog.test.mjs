@@ -179,6 +179,30 @@ test('reload with two selections and an empty WorkBuddy agent takes the longest 
   assert.ok(p.requests.filter(r => !r.open).every(r => r.url === 'https://copilot.tencent.com/v3/config' && r.init.redirect === 'manual'))
 })
 
+test('CN split chat lists keep their distinct members through projection, selection, registration and routing', async () => {
+  const other = { ...cn, id: 'second', uid: 'other-owner', access: 'second-access' }
+  const payload = { agents: [
+    { name: 'craft', models: ['auto', 'common', 'craft-1', 'craft-2'] },
+    { name: 'ask', models: ['Common', 'ask-1'] }, { name: 'plan', models: ['plan-1', 'denied'] },
+    { name: 'agent', models: ['default', 'shared'] }, { name: 'chat', models: ['shared', 'chat-1', 'voice', 'paid'] },
+    { name: 'InlineChat', models: ['inline-1'] }, { name: 'inline-chat', models: ['inline-1'] },
+    { name: 'CodeCompletion', models: ['hidden'] }, { name: 'CommitMessage', models: ['auxiliary'] },
+    { name: 'web-fetch', models: ['fetch-only'] }, { name: 'chat', disabled: true, models: ['private'] },
+  ], models: [{ id: 'denied', authorized: false }, { id: 'voice', type: 'audio' }, { id: 'orphan' }, { id: 'inline-1', supportsToolCall: true }],
+  modelTiers: [{ modelIds: ['paid'], tier: 'pro', accessMode: 'exclusive' }] }
+  const p = await boot(async (_, { headers }) => apiResponse(headers['X-User-Id'] === cn.uid
+    ? payload : { agents: { chat: { models: ['common', 'other'] } } }), [{ ...cn, tier: { paid: false } }, other], ['other', 'prior'])
+  const info = await snapshot(p)
+  assert.deepEqual(info.available.map(m => m.id), ['common', 'craft-1', 'craft-2', 'ask-1', 'plan-1', 'shared', 'chat-1', 'inline-1', 'other'])
+  assert.equal(info.available.find(m => m.id === 'inline-1').supportsToolCall, true)
+  assert.deepEqual(info.selected, ['other', 'prior'])
+  assert.deepEqual(ids(p), ['other'])
+  await p.sendFromPanel({ type: 'models.save', site: 'workbuddy', ids: null })
+  assert.equal(ids(p).length, 9)
+  assert.equal((await chat(p, 'chat-1')).status, 200)
+  assert.deepEqual(p.requests.filter(r => r.open).map(r => r.init.headers['X-User-Id']), [cn.uid])
+})
+
 test('longest other list when cli is empty, no metadata-only legacy IDs, media or denied models', async () => {
   const payload = {
     agents: { cli: { models: ['  '] }, short: { models: ['short'] }, disabled: { enabled: false, models: ['x', 'y', 'z'] },
