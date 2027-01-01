@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.29'
+const WB_VERSION = '0.5.30'
 const WB_USER_AGENT = 'kettu-workbuddy/' + WB_VERSION
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
@@ -206,7 +206,6 @@ function wbIsRestricted(status, payload) {
   if (status === 429) return false
   const code = String((payload && payload.code) !== undefined ? payload.code : '')
   const message = String((payload && (payload.msg || payload.message)) || '')
-  if (code === '11-128' || /(?:\b11-128\b|\bunapproved channel\b)/i.test(message)) return true
   if (/(?:\baccount (?:is |has been )?(?:restricted|blocked|suspended|banned)\b|账号(?:存在异常行为|受限|已被限制|已被封禁))/.test(message)) return true
   return code.trim() === '11140' && /\b(?:request illegal|unusual activity)\b/i.test(message)
 }

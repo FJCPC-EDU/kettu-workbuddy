@@ -331,7 +331,10 @@ function wbRouteRefusal(status, headers, text) {
     if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
     return null
   }
-  if (status === 403 || WB_REFUSED.test(text || '') || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) {
+  if (status === 400 && (wbChatErrorCode(env, text) === '11128' || WB_REFUSED.test(text || ''))) {
+    return { reason: 'channel-rejected', scope: 'request', safe: false }
+  }
+  if (status === 403 || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) {
     const wave = status === 403 && (String(code) === '11140' || /unusual activity|账号存在异常行为|已被限制/i.test(text))
     return { reason: 'restricted', until: 0, scope: 'account', safe: false, wave }
   }
@@ -786,7 +789,7 @@ async function wbChatRefused(account, model, refusal, answer) {
 }
 
 async function wbRouteBlock(account, model, refusal, kind) {
-  if (!refusal) return
+  if (!refusal || refusal.scope === 'request') return
   // Authentication state excludes revoked logins without editing user preferences.
   if (refusal.reason === 'revoked') {
     await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
@@ -891,6 +894,7 @@ const WB_ROUTE_REASON_LABELS = {
 }
 
 function wbRouteReasonLabel(reason) {
+  if (reason === 'channel-rejected') return '本次调用渠道被拒绝（11128），未重试'
   return WB_ROUTE_REASON_LABELS[String(reason || '')] || String(reason || '限制')
 }
 

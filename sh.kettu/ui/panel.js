@@ -1545,6 +1545,16 @@ function catalogueCheckText(check) {
     (check.httpStatus ? ' · HTTP ' + check.httpStatus : '') + (check.code ? ' · code ' + check.code : '') + ' · ' + fmtTime(check.at)
 }
 
+/** @param {{kind:string, model:string, at:number, httpStatus:number, tools:number} | null} chat */
+function chatCheckText(chat) {
+  if (!chat) return localText('聊天：保留记录中暂无本次登录的结果；目录成功不代表聊天通过',
+    'Chat: no retained result for this sign-in; a valid catalogue does not verify chat')
+  const result = chat.kind === 'delivered' ? localText('已交付', 'Delivered') : chat.kind === 'channel-rejected'
+    ? localText('本次调用渠道被拒绝 · 11128 · 未重试', 'Channel rejected for this request · 11128 · Not retried') : localText('失败', 'Failed')
+  return localText('最近聊天：', 'Last chat: ') + result + ' · ' + displayText(chat.model) + ' · HTTP ' + chat.httpStatus +
+    ' · ' + localText('工具 ', 'Tools ') + chat.tools + ' · ' + fmtTime(chat.at)
+}
+
 function renderAccountCard(a) {
   const intl = a.intl || a.site === 'workbuddy-ai'
   const pending = state.startingLogin?.accountId === a.id || [...state.logins.values()].some(l => l.accountId === a.id)
@@ -1590,6 +1600,7 @@ function renderAccountCard(a) {
     a.expiredReason && a.expired ? el('div', { class: 'hint', text: displayText(a.expiredReason) }) : null,
     a.catalogAuthFailure ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogAuthFailure) + localText(' · 请重新登录或在模型页重新验证', ' · Sign in again or recheck on Models') }) :
       a.catalogCheck ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogCheck) }) : null,
+    el('div', { class: 'hint account-chat-check', text: chatCheckText(a.lastChat) }),
     ...(a.routingBlocks || []).filter(b => b && (!b.model || !a.modelLimits?.some(r => r.blocked && r.model === b.model)))
       .map(b => el('div', { class: 'hint routing-block', text: [b.model, routeReason(b.reason),
         b.until && localText('恢复时间 ', 'Resumes ') + fmtTime(b.until)].filter(Boolean).join(' · ') })),
@@ -4132,6 +4143,7 @@ function liveRouteSection(row) {
 }
 
 function routeReason(reason) {
+  if (reason === 'channel-rejected') return localText('本次调用渠道被拒绝（11128），未重试', 'Channel rejected for this request (11128); not retried')
   const dispatch = {
     warming: ['新登录账号预热中', 'Sign-in warm-up'], 'same-session': ['沿用会话账号', 'Session affinity'],
     'model-fallback': ['模型备选', 'Model fallback'], 'realm-fallback': ['站点备选', 'Site fallback'],

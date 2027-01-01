@@ -403,6 +403,7 @@ function wbToolAccountsText(accounts) {
       const parts = [a.name + '（' + a.siteName + (a.enterprise ? '，企业' : '') + '）', wbAccountAuthLabel(a) || '登录正常']
       if (a.expiredReason) parts.push(a.expiredReason)
       if (a.catalogCheck) parts.push('目录核验 ' + a.catalogCheck.kind + ' · HTTP ' + a.catalogCheck.httpStatus + ' · ' + wbDay(a.catalogCheck.at) + ' ' + wbClock(a.catalogCheck.at))
+      parts.push(wbLastChatText(a.lastChat))
       if (!a.expired) parts.push(a.routingEnabled === false ? '未启用路由（仅签到/刷新/续签）' : '已启用路由')
       if (a.credits) parts.push('积分 ' + a.credits.total)
       if (a.streak) parts.push('连登 ' + a.streak.days + ' 天')
@@ -415,6 +416,7 @@ function wbToolAccountsText(accounts) {
 
 exports.accounts = async () => {
   const [rawAccounts, prefs, routingState] = await Promise.all([wbListAccounts(), wbLoadPrefs(), wbStoreGet('routing-state', {})])
+  await wbLivePublic(undefined, rawAccounts)
   const now = Date.now()
   const blockMap = wbRouteActiveBlocks(routingState, rawAccounts, now)
   const accounts = rawAccounts.map((a) => {
@@ -491,6 +493,7 @@ exports.status = async () => {
     lines.push('模型供应商 ' + p.name + '：' + stateText)
   }
   for (const a of snap.accounts) {
+    lines.push(a.name + ' · ' + wbLastChatText(a.lastChat))
     if (wbAccountAuthLabel(a)) lines.push(a.name + '：' + wbAccountAuthLabel(a) + (a.expiredReason ? ' · ' + a.expiredReason : ''))
     if (a.routingAutoDisabled) lines.push('路由自动停用 ' + a.name + '：登录已被 WorkBuddy 吊销，重新登录后自动恢复')
     else if (a.routingBlocks && a.routingBlocks.length) lines.push('路由冷却 ' + a.name + '：' + wbRouteBlocksText(a.routingBlocks, snap.now))

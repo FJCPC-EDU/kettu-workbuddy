@@ -58,7 +58,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.29',
+  version: '0.5.30',
   workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
@@ -148,6 +148,10 @@ const snapshot = {
 }
 
 // Synthetic route/cache examples, never a real account request.
+snapshot.accounts[0].catalogCheck = { kind: 'ok', httpStatus: 200, at: now - 5000 }
+snapshot.accounts[0].lastChat = { kind: 'delivered', model: 'deepseek-v4.1-flash', httpStatus: 200, tools: 0, at: now - 3200 }
+snapshot.accounts[3].catalogCheck = { kind: 'ok', httpStatus: 200, at: now - 5000 }
+snapshot.accounts[3].lastChat = { kind: 'channel-rejected', model: 'demo-vision', httpStatus: 400, tools: 12, at: now - 2000 }
 snapshot.settings.routing = { mode: 'smart', accounts: {
   wb_demo2: { enabled: false, order: 0, weight: 1 },
   wb_demo3: { enabled: false, autoDisabled: true, order: 1, weight: 2 },

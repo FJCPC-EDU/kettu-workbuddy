@@ -284,6 +284,7 @@ function wbPublicAccount(a, accounts = [a]) {
     chatAuthorized: wbChatCanAuthorize(a) && !wbAuthPaused(a),
     catalogAuthFailure: wbPublicAuthCheck(a.catalogAuthFailure || (catalogRefused ? a.catalogCheck : null)),
     catalogCheck: wbPublicAuthCheck(a.catalogCheck),
+    lastChat: wbLastChat(a),
     refreshCheck: wbPublicAuthCheck(a.refreshCheck),
     expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
       a.uncertainRefreshDigest ? WB_REFRESH_UNKNOWN :

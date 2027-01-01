@@ -40,6 +40,24 @@ function mount() {
   return { clock, host, document, data, get, send, snap, tab, last }
 }
 
+test('account cards keep catalogue, unknown chat, channel rejection and tool-free delivery distinct', () => {
+  const { data, snap, tab } = mount()
+  const panel = tab('accounts')
+  data.accounts[0].catalogCheck = { kind: 'ok', httpStatus: 200, at: now }
+  snap()
+  assert.match(text(panel), /目录核验：正常/)
+  assert.match(text(panel), /暂无本次登录的结果；目录成功不代表聊天通过/)
+  data.accounts[0].lastChat = { kind: 'channel-rejected', model: '<fixture>', httpStatus: 400, tools: 386, at: now }
+  snap()
+  assert.match(text(panel), /本次调用渠道被拒绝 · 11128 · 未重试.*HTTP 400.*工具 386/)
+  assert.equal(panel.querySelector('fixture'), null)
+  assert.equal(data.accounts[0].routingEnabled, true)
+  data.accounts[0].lastChat = { kind: 'delivered', model: 'fixture', httpStatus: 200, tools: 0, at: now }
+  snap()
+  assert.match(text(panel), /最近聊天：已交付.*HTTP 200.*工具 0/)
+  assert.doesNotMatch(text(panel), /11128/)
+})
+
 test('routing keeps fixed steps separate and sends only the current draft for a read-only preview', () => {
   const { get, data, host, last, tab, send, snap } = mount()
   const panel = tab('routing')
