@@ -573,10 +573,15 @@ function hourOfNow(data) {
 
 // ---- rendering: header -------------------------------------------------------
 
+function chatAvailable(a) {
+  return typeof a.chatAvailable === 'boolean' ? a.chatAvailable :
+    !a.expired && !a.authPaused && a.chatAuthorized !== false && a.routingEnabled !== false
+}
+
 function renderHead(data) {
   const total = data ? data.accounts.length : 0
   const alive = data ? data.accounts.filter((a) => !a.expired).length : 0
-  const routable = data ? data.accounts.filter((a) => !a.expired && a.routingEnabled).length : 0
+  const routable = data ? data.accounts.filter(chatAvailable).length : 0
   const running = data && data.live ? data.live.running : 0
   const forwardOn = !!(data && data.forward && data.forward.running)
   let dotCls = ''
@@ -715,7 +720,7 @@ function renderKpis(data) {
   const accounts = data.accounts || []
   const alive = accounts.filter((a) => !a.expired).length
   const blocked = accounts.length - alive
-  const routable = accounts.filter((a) => !a.expired && a.routingEnabled).length
+  const routable = accounts.filter(chatAvailable).length
   const idle = Math.max(0, alive - routable)
   const forward = data.forward || {}
   const ok = num(live.done) || 0
@@ -1086,7 +1091,7 @@ function render() {
   const data = state.data
   const zh = lang()
   // The header's updated clock is patched in place, so the header only rebuilds on status changes.
-  const headSig = [zh, data ? data.accounts.length : -1, data ? data.accounts.filter((a) => !a.expired).length : -1, data ? data.accounts.filter((a) => !a.expired && a.routingEnabled).length : -1, data && data.forward ? !!data.forward.running : false, data && data.live ? data.live.running : -1, state.pollInFlight].join('|')
+  const headSig = [zh, data ? data.accounts.length : -1, data ? data.accounts.filter((a) => !a.expired).length : -1, data ? data.accounts.filter(chatAvailable).length : -1, data && data.forward ? !!data.forward.running : false, data && data.live ? data.live.running : -1, state.pollInFlight].join('|')
   syncSection('head', headSig, () => renderHead(data))
   const updatedNode = view.mounts.head && view.mounts.head.node.querySelector('.lu-updated')
   if (updatedNode) updatedNode.textContent = state.now ? clockOf(state.now) : t('footNever')
@@ -1108,7 +1113,7 @@ function render() {
   const limitSig = [zh, num(data.liveLimit) || 200, state.limitSaving].join('|')
   syncSection('limit', limitSig, () => renderLimit(data))
 
-  const kpiSig = [zh, live.calls, live.done, live.failed, live.running, live.tokens && live.tokens.prompt, live.tokens && live.tokens.completion, live.tokens && live.tokens.total, live.tokens && live.tokens.cached, data.accounts.length, data.accounts.filter((a) => !a.expired).length, data.accounts.filter((a) => !a.expired && a.routingEnabled).length, data.forward ? data.forward.running + ':' + data.forward.port : ''].join('|')
+  const kpiSig = [zh, live.calls, live.done, live.failed, live.running, live.tokens && live.tokens.prompt, live.tokens && live.tokens.completion, live.tokens && live.tokens.total, live.tokens && live.tokens.cached, data.accounts.length, data.accounts.filter((a) => !a.expired).length, data.accounts.filter(chatAvailable).length, data.forward ? data.forward.running + ':' + data.forward.port : ''].join('|')
   syncSection('kpis', kpiSig, () => renderKpis(data))
 
   const usageSig = [zh, state.rankBy, data.rows ? data.rows.length : 0, listSig(state.rankBy === 'model' ? data.byModel : data.byAccount)].join('|')

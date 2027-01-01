@@ -62,7 +62,7 @@ function wbCatalogId(value, account) {
 }
 
 function wbChatModelId(id, d) {
-  if (/^(?:lite|wb-lite|auto|fast-model|balanced-model|primary-model|deep-model|quick-answer|hy-image-3\.5|kling-video-v3|workbuddy-tts|workbuddy-transcribe|bge-m3)$/i.test(id) ||
+  if (/^(?:lite|wb-lite|auto|default|fast-model|balanced-model|primary-model|deep-model|quick-answer|hy-image-3\.5|kling-video-v3|workbuddy-tts|workbuddy-transcribe|bge-m3)$/i.test(id) ||
       /^(?:codewise-|completion-|default-)|-(?:image-alpha(?:-edit)?|taco-completion)$/i.test(id)) return false
   if (d?.imageGeneration || d?.videoGeneration || d?.supportsChat === false ||
       /^(?:image|video|embedding|tts|asr|audio|speech)$/i.test(d?.type || d?.kind || '')) return false
@@ -143,7 +143,9 @@ function wbProductConfig(payload, options = {}) {
   const lists = roots.flatMap(root => [root.allowedModelIds, root.allowedModels]).filter(Array.isArray)
   const permitted = id => !restricted && !denied.has(id.toLowerCase()) && lists.every(list => list.includes(id))
   const active = id => permitted(id) && wbChatModelId(id, details.get(id.toLowerCase()))
-  let best, hasList = false, hasAgents = false, hadIds = false, malformed = '', nonChat = false
+  let best, hasList = false, hasAgents = false, hadIds = false, malformed = ''
+  let groups = 0, references = 0
+  const conversations = new Map(), distinct = new Set(), nonChat = new Set()
   for (const root of roots) {
     const agents = root.agents
     if (agents === undefined) continue
@@ -151,15 +153,17 @@ function wbProductConfig(payload, options = {}) {
     if (!agents || typeof agents !== 'object') { malformed = path + ' 为' + wbCatalogType(agents); continue }
     hasAgents = true
     const pairs = Array.isArray(agents) ? agents.map(a => [a?.name, a]) : Object.entries(agents)
+    groups += pairs.length
     for (const [name, entry] of pairs) {
       if (!Array.isArray(entry?.models)) { malformed = path + ' 中 models 为' + wbCatalogType(entry?.models); continue }
+      references += entry.models.length
       hasList = true
       if (entry.models.length && !entry.models.some(id => typeof id === 'string' && id.trim())) malformed = path + ' 中 models 缺少字符串 ID'
       if (!wbCatalogAllowed(entry, account)) {
         hadIds = true
         for (const raw of entry.models) {
           const id = wbCatalogId(raw, account)
-          if (id) denied.add(id.toLowerCase())
+          if (id) { distinct.add(id.toLowerCase()); denied.add(id.toLowerCase()) }
         }
         continue
       }
@@ -169,18 +173,28 @@ function wbProductConfig(payload, options = {}) {
         if (!id) continue
         hadIds = true
         const key = id.toLowerCase()
+        distinct.add(key)
         if (!permitted(id) || seen.has(key)) continue
-        if (!wbChatModelId(id, details.get(key))) { nonChat = true; continue }
+        if (!wbChatModelId(id, details.get(key))) { nonChat.add(key); continue }
         seen.add(key)
         models.push(id)
       }
+      const group = String(name || '').trim().toLowerCase()
+      // CN without a cli picker splits chat membership across conversation modes.
+      // Completion, commit and web helpers cannot grant a chat model on their own.
+      if (account.site === 'workbuddy') {
+        if (/^(?:craft|ask|plan|agent|chat|inline-?chat|workbuddy)$/.test(group)) {
+          for (const id of models) if (!conversations.has(id.toLowerCase())) conversations.set(id.toLowerCase(), id)
+        } else if (/^(?:codecompletion.*|commitmessage|remoteagentproxy|terminal|web-fetch)$/.test(group)) continue
+      }
       if (!models.length) continue
       // 'cli' is just the historical JSON key for the picker's membership.
-      const cli = String(name || '').trim().toLowerCase() === 'cli'
+      const cli = group === 'cli'
       if (!best || (cli && !best.cli) || (cli === best.cli && models.length > best.models.length)) best = { name, cli, models }
     }
   }
-  const ids = (best?.models || []).filter(permitted)
+  const members = !best?.cli && conversations.size ? [...conversations.values()] : best?.models || []
+  const ids = members.filter(permitted)
   // An enterprise config may contain switches alone (magpie plugins #2915).
   // Only its separate, authenticated console list can establish membership.
   const consoleOnly = account.site === 'workbuddy' && !hasAgents && !malformed && !!account.enterpriseId &&
@@ -206,7 +220,7 @@ function wbProductConfig(payload, options = {}) {
     if (restricted) reason = '账号无目录权限'
     else if (malformed && !hadIds) reason = '无法识别模型目录结构，' + malformed
     else if (!hasAgents) reason = '无法识别模型目录结构，缺少 agents，data 为' + wbCatalogType(payload?.data)
-    else if (nonChat) reason = '仅返回媒体服务或虚拟别名，聊天模型列表为空'
+    else if (nonChat.size) reason = '仅返回媒体服务或虚拟别名，聊天模型列表为空'
     else if (hadIds) reason = '没有符合权限或有效期的聊天模型'
     else reason = '聊天模型列表为空'
   }
@@ -216,6 +230,7 @@ function wbProductConfig(payload, options = {}) {
   for (const key of details.keys()) if (!ids.some(id => id.toLowerCase() === key)) denied.add(key)
   return {
     [WB_NORMALIZED_CONFIG]: true,
+    counts: { groups, references, distinct: distinct.size, nonChat: nonChat.size },
     policy: { closed: consoleOnly || restricted || !!lists.length || (hasAgents && !ids.length), denied: [...denied] },
     agent: consoleOnly || hasList || restricted || denied.size || lists.length
       ? { name: best?.name, models: ids } : undefined,

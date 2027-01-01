@@ -17,21 +17,29 @@ const catalogFetch = async (url) => {
   return apiResponse({})
 }
 
-test('provider catalogue challenge cannot spend rotating tokens across accounts', async () => {
-  const accounts = [makeAccount(), makeAccount({ id: 'second', uid: 'second' })]
-  let reads = 0, renewals = 0
-  const plugin = loadPlugin({ storage: storageWithAccounts(accounts), fetch: async url => {
+test('provider catalogue challenges recover each account through its own refresh at most once', async () => {
+  const accounts = [makeAccount({ refresh: 'fixture-refresh-first' }), makeAccount({ id: 'second', uid: 'second', refresh: 'fixture-refresh-second' })]
+  let reads = 0
+  const renewals = []
+  const plugin = loadPlugin({ storage: storageWithAccounts(accounts), fetch: async (url, init) => {
     if (pathOf(url) === '/v3/config') {
       reads++
       return { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, body: '{}' }
     }
-    if (url.endsWith('/auth/token/refresh')) renewals++
+    if (url.endsWith('/auth/token/refresh')) {
+      renewals.push(init.headers['X-Refresh-Token'])
+      return apiResponse({ accessToken: 'fixture-' + renewals.length, expiresIn: 3600 })
+    }
     return apiResponse({})
   } })
   await plugin.waitFor(() => plugin.providers.has('cn'))
-  assert.equal(renewals, 0)
-  assert.equal(reads, 2)
-  for (const a of accounts) assert.equal(plugin.store.get('account:' + a.id).authPauseUntil, undefined)
+  assert.deepEqual(renewals, accounts.map(a => a.refresh))
+  assert.equal(reads, 4)
+  for (const a of accounts) {
+    assert.ok(plugin.store.get('account:' + a.id).authPauseUntil > plugin.clock.now)
+    assert.equal(plugin.store.get('account:' + a.id).expired, false)
+    assert.equal(plugin.store.get('account:' + a.id).authFailed401, true)
+  }
 })
 
 test('install time: with no account the providers are injected with a placeholder model', async () => {

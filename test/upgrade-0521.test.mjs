@@ -98,7 +98,7 @@ for (const [reason, previous, name] of [
     assert.equal(s.relay.origin, origin)
     assert.doesNotMatch(JSON.stringify(s), /fixture-path|CodeBuddy/)
     storage = Object.fromEntries(p.store)
-    assert.equal(storage['boot-version'], '0.5.26')
+    assert.equal(storage['boot-version'], '0.5.31')
   }
 })
 
@@ -169,6 +169,8 @@ test('0.5.20 upgrade: valid retained browser grant stays separate from stale pro
   assert.ok(p.requests.every(r => r.init.headers.Authorization === 'Bearer ' + browser.access && r.init.headers['X-User-Id'] === browser.uid))
   assert.doesNotMatch(JSON.stringify(p.requests), /synthetic-private-(old|agent|proof)/)
   assert.deepEqual(p.opened, [])
-  assert.deepEqual(p.store.get('account:wb_old'), browser)
+  const { catalogCheck, ...savedBrowser } = p.store.get('account:wb_old')
+  assert.deepEqual(savedBrowser, JSON.parse(JSON.stringify(browser)))
+  assert.equal(catalogCheck.kind, 'ok')
   unchanged(p, before)
 })

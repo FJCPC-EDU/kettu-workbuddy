@@ -138,7 +138,7 @@ for (const same of [true, false]) test('non-revocation failures stop at ' + (sam
   assert.equal(p.store.get('prefs').routing?.accounts?.[account.id], undefined)
 })
 
-test('explicit invalidation, subject mismatch and revocation are terminal, only revocation disables routing', async () => {
+test('explicit invalidation, subject mismatch and revocation are terminal without editing routing switches', async () => {
   for (const [answer, revoked] of [
     [apiError(401, { error: 'invalid_grant' }), false],
     [apiError(400, { code: 12153, msg: 'session expired' }), false],
@@ -152,7 +152,7 @@ test('explicit invalidation, subject mismatch and revocation are terminal, only 
     assert.equal(row(p).expired, true)
     assert.equal(row(p).access, account.access)
     assert.equal(row(p).uncertainRefreshDigest, undefined)
-    assert.equal(!!p.store.get('prefs').routing?.accounts?.[account.id]?.autoDisabled, revoked)
+    assert.equal(p.store.get('prefs').routing?.accounts?.[account.id], undefined)
     await p.wbAutoRenewNear(now)
     assert.equal(p.requests.length, 1)
   }

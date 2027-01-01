@@ -354,7 +354,7 @@ function wbUpstreamError(status, headers, text) {
     answer.headers['x-ratelimit-reset'] = String(Math.ceil(reset / 1000))
     answer.headers['x-ratelimit-reset-at'] = new Date(Math.ceil(reset / 1000) * 1000).toISOString().replace('.000Z', 'Z')
   }
-  if (!html && wbInvalidBearer(headers)) answer.headers['www-authenticate'] = 'Bearer error="invalid_token"'
+  if (!html && refusal?.reason !== 'channel-rejected' && wbInvalidBearer(headers)) answer.headers['www-authenticate'] = 'Bearer error="invalid_token"'
   return answer
 }
 
@@ -1186,7 +1186,7 @@ function wbStreamError(state, chunk) {
   const code = wbChatErrorCode(chunk)
   const reported = Number(chunk?.error?.status || chunk?.status)
   const status = reported >= 400 && reported < 600 ? reported : ['429', '6004', '14017', '14018'].includes(code) ? 429
-    : code === '11140' ? 403 : code === '12153' || wbRevokedResponse({}, JSON.stringify(chunk)) ? 401 : 502
+    : code === '11128' ? 400 : code === '11140' ? 403 : code === '12153' || wbRevokedResponse({}, JSON.stringify(chunk)) ? 401 : 502
   if (status >= 400 && status < 500) {
     const retry = chunk.retry_after ?? chunk.error?.retry_after
     const headers = Number.isSafeInteger(retry) && retry > 0 ? { 'retry-after': String(retry) } : {}
@@ -1201,8 +1201,9 @@ async function wbStreamRefusal(refusal, account, model, live) {
   if (!refusal) return
   if (refusal.scope !== 'request') await wbRouteBlock(account, model, refusal).catch(() => {})
   const routing = live?.routing
-  if (routing?.attempts?.length) {
-    const attempts = routing.attempts.slice()
+  if (routing) {
+    const attempts = (routing.attempts || []).slice()
+    if (!attempts.length) attempts.push({ account: account.name || account.id, status: 200, durationMs: wbLiveElapsedMs(live) })
     const last = attempts.length - 1
     attempts[last] = { ...attempts[last], reason: refusal.reason, until: refusal.until }
     wbLiveUpdate(live, { routing: { ...routing, attempts } }, account)
@@ -1708,8 +1709,10 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
 function wbModelListRow(id, name, kind, extra) {
   const row = { id: id, object: 'model', created: 0, owned_by: 'workbuddy', type: kind || 'chat', capabilities: [kind || 'chat'] }
   if (name) row.display_name = name
-  if (extra && extra.contextWindow > 0) row.context_window = extra.contextWindow
-  if (extra && extra.maxOutputTokens > 0) row.max_output_tokens = extra.maxOutputTokens
+  if (Number.isFinite(extra?.contextWindow) && extra.contextWindow > 0) {
+    row.context_window = row.context_length = row.maxInputTokens = extra.contextWindow
+  }
+  if (Number.isFinite(extra?.maxOutputTokens) && extra.maxOutputTokens > 0) row.max_output_tokens = row.maxOutputTokens = extra.maxOutputTokens
   return row
 }
 

@@ -7,6 +7,7 @@
 let wbJob = null // the running job, or the last one started in this script instance
 let wbJobPromise = null
 let wbJobLocked = false
+/** @type {Promise<unknown> | null} */
 let wbBootJobPending = null
 let wbJobCleanupPending = null
 let wbJobCleanupTask = null
@@ -343,8 +344,17 @@ async function wbAutoRefreshAccounts(opts) {
   return task
 }
 
+/**
+ * @typedef {{authChanged?:boolean, stopped?:boolean, taskPauseUntil?:number, taskPauseKind?:string, redirect?:boolean,
+ *   restricted?:boolean, signInGone?:boolean, status?:number, code?:number|string}} WBTaskFailure
+ * @param {unknown} e
+ * @returns {e is WBTaskFailure}
+ */
 function wbTaskStop(e) {
-  return e.authChanged || e.stopped || !!e.taskPauseUntil || e.redirect || e.restricted || e.signInGone || [401, 403, 429].includes(e.status) || Number(e.code) === 12153
+  if (!e || typeof e !== 'object') return false
+  const failure = /** @type {WBTaskFailure} */ (e)
+  return !!(failure.authChanged || failure.stopped || failure.taskPauseUntil || failure.redirect || failure.restricted ||
+    failure.signInGone || [401, 403, 429].includes(failure.status || 0) || Number(failure.code) === 12153)
 }
 
 // Called inside the account lock. Persist the attempt before network I/O, including on restart.
@@ -378,8 +388,13 @@ async function wbAutomaticTasks(account, day, slot) {
     notes.push(...await wbScheduledRewards(account, day, travelOnly))
   } catch (e) {
     if (wbTaskStop(e)) {
+      if (e.authChanged) throw e
       const latest = await wbStoreGet(key, {}, true)
-      latest.pauseUntil = latest.pauseUntil > Date.now() ? latest.pauseUntil : e.taskPauseUntil || Date.now() + WB_TASK_PAUSE_MS
+      if (!(latest.pauseUntil > Date.now())) {
+        latest.pauseUntil = e.taskPauseUntil || Date.now() + WB_TASK_PAUSE_MS
+        latest.pauseKind = e.signInGone ? 'auth' : e.taskPauseKind || 'cooldown'
+        if (e.signInGone) latest.pauseLoginAt = account.loginAt || 0
+      }
       if (e.restricted) latest.restrictedDay = day
       await wbTaskSave(account, latest)
       throw e
@@ -601,6 +616,7 @@ async function wbBootJob() {
     job.message = '插件重载或 Kettu 退出时任务被中断'
     await wbSaveJob(job)
   }
+  for (const account of await wbListAccounts()) await wbResumeLoginTasks(account)
   return job
 }
 
@@ -610,7 +626,7 @@ let wbStatusLast = { set: false, text: null }
 async function wbUpdateStatus(snapshot) {
   try {
     const snap = snapshot || (await wbBuildSnapshot())
-    const alive = snap.accounts.filter((a) => !a.expired).length
+    const alive = snap.accounts.filter(wbPublicChatAvailable).length
     let text = null
     if (!snap.accounts.length) text = null
     else if (snap.busy && snap.job) text = '正在执行：' + (snap.job.kind === 'checkin' ? '签到' : '刷新') + ' ' + snap.job.progress.done + '/' + snap.job.progress.total

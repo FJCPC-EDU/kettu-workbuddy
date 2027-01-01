@@ -200,6 +200,16 @@ function wbCanAuthorize(a) {
   return wbAccessValid(a) || wbRefreshable(a)
 }
 
+// Catalogue authentication is independent of token expiry and business tasks.
+// Recognize 0.5.27's existing per-login records immediately after upgrade.
+function wbCatalogAuthBlocked(a) {
+  return !!a && (!!a.catalogAuthFailure || ['unauthorized', 'verification', 'denied', 'challenge'].includes(a.catalogCheck?.kind))
+}
+
+function wbChatCanAuthorize(a) {
+  return wbCanAuthorize(a) && !wbCatalogAuthBlocked(a)
+}
+
 function wbDisplayName(a, accounts) {
   if (!wbWorkBuddyGrant(a) && a.source && !wbIsKeyAccount(a)) return 'WorkBuddy · ' + wbTail(a.uid || a.id, 6)
   return wbScrubText(wbLiveRedact(a.name || 'WorkBuddy', accounts || wbLiveAccountsCache || [a]), a)
@@ -347,6 +357,28 @@ async function wbPauseAccountAuth(account, kind, detail, retryAt) {
 
 const wbExpiring = new Map()
 
+// Fixed categories only: no upstream text, identity or grant is persisted here.
+// The credential comparison makes late responses harmless after renewal/re-login.
+const WB_AUTH_CHECK_KINDS = ['ok', 'empty', 'revoked', 'unusable', 'challenge', 'unauthorized', 'verification', 'denied', 'server', 'business', 'format', 'network', 'failed']
+async function wbSaveAuthCheck(account, source, kind, status, code, at = Date.now()) {
+  if (!WB_AUTH_CHECK_KINDS.includes(kind) || !['catalog', 'refresh'].includes(source)) return false
+  return wbUpdateAccount(account.id, latest => {
+    const key = source === 'catalog' ? 'catalogCheck' : 'refreshCheck'
+    if (!wbSameCredentials(account, latest) || latest[key]?.at > at ||
+        latest.expired && !['revoked', 'unusable'].includes(kind)) return false
+    if (source === 'catalog') {
+      const denied = ['unauthorized', 'verification', 'denied', 'challenge'].includes(kind)
+      const previous = latest.catalogAuthFailure || (wbCatalogAuthBlocked(latest) ? latest.catalogCheck : null)
+      if (kind === 'ok' && previous && at <= previous.at) return false
+      if (denied) latest.catalogAuthFailure = { kind, at, httpStatus: status, code: Number.isSafeInteger(code) ? code : 0 }
+      else if (kind === 'ok') delete latest.catalogAuthFailure
+      else if (previous) latest.catalogAuthFailure = previous
+    }
+    latest[key] = { kind, at, httpStatus: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0,
+      code: Number.isSafeInteger(code) ? code : 0 }
+  })
+}
+
 async function wbMarkExpired(account, reason) {
   if (!wbWorkBuddyGrant(account)) return
   const key = wbLoginKey(account)
@@ -373,11 +405,7 @@ async function wbMarkExpiredOnce(account, reason) {
       current.updatedAt = Date.now()
     })
     if (!latest) return
-    // A sign-in revoked upstream (invalid_grant / refresh token revoked / 12153 revoked) also
-    // switches the account's chat routing off persistently, so it is not retried every request.
-    if (wbRevokedReason(String(reason || '') + ' ' + String(latest.lastError || ''))) {
-      await wbRouteSetAutoDisabled(latest.id, true, latest.expiredReason || reason || 'revoked', latest).catch(() => {})
-    }
+    // expired excludes this login from routing. User switches remain preferences.
     if (notify) await wbNotify('WorkBuddy 账号已过期', wbScrubText(
       (latest.name || latest.id) + '（' + wbSite(latest.site).nameZh + '，插件 ' + WB_VERSION + '）：' + latest.expiredReason, latest),
       'kettu-workbuddy-expired-' + latest.id)
@@ -454,7 +482,10 @@ async function wbEnsureFresh(account, opts) {
         }
         Object.assign(latest, merged, { source: 'workbuddy', expired: false, lastError: '', updatedAt: Date.now() })
         latest.credentialRevision = (Number(latest.credentialRevision) || 0) + 1
-        for (const key of [...WB_RENEWAL_FIELDS, 'expiredReason', 'expiredAt', 'expiredNotifiedAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt']) delete latest[key]
+        // A renewed token still needs its own successful catalogue verification.
+        if (wbCatalogAuthBlocked(latest) && !latest.catalogAuthFailure) latest.catalogAuthFailure = latest.catalogCheck
+        for (const key of [...WB_RENEWAL_FIELDS, 'expiredReason', 'expiredAt', 'expiredNotifiedAt', 'authPauseUntil', 'authPauseReason', 'authPauseAt', 'catalogCheck']) delete latest[key]
+        latest.refreshCheck = { kind: 'ok', at: Date.now(), httpStatus: 200, code: 0 }
       })
       if (!next) throw wbErr('账号已移除或无法保存续期结果', { status: 502, accountWriteFailed: true })
       return next
@@ -464,6 +495,8 @@ async function wbEnsureFresh(account, opts) {
       if (wbAccessValid(latestNow) && !wbSameCredentials(latestNow, current)) return latestNow
       if (latestNow.expired) return failExpired(latestNow)
       if (!digest) throw wbErr('无法保存续期记录，未提交续期', { status: 503, notSent: true, renewalFailed: true })
+      await wbSaveAuthCheck(current, 'refresh', e.revoked ? 'revoked' : e.unusable || e.identityMismatch ? 'unusable' :
+        e.network ? 'network' : e.status >= 500 ? 'server' : 'failed', e.status, e.code)
       if (e.revoked) {
         await wbMarkExpired(current, '登录已被 WorkBuddy 撤销，请重新登录')
         throw wbErr('WorkBuddy 拒绝了续期令牌，请重新登录', { signInGone: true, status: 401 })
@@ -759,7 +792,7 @@ async function wbLoginPoll(login, job) {
     // Replace the entire grant, without carrying a proof, pause, or renewal
     // schedule over from the old login. Keep account preferences and history.
     for (const field of [...WB_RENEWAL_FIELDS, 'credentialRevision', 'refreshRevocationConfirmed', 'identity', 'kind', 'deviceToken', 'device_token', 'deviceTokenExpiresAt', 'device_token_expires_at',
-      'expiredReason', 'expiredAt', 'expiredNotifiedAt', 'authPauseUntil', 'authPauseReason',
+      'expiredReason', 'expiredAt', 'expiredNotifiedAt', 'catalogCheck', 'catalogAuthFailure', 'refreshCheck', 'authPauseUntil', 'authPauseReason',
       'authPauseAt', 'heartbeatStopped', 'sessionState', 'nextHeartbeatAt', 'heartbeatFailures', 'lastHeartbeatAt',
       'heartbeatInterval', 'sessionReportedFp', 'sessionReportedAt', 'loginWarmupUntil', 'loginStaggerMs']) delete next[field]
     if (existing?.uncertainRefreshDigest && existing.access === next.access && existing.refresh === next.refresh) {
@@ -814,6 +847,7 @@ async function wbLoginPollSafe(login) {
     if (!current || current.state !== login.state || current.site !== login.site || current.createdAt !== login.createdAt) return { status: 'gone' }
     const result = await wbLoginPoll(current, job)
     if (result.status === 'done') {
+      await wbResumeLoginTasks(result.account, true).catch(() => console.error('任务暂停状态核对失败'))
       if (!wbSameLogin(result.account, await wbLoadAccount(result.account.id, true))) return { status: 'gone' }
       result.refresh = await wbRefreshLogin(result.account)
       const stored = await wbLoadAccount(result.account.id, true)
@@ -898,8 +932,8 @@ function wbModelChallengeAllowed(env, account) {
   })
 }
 
-// Only a required chat preflight can renew a challenged catalogue read.
-// Background catalogue sync and tasks must not spend a whole pool's grants.
+// A confirmed catalogue bearer challenge may renew this login once.
+// This never replays a chat, task or an ambiguous gateway refusal.
 async function wbRequest(account, method, path, options = {}) {
   const site = wbSite(account.site)
   const base = options.base || site.endpoint
@@ -927,7 +961,14 @@ async function wbRequest(account, method, path, options = {}) {
     wbAttachDeviceToken(headers, a)
     const init = { method, headers, timeoutMs: options.timeoutMs || 30000 }
     if (options.body !== undefined) init.body = JSON.stringify(options.body)
-    const res = await wbHttp(base + path, init, a, taskDay)
+    let res
+    const checkAt = Math.max(Date.now(), wbCatalogAuthBlocked(a) ? (a.catalogAuthFailure?.at || a.catalogCheck?.at || 0) + 1 : 0)
+    try {
+      res = await wbHttp(base + path, init, a, taskDay)
+    } catch (e) {
+      if (productConfig && e.network) await wbSaveAuthCheck(a, 'catalog', 'network', e.status, e.code, checkAt)
+      throw e
+    }
     const doc = productConfig ? wbCatalogDocument(res) : null
     const env = doc ? doc.env || {} : wbParseEnvelope(res)
     const topCode = wbResponseCode(env)
@@ -935,21 +976,28 @@ async function wbRequest(account, method, path, options = {}) {
       .find(value => value && value !== '0') || topCode : topCode
     const code = /^-?\d{1,8}$/.test(business) ? Number(business) : 0
     const status = res.status
-    const revoked = status < 500 && (status === 401 || !doc?.reason) && (
-      wbRevokedResponse(res.headers, doc?.body || res.body) ||
-      (catalog && status === 401 && env.data && wbRevokedResponse(res.headers, JSON.stringify(env.data))))
+    const revoked = status < 500 && wbRevokedResponse(res.headers, doc?.body || res.body)
     const verification = wbVerificationError(env) || (catalog && env.data && wbVerificationError(env.data))
     // The official AuthenticationHttpInterceptor recognizes a JSON 401.
     // A bare gateway status, HTML, device check or explicit hold is final.
-    const challenge = productConfig && options.chatCatalog && !site.ai && attempt === 0 && status === 401 &&
+    const bearerChallenge = productConfig && !site.ai && status === 401 &&
       !revoked && wbModelChallengeAllowed(env, a) &&
       !wbRouteHeader(res.headers, 'retry-after') && !wbGatewayHtml(res.headers, res.body) &&
       (wbInvalidBearer(res.headers) || (env.code === 401 && !wbRouteHeader(res.headers, 'www-authenticate')))
+    const challenge = bearerChallenge && attempt === 0
     if (catalog) {
       const latest = await wbLoadAccount(a.id, true)
       // A parallel renewal may have finished while the old GET was in flight.
       if (challenge && wbRecoveredAccess(a, latest) && latest.credentialRevision > (a.credentialRevision || 0)) continue
       if (!wbSameCredentials(a, latest) || !wbAccessValid(latest)) throw wbErr('WorkBuddy 授权已变化，请重新读取目录', { status: 409, authChanged: true })
+    }
+    if (productConfig) {
+      const failed = business && business !== '0' || env.error || env.success === false || env.ok === false ||
+        env.data?.error || env.data?.success === false || env.data?.ok === false
+      const kind = revoked ? 'revoked' : bearerChallenge ? 'challenge' : verification ? 'verification' :
+        status === 401 ? 'unauthorized' : status === 403 ? 'denied' : status >= 500 ? 'server' :
+        status < 200 || status >= 300 || failed ? 'business' : doc.reason ? 'format' : 'ok'
+      if (kind !== 'ok') await wbSaveAuthCheck(a, 'catalog', kind, status, code, checkAt)
     }
     if (revoked) {
       const reason = /invalid_grant/i.test(res.body) ? 'invalid_grant' : '登录已被 WorkBuddy 撤销'
@@ -964,7 +1012,12 @@ async function wbRequest(account, method, path, options = {}) {
       const fresh = await wbEnsureFresh(a, { force: true })
       if (wbRecoveredAccess(a, fresh)) continue
     }
-    if (taskDay && status < 500 && (WB_CHECKIN_BLOCKED.test(reason) || code === 11140)) {
+    if (bearerChallenge) {
+      await wbRejectAccess(a)
+      if (!wbRefreshable(a)) return failExpired(a)
+      await wbPauseAccountAuth(a, 'invalid_token', '目录拒绝访问令牌，等待续期核验', wbRetryAfterAt(res.headers))
+    }
+    if (taskDay && status < 500 && (WB_CHECKIN_BLOCKED.test(reason) || code === 11140 || wbIsRestricted(status, env))) {
       return wbTaskRefusal(a, wbErr('任务被安全检查拦截', { status, code, blocked: true, restricted: true, retryAt: wbRetryAfterAt(res.headers) }))
     }
     if (status === 401 || code === 12153 || (verification && (status >= 400 || code || env.error))) {
@@ -1004,6 +1057,7 @@ async function wbRequest(account, method, path, options = {}) {
       if (!site.ai && cfg.agent?.models.length) cfg.grant = await wbChatCatalogGrant(a)
       cfg.httpStatus = status
       cfg.businessCode = business
+      await wbSaveAuthCheck(a, 'catalog', cfg.agent?.models.length ? 'ok' : cfg.reason === '聊天模型列表为空' ? 'empty' : 'format', status, code, checkAt)
       return cfg
     }
     // Check ownership before unwrapping the enterprise console's data array.

@@ -78,6 +78,11 @@ function wbChatContent(body, messagesApi) {
   for (const m of body.messages) {
     const roles = messagesApi ? ['user', 'assistant'] : ['user', 'assistant', 'system', 'developer', 'tool']
     if (!roles.includes(m?.role)) wbInvalidContent('Invalid message role')
+    if (Object.prototype.hasOwnProperty.call(m, 'token_count')) {
+      if (typeof m.token_count !== 'number' || !Number.isFinite(m.token_count) || m.token_count < 0) wbInvalidContent('Invalid token_count')
+      // Hermes' local hint is neither an upstream field nor trusted usage.
+      delete m.token_count
+    }
     images = wbCheckImages(m.content, m.role === 'user' || m.role === 'tool') || images
     if (messagesApi) {
       if (pending.size && m.role !== 'user') wbInvalidContent('Missing tool results')

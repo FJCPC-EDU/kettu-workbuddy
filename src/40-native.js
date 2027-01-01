@@ -27,11 +27,8 @@
 'use strict'
 
 const WB_NATIVE_REQ_TIMEOUT_MS = 8000
-// When the plugin's folder names a program by `path`, Kettu copies the manifest
-// with `path` stripped (it resolves the program from the package folder), so the
-// stored manifest the script can see has no `native` block and `native.start`
-// would fail. The build stamps whether this package carries a companion; on such
-// hosts the script falls back to the listener's /<secret>/workbuddy routes only.
+// Kettu stages the program separately from the script after installation.
+// This stamp says it was packaged. Only hello or pong establishes liveness.
 const WB_NATIVE_BUNDLED = true
 const WB_NATIVE_SEND_CHARS = 1000 * 1024 // native.send caps one message at 1 MB of JSON
 const WB_NATIVE_HELLO_MS = 1500
@@ -41,9 +38,15 @@ const WB_LAN_DETECT_MAX_AGE_MS = 10 * 60 * 1000
 const WB_NATIVE_STATE_KEY = 'native-state'
 
 const wbNative = {
-  // 'unknown' until the first start; then 'starting' | 'running' | 'down' | 'unavailable'
+  // A transient start failure can retry on a wake. A stop event is final.
   state: 'unknown',
   hello: false,
+  version: '',
+  reason: '',
+  startFailures: 0,
+  exitedWhileStarting: false,
+  waitHello: /** @type {(() => void) | null} */ (null),
+  restored: false,
   seq: 0,
   pending: new Map(), // request id -> { resolve, reject, timer, type }
   lastError: '',
@@ -52,7 +55,7 @@ const wbNative = {
   lastExit: null,
   restartTimer: null,
   restartAt: 0,
-  startTask: null,
+  startTask: /** @type {Promise<boolean> | null} */ (null),
   // Network info reported by the companion (no secrets).
   net: { at: 0, savedAt: 0, restored: false, primary: '', lanIps: [], allIps: [], hostname: '', os: '', arch: '', version: '' },
   // Fixed-address proxy state (managed by 41-lan.js).
@@ -85,50 +88,58 @@ function wbNativeStart() {
   if (!wbNativeApi()) return Promise.reject(wbErr('native api unavailable', { code: 'native_unavailable' }))
   if (wbNative.state === 'running' && wbNative.hello) return Promise.resolve(true)
   if (wbNative.startTask) return wbNative.startTask
-  if (wbNative.state === 'unavailable') return Promise.reject(wbErr(wbNative.lastError || 'native unavailable', { code: 'native_unavailable' }))
+  if (wbNative.state === 'unavailable' || ['stopped', 'down'].includes(wbNative.reason)) {
+    return Promise.reject(wbErr(wbNative.lastError || 'native unavailable', { code: 'native_unavailable' }))
+  }
   wbNative.state = 'starting'
-  wbNative.starts++
+  wbNative.reason = ''
   wbNative.exitedWhileStarting = false
   const task = (async () => {
-    let startError = ''
-    try {
-      await kettu.call('native.start')
-    } catch (e) {
-      startError = wbScrubText(e && e.message ? e.message : String(e), null)
+    // The host can reject a call made while the plugin itself is still loading
+    // with 'The plugin was stopped'. That is distinct from native.exited.
+    let reason = ''
+    for (let attempt = 0; attempt < 2; attempt++) {
+      wbNative.starts++
+      try {
+        await kettu.call('native.start')
+        reason = ''
+        break
+      } catch (e) {
+        const message = e && typeof e === 'object' && 'message' in e ? String(e.message || '') : ''
+        reason = /brings no program|does not say that the program works/i.test(message) ? 'missing' :
+          /permission|not allowed|not what was checked|denied/i.test(message) ? 'permission' :
+          /stay(?:ed|s) down/i.test(message) ? 'down' : 'start'
+        wbNative.startFailures++
+        if (attempt || wbNative.exitedWhileStarting || wbNative.hello || !/plugin was stopped/i.test(message)) break
+        await wbSleep(WB_NATIVE_RESTART_BACKOFF_MS)
+        if (wbNative.exitedWhileStarting || wbNative.hello) break
+      }
     }
-    if (!startError && !wbNative.hello && !wbNative.exitedWhileStarting) {
+    if (!reason && !wbNative.hello && !wbNative.exitedWhileStarting) {
       // One deadline avoids accumulating timer delays on a busy Windows host.
-      let timer
+      let timer = 0
       try {
         await new Promise(resolve => {
-          wbNative.waitHello = resolve
-          timer = setTimeout(resolve, WB_NATIVE_HELLO_MS)
+          wbNative.waitHello = () => resolve(undefined)
+          timer = setTimeout(wbNative.waitHello, WB_NATIVE_HELLO_MS)
         })
       } finally {
         clearTimeout(timer)
         wbNative.waitHello = null
       }
-    }
-    if (wbNative.hello) {
-      wbNative.state = 'running'
-      wbNative.lastError = ''
-      return true
-    }
-    if (startError) {
-      wbNative.lastError = startError
-      // Permanent refusals: no program for this computer, headless mismatch, missing
-      // permission, plugin stopped, files not what was checked / could not be started.
-      // Temporary refusals (staying down, busy) stay 'down' for the backoff scheduler.
-      if (/brings no program|does not say that the program works|permission|not allowed|plugin was stopped|not what was checked|could not be started|stayed down|stays down/i.test(startError)) {
-        wbNative.state = 'unavailable'
-      } else {
-        wbNative.state = 'down'
+      // native.start is a no-op for an existing process. Its first hello may
+      // have gone to a previous script, so require a fresh correlated pong.
+      if (!wbNative.hello && !wbNative.exitedWhileStarting) {
+        const pong = await wbNativeSend('ping', {}, WB_NATIVE_HELLO_MS).catch(() => null)
+        if (pong?.pong === true && !wbNative.exitedWhileStarting) wbNativeReady(pong.version)
       }
-      throw wbErr(wbNative.lastError, { code: 'native_unavailable' })
     }
-    wbNative.lastError = wbNative.exitedWhileStarting ? 'companion exited before hello' : 'companion did not answer hello'
-    // The program ran but never said hello: do not restart-loop on a silent program.
-    wbNative.state = wbNative.exitedWhileStarting ? 'down' : 'unavailable'
+    if (wbNative.hello) return true
+    if (!wbNative.exitedWhileStarting) {
+      wbNative.reason = reason || 'handshake'
+      wbNative.lastError = reason ? 'native start failed (' + reason + ')' : 'companion did not answer hello or ping'
+      wbNative.state = reason === 'start' && wbNative.startFailures <= WB_NATIVE_RESTART_MAX ? 'retry' : 'unavailable'
+    }
     throw wbErr(wbNative.lastError, { code: 'native_unavailable' })
   })().finally(() => {
     wbNative.startTask = null
@@ -137,14 +148,33 @@ function wbNativeStart() {
   return task
 }
 
+/** @param {unknown} version */
+function wbNativeReady(version) {
+  wbNative.hello = true
+  wbNative.version = typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : ''
+  wbNative.state = 'running'
+  wbNative.reason = wbNative.lastError = ''
+  wbNative.exitCount = wbNative.startFailures = 0
+  wbNative.waitHello?.()
+}
+
+async function wbNativeDetect() {
+  if (wbNative.state === 'unavailable' && ['start', 'handshake'].includes(wbNative.reason)) {
+    wbNative.state = 'unknown'
+    wbNative.startFailures = 0
+  }
+  return wbNativeRefreshNet(true)
+}
+
 /** Sends one request line and resolves with the companion's reply result. */
 async function wbNativeRequest(type, fields, timeoutMs) {
-  if (!wbNativeRunning()) {
-    if (wbNative.state === 'unavailable') throw wbErr(wbNative.lastError || 'native unavailable', { code: 'native_unavailable' })
-    if (wbNative.state === 'down' && !wbNative.startTask) wbNative.state = 'unknown'
-    await wbNativeStart()
-  }
+  if (!wbNativeRunning()) await wbNativeStart()
   if (!wbNativeRunning()) throw wbErr(wbNative.lastError || 'companion not running', { code: 'native_unavailable' })
+  return wbNativeSend(type, fields, timeoutMs)
+}
+
+/** @param {string} type @param {object} fields @param {number} timeoutMs @returns {Promise<any>} */
+async function wbNativeSend(type, fields, timeoutMs) {
   const id = 'n' + (++wbNative.seq)
   const frame = Object.assign({ type: type, id: id }, fields || {})
   const text = JSON.stringify(frame)
@@ -186,11 +216,7 @@ function wbNativeOnMessage(payload) {
   if (!msg || typeof msg !== 'object') return
   const type = String(msg.type || '')
   if (type === 'hello') {
-    wbNative.hello = true
-    wbNative.state = 'running'
-    wbNative.lastError = ''
-    wbNative.exitCount = 0
-    wbNative.waitHello?.()
+    wbNativeReady(msg.version)
     return
   }
   if (type === 'reply') {
@@ -221,6 +247,8 @@ function wbNativeOnExited(payload) {
   const info = payload && typeof payload === 'object' ? payload : {}
   const outcome = String(info.outcome || 'ended')
   wbInstallStatus = null
+  wbNative.version = ''
+  wbNative.reason = outcome === 'stopped' || outcome === 'down' ? outcome : 'exit'
   if (wbNative.state === 'starting' || wbNative.startTask) wbNative.exitedWhileStarting = true
   wbNative.waitHello?.()
   // A user-initiated stop is final until the user starts the companion again.
@@ -255,6 +283,7 @@ function wbNativeOnExited(payload) {
   // does not spin.
   if (wbNative.exitCount > WB_NATIVE_RESTART_MAX) {
     wbNative.state = 'down'
+    wbNative.reason = 'down'
     wbNative.lastError = 'companion keeps exiting; stopped retrying'
     return
   }
@@ -287,7 +316,9 @@ async function wbNativeRefreshNet(force) {
   if (!force && wbNative.net.at && now - wbNative.net.at < WB_LAN_DETECT_MAX_AGE_MS) return wbNative.net
   try {
     const res = await wbNativeRequest('info', {}, 4000)
-    if (res && typeof res === 'object') {
+    if (res && typeof res === 'object' && wbNativeRunning()) {
+      wbNative.lastError = ''
+      if (typeof res.version === 'string' && /^\d+\.\d+\.\d+$/.test(res.version)) wbNative.version = res.version
       const lanIps = (Array.isArray(res.lanIps) ? res.lanIps : [])
         .map((row) => ({ ip: wbAccessLanIpClean(row && row.ip), mask: String((row && row.mask) || ''), ifName: String((row && row.ifName) || '') }))
         .filter((row) => row.ip)
@@ -307,7 +338,7 @@ async function wbNativeRefreshNet(force) {
       wbNativePersistNet().catch(() => {})
     }
   } catch (e) {
-    wbNative.lastError = wbScrubText(e && e.message ? e.message : String(e), null)
+    if (wbNativeRunning()) wbNative.lastError = 'native info unavailable'
   }
   return wbNative.net
 }
@@ -351,9 +382,10 @@ async function wbNativeRestoreNet() {
 function wbNativePublic() {
   return {
     state: wbNative.state,
+    reason: wbNativeApi() ? wbNative.reason : 'missing',
     running: wbNativeRunning(),
-    version: wbNative.net.version || '',
-    hostname: wbNative.net.hostname || '',
+    version: wbNative.version,
+    hostname: wbNativeRunning() && !wbNative.net.restored ? wbNative.net.hostname : '',
     os: wbNative.net.os || '',
     netAt: wbNative.net.at || 0,
     lastError: wbNative.lastError || '',

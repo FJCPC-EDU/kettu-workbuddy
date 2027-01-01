@@ -69,7 +69,12 @@ async function wbSidebarUsage() {
   const accountPromise = wbListAccounts()
   const [rawAccounts, rows, storedPrefs] = await Promise.all([accountPromise, wbLivePublic(undefined, accountPromise), wbStoreGet('prefs', null)])
   const prefs = wbNormalizePrefs(storedPrefs)
-  const accounts = rawAccounts.map((a) => ({ id: a.id, name: wbDisplayName(a, rawAccounts), needsLogin: !wbCanAuthorize(a), site: a.site, siteShort: wbSite(a.site).short, intl: !!wbSite(a.site).ai, expired: !wbAccessValid(a), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }))
+  const accounts = rawAccounts.map(a => {
+    const row = wbPublicAccount(a, rawAccounts)
+    return { id: row.id, name: row.name, needsLogin: row.needsLogin, site: row.site, siteShort: row.siteShort, intl: row.intl,
+      expired: row.expired, disabled: row.disabled, authPaused: row.authPaused, authState: row.authState, chatAuthorized: row.chatAuthorized,
+      chatAvailable: wbAccountChatAvailable(a, prefs.routing), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }
+  })
   const credit = wbCreditCurrent()
   const stats = credit.metrics
   const active = rows.filter((r) => r.state === 'running' && !wbLiveDiagnostic(r) && wbDay(r.startedAt) === day)
@@ -119,6 +124,8 @@ async function wbSidebarUsage() {
 }
 
 async function wbBuildSnapshot(preview) {
+  // The first view must see both halves of a recovered task checkpoint or hold.
+  if (!preview && wbBootJobPending) await wbBootJobPending
   const now = Date.now()
   // The editable LAN relay key is generated once on first run; the snapshot only carries its tail.
   if (!preview) await wbEnsureAccessKey().catch(() => {})
@@ -154,8 +161,18 @@ async function wbBuildSnapshot(preview) {
   }
   const accounts = rawAccounts.map((a) => {
     const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
-    return Object.assign(wbPublicAccount(a, rawAccounts), {
+    const account = wbPublicAccount(a, rawAccounts)
+    const task = tasksState.accounts[a.id]
+    if (tasksState.restricted?.[a.id] === wbDay(now) || task?.restrictedDay === wbDay(now)) {
+      account.taskPauseUntil = Math.max(account.taskPauseUntil, wbRouteNextBeijingMidnight(now))
+      account.taskPauseKind = 'restricted'
+    } else if (task?.pauseUntil && task.pauseUntil > Math.max(account.taskPauseUntil, now)) {
+      account.taskPauseUntil = task.pauseUntil
+      account.taskPauseKind = 'cooldown'
+    }
+    return Object.assign(account, {
       routingEnabled: wbRouteAccountEnabled(settings.routing, a.id),
+      chatAvailable: wbAccountChatAvailable(a, settings.routing, blocksByAccount[a.id] || []),
       routingBlocks: blocksByAccount[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',
@@ -483,20 +500,36 @@ async function wbHandleUiMessage(message, frame) {
 
 
   if (type === 'workbuddyStatus.refresh') {
+    if (!wbNativeRunning()) await wbNativeDetect()
     await wbWorkBuddyStatus(true)
     return await snapReply({ saved: 'workbuddyStatus.refresh' })
   }
-  if (type === 'tasks.retryFailed' || type === 'tasks.sweepEligible' || type === 'tasks.quickCheckin') {
+  /** @param {unknown} error */
+  function taskError(error) {
+    const message = error instanceof Error ? wbScrubText(error.message) : '任务执行失败'
+    return reply({ type: 'error', message, busy: !!(error && typeof error === 'object' && 'busy' in error && error.busy) })
+  }
+  if (type === 'tasks.execute' || type === 'tasks.retryFailed' || type === 'tasks.sweepEligible' || type === 'tasks.quickCheckin') {
     try {
       await wbRunPanelTasks(msg, reply)
     } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e.message) })
+      return await taskError(e)
     }
     return await snapReply({ saved: type })
   }
   if (['tasks.reward', 'tasks.refresh', 'tasks.sweep', 'tasks.accept', 'tasks.claim'].includes(type)) {
     try {
       const r = await wbTasksBatch(msg, reply)
+      if (msg.background && ['tasks.reward', 'tasks.claim', 'tasks.accept'].includes(type)) {
+        const failure = r.errors[0]
+        const state = r.pending ? 'pending' : failure ? 'failed' : r.skipped || r.alreadyClaimed || r.alreadyAccepted ? 'skipped' : 'done'
+        const reason = /正在处理/.test(failure) ? 'busy' : /暂停|受限|限流/.test(failure) ? 'paused' :
+          /已变化|重新选择|不可操作|重新核对/.test(failure) ? 'changed' : state === 'skipped' ? 'complete' : ''
+        const action = type === 'tasks.reward' ? msg.action : type.slice(6)
+        await reply({ type: 'tasks.progress', data: { accountId: msg.account, done: 1, total: 1,
+          success: Number(state === 'done'), failed: Number(state === 'failed' || state === 'pending') },
+          results: [{ ...wbPanelStep(action, state, reason), credit: r.credit, prize: r.prize, address: !!r.address }] })
+      }
       if (type !== 'tasks.refresh' || r.errors.length) {
         const summary = type === 'tasks.reward' ? [r.notice].filter(Boolean) : ['接取 ' + r.accepted, '领取 ' + r.claimed, '已接取 ' + r.alreadyAccepted, '已领 ' + r.alreadyClaimed]
         if (r.credit) summary.push('+' + r.credit + ' 积分')
@@ -510,7 +543,7 @@ async function wbHandleUiMessage(message, frame) {
       }
       return await snapReply({ saved: type })
     } catch (e) {
-      return await reply({ type: 'error', message: wbScrubText(e.message) })
+      return await taskError(e)
     }
   }
   if (type === 'provider.sync') {
@@ -535,9 +568,9 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'access.detect') {
     // Re-read the real LAN IPv4 addresses from the native companion (saved in memory + storage;
     // never in the snapshot's secret fields). Falls back to the typed IP when unavailable.
-    const net = await wbNativeRefreshNet(true)
+    const net = await wbNativeDetect()
     const data = await wbBuildSnapshot()
-    const detected = !!net.primary
+    const detected = !!net.primary && !net.restored && data.native?.running && !data.native.lastError
     await reply({ type: 'access', data: wbAccessSummary(await wbReadSettings()) })
     await reply({
       type: 'toast',

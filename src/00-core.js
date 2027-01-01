@@ -6,7 +6,7 @@
 
 // User-editable relay key cache (39-access.js keeps it current) so scrubbing can mask it.
 let wbAccessKeyCache = ''
-const WB_VERSION = '0.5.26'
+const WB_VERSION = '0.5.31'
 const WB_USER_AGENT = 'kettu-workbuddy/' + WB_VERSION
 // Pinned so the relay origin (which Kettu's url setting allows once, by hand) never moves.
 const WB_RELAY_DEFAULT_PORT = 57675
@@ -206,7 +206,6 @@ function wbIsRestricted(status, payload) {
   if (status === 429) return false
   const code = String((payload && payload.code) !== undefined ? payload.code : '')
   const message = String((payload && (payload.msg || payload.message)) || '')
-  if (code === '11-128' || /(?:\b11-128\b|\bunapproved channel\b)/i.test(message)) return true
   if (/(?:\baccount (?:is |has been )?(?:restricted|blocked|suspended|banned)\b|账号(?:存在异常行为|受限|已被限制|已被封禁))/.test(message)) return true
   return code.trim() === '11140' && /\b(?:request illegal|unusual activity)\b/i.test(message)
 }
@@ -258,10 +257,16 @@ function wbRevokedResponse(headers, body) {
   const parsed = wbJsonParse(body || '')
   const env = parsed.value || {}
   if ([env, env.data, env.error, env.data?.error, env.error?.data].some(part => part?.externalRevocation === true)) return true
-  const code = wbResponseCode(env)
-  const why = parsed.ok ? [env.msg, env.message, env.error?.message, env.error_description, env.error?.code,
-    typeof env.error === 'string' ? env.error : '', code].filter(Boolean).join(' ') : body
-  return /\binvalid_grant\b/i.test(why) || wbAuthSignal(401, code, why, headers).gone
+  // Inspect only the known error envelopes, including HTTP 200 business errors.
+  // Model descriptions and arbitrary response values never establish revocation.
+  const parts = parsed.ok ? [env, env.data, env.error, env.data?.error, env.error?.data] : []
+  return parts.some(part => {
+    if (!part || typeof part !== 'object') return false
+    const code = wbResponseCode(part)
+    const why = [part.msg, part.message, part.error_description, typeof part.error === 'string' ? part.error : '', code]
+      .filter(value => typeof value === 'string').join(' ')
+    return /\binvalid_grant\b/i.test(why) || wbAuthSignal(401, code, why, headers)?.gone === true
+  }) || (!parsed.ok && /refresh[ _-]?token[ _-]?revoked|token has been revoked/i.test(String(body || '')))
 }
 
 function wbCanRenewChallenge(headers, body) {

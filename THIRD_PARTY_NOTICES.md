@@ -6,6 +6,8 @@
 
 ## 参考与移植的开源项目
 
+0.5.31 对照 [Hub v2.9.7](https://github.com/niyouqianma/workbuddy2api-hub/tree/680b7031442a3c7b1e5cca764486390d1fd4bf1a) 的容量字段及 Hermes 提示，参考 [WorkBuddy Plus limits.mjs](https://github.com/sabercomo/magpie-workbuddy-plus/blob/0b2479d176f153906fe51b4a22cf61550e132a6d/limits.mjs) 校验额度时间，按 [magpie-community WorkBuddy 0.2.104](https://github.com/magpie-community/plugins/blob/1a991424702d17003d7cf44b544a5bc82a1d2602/packages/workbuddy/index.mjs) 的语音协议适配 Kettu 托管 WebSocket。相关项目为 MIT，版权行与全文见下。WAV 转换限定为 16 位 PCM；不引入 Node、第三方运行依赖或客户端身份伪装。
+
 0.5.26 参考 [Hub v2.9.7 的密钥范围与 Codex 目录](https://github.com/niyouqianma/workbuddy2api-hub/blob/680b7031442a3c7b1e5cca764486390d1fd4bf1a/backend/wb_http_models.py)（MIT，Copyright (c) 2026），在本机单密钥架构下实现能力限制。其他三个仓库近期变化与采用范围见 [调研文档](docs/upstream-0.5.26.md)。
 
 国内目录请求参考 Hub [v2.9.6](https://github.com/niyouqianma/workbuddy2api-hub/blob/v2.9.6/backend/wb_classic_catalog.py#L623-L660) 和 [v2.9.7](https://github.com/niyouqianma/workbuddy2api-hub/blob/v2.9.7/backend/wb_classic_catalog.py#L643-L680) 的产品配置请求、[站点来源](https://github.com/niyouqianma/workbuddy2api-hub/blob/v2.9.7/backend/wb_accounts.py#L478-L494)和[模型档位规则](https://github.com/niyouqianma/workbuddy2api-hub/blob/v2.9.7/backend/wb_tiers.py#L34-L102)。授权域与客户端名称的组装对照了腾讯发布的 [@tencent-ai/codebuddy-code 2.192.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.192.0) 中的 AuthenticationHttpInterceptor 与 UserAgentHttpInterceptor。插件只发送自身版本。企业控制台清单参考 [Magpie 的企业模型用例](https://github.com/magpie-community/plugins/blob/1a991424702d17003d7cf44b544a5bc82a1d2602/packages/workbuddy/enterprise-models.test.mjs#L121-L153)，仅使用本次授权实际列出的模型。

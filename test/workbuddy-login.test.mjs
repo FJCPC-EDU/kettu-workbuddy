@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apiResponse, fakeJwt, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
+import { apiError, apiResponse, fakeJwt, loadPlugin, makeAccount, storageWithAccounts } from './helpers.mjs'
 
 const now = Date.parse('2026-12-30T08:00:00+08:00')
 const legacy = { id: 'wb_legacy', site: 'workbuddy', uid: 'uid-legacy', name: 'CodeBuddy · legacy',
@@ -43,6 +43,82 @@ async function boot({ accounts = [], storage, prefs, answer } = {}) {
   await p.settle()
   return p
 }
+
+const midnight = Date.parse('2026-12-31T00:00:00+08:00')
+const pauseAccount = makeAccount({ id: legacy.id, uid: legacy.uid, source: 'workbuddy', loginAt: now - 1000,
+  expires: now + 3600000, createdAt: now - 86400000, taskPauseUntil: midnight, checkin: { outcome: 'claimed', day: '2026-12-29' } })
+const taskKey = 'tasks:v2:' + legacy.id
+const oldFailure = { sweepAt: now - 3600000, tripAt: now - 3600000, pauseUntil: midnight,
+  error: '任务鉴权失败（HTTP 401），任务已暂停至北京时间 2026-12-31 00:00' }
+
+test('the first panel snapshot waits for the verified login migration, even on a slow task store', async () => {
+  const p = loadPlugin({ now, prefs: { registerProviders: false }, storage: {
+    ...storageWithAccounts([pauseAccount]), [taskKey]: oldFailure,
+  } })
+  const call = p.kettu.call
+  p.kettu.call = async (op, key, ...args) => {
+    if (op === 'storage.set' && key === taskKey) await new Promise(resolve => setTimeout(resolve, 25))
+    return call(op, key, ...args)
+  }
+  const snap = await snapshot(p)
+  assert.equal(snap.accounts[0].taskPauseUntil, 0)
+  assert.equal(snap.tasks.accounts[0].error, '')
+})
+
+test('upgrade after a completed browser sign-in clears only a provably older task 401 for that login', async () => {
+  const untouched = [
+    { ...oldFailure, tripAt: now }, { ...oldFailure, restrictedDay: '2026-12-30' },
+    { ...oldFailure, error: '上游限流（HTTP 429）' }, { ...oldFailure, error: '' }, { ...oldFailure, pauseUntil: midnight + 300000 },
+    { ...oldFailure, at: now - 10000, sweepAt: 0, tripAt: 0 },
+  ]
+  const others = untouched.map((row, i) => ({ ...pauseAccount, uid: 'owner' + i, id: 'another' + i, taskPauseUntil: row.pauseUntil }))
+  const pending = [{ action: 'draw', chances: 1 }]
+  const p = await boot({ accounts: [pauseAccount, ...others], prefs: { registerProviders: false }, storage: {
+    [taskKey]: { ...oldFailure, sections: { streak: { pending } } },
+    ...Object.fromEntries(others.map((a, i) => ['tasks:v2:' + a.id, untouched[i]])),
+  } })
+  const snap = await snapshot(p)
+  assert.equal(snap.accounts[0].taskPauseUntil, 0)
+  assert.deepEqual(snap.accounts[0].checkin, pauseAccount.checkin)
+  assert.equal(snap.tasks.accounts[0].error, '')
+  assert.deepEqual(p.store.get(taskKey).sections.streak.pending, pending)
+  assert.ok(!p.store.get(taskKey).pauseUntil)
+  assert.equal(p.requests.length, 0)
+  for (const [i, a] of others.entries()) {
+    assert.deepEqual(p.store.get('account:' + a.id), a)
+    assert.deepEqual(p.store.get('tasks:v2:' + a.id), untouched[i])
+  }
+})
+
+for (const [name, status, body, retry, until] of [
+  ['ordinary 401', 401, {}, 0, 0], ['refused grant', 200, { code: 12153 }, 0, 0],
+  ['auth with Retry-After', 401, {}, 600, now + 600000], ['rate limit', 429, {}, 0, midnight],
+  ['service cooldown', 503, {}, 900, now + 900000], ['business rate limit', 200, { code: 429 }, 0, midnight],
+  ['security', 401, { msg: '账号受限' }, 0, midnight], ['verification', 401, { msg: 'device verification' }, 0, midnight],
+]) test('browser re-login respects the task pause source, ' + name, async () => {
+  const account = { ...pauseAccount, taskPauseUntil: 0 }
+  let refused = false
+  const p = await boot({ accounts: [account], prefs: { routing: { accounts: { [account.id]: { enabled: false } } } },
+    answer(path) {
+      if (!refused && path.endsWith('/checkin-activity-status')) {
+        refused = true
+        return { ...apiError(status, body), headers: retry ? { 'retry-after': String(retry) } : {} }
+      }
+    } })
+  await p.sendFromPanel({ type: 'tasks.quickCheckin', accountIds: [account.id] })
+  const before = (await snapshot(p)).accounts[0]
+  assert.equal(before.taskPauseUntil, status === 503 ? until : midnight)
+  assert.equal(before.chatAuthorized, true)
+  assert.equal(before.taskPauseAt, now)
+  p.clock.now += 100
+  assert.equal((await poll(p, (await start(p, account.id)).id)).type, 'login.done')
+  const current = (await snapshot(p)).accounts[0]
+  assert.equal(current.taskPauseUntil, until)
+  assert.equal(current.routingEnabled, false)
+  if (until !== midnight) assert.ok(!current.checkin?.authRefused)
+  assert.equal(p.requests.filter(r => r.url.endsWith('/daily-checkin')).length, 0)
+  assert.equal(p.requests.filter(r => r.url.endsWith('/checkin-activity-status')).length, until ? 1 : 2)
+})
 
 test('a browser grant retains its WorkBuddy domain across login, catalogue, chat and renewal', async () => {
   const domain = 'www.workbuddy.cn'
@@ -122,7 +198,10 @@ test('an unexpired 0.5.15 WorkBuddy login remains usable without a browser, impo
 
 test('browser approval upgrades the matching site and UID in place while keeping manual routing, settings and history', async () => {
   const previous = { ...legacy, custom: { note: 'unchanged' }, checkin: { day: '2026-12-29', outcome: 'done' },
-    refresh: 'ignored-old', device_token: 'ignored-old', authPauseUntil: now + 300000, identity: 'cli' }
+    refresh: 'ignored-old', device_token: 'ignored-old', authPauseUntil: now + 300000, identity: 'cli',
+    catalogCheck: { kind: 'revoked', at: now - 1000, httpStatus: 401, code: 12153 },
+    catalogAuthFailure: { kind: 'unauthorized', at: now - 1000, httpStatus: 401, code: 0 },
+    refreshCheck: { kind: 'unusable', at: now - 1000, httpStatus: 400, code: 12153 } }
   const other = makeAccount({ id: 'intl', uid: previous.uid, site: 'workbuddy-ai', expires: now + 3600000 })
   const route = { enabled: false, order: 3, weight: 7, custom: 'keep' }
   const prefs = { routing: { mode: 'weight', accounts: { [previous.id]: route } }, access: { lan: false, key: 'fixture-local-account-key' },
@@ -142,9 +221,14 @@ test('browser approval upgrades the matching site and UID in place while keeping
   assert.equal(record.createdAt, previous.createdAt)
   assert.deepEqual(record.checkin, previous.checkin)
   assert.deepEqual(record.custom, previous.custom)
+  assert.equal(record.refreshCheck, undefined)
+  assert.equal(record.catalogAuthFailure, undefined)
+  assert.notEqual(record.catalogCheck?.kind, 'revoked')
   for (const key of ['identity', 'device_token', 'authPauseUntil']) assert.equal(record[key], undefined)
   assert.deepEqual(p.store.get('account-index'), [previous.id, other.id])
-  assert.deepEqual(p.store.get('account:intl'), other)
+  const { catalogCheck, ...otherSaved } = p.store.get('account:intl')
+  assert.deepEqual(otherSaved, other)
+  assert.equal(catalogCheck.kind, 'ok')
   assert.deepEqual(p.store.get('prefs'), originalPrefs)
   await p.waitFor(() => p.store.get('tasks:v2:' + previous.id)?.tasks)
   assert.deepEqual(p.store.get('tasks:receipts:' + previous.id), receipts)

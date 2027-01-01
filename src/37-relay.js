@@ -261,12 +261,12 @@ async function wbRelayMessages(event, body, control) {
       return wbAnthropicError(e.status || 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
     }
   }
-  const chat = JSON.parse(JSON.stringify(body))
-  delete chat.conversation_id
-  delete chat.extra_vars
   let route
   try { route = await wbChatRoute(body, control.live, true) }
   catch (e) { return wbAnthropicError(e.status || 503, e.status === 400 ? e.message : '无法确认 WorkBuddy 会话') }
+  const chat = JSON.parse(JSON.stringify(body))
+  delete chat.conversation_id
+  delete chat.extra_vars
   chat.model = picked.model
   chat.stream = true
   const dropUnsigned = () => {
@@ -1239,7 +1239,7 @@ async function wbRelayTranscribe(event, method, control) {
     liveModel: 'workbuddy-transcribe',
     run: async (account, target) => {
       try {
-        const res = await wbRelayAuthed(account, 'speech', async (a, st) => {
+        const res = wbSite(account.site).ai ? await wbAsrLive(account, parsedIn.bytes, control) : await wbRelayAuthed(account, 'speech', async (a, st) => {
           wbForwardCheck(control)
           return { url: st.endpoint + '/agenttool/v1/asr', raw: built.base64, multipart: built.contentType, timeoutMs: 50000, control }
         })
@@ -1247,7 +1247,7 @@ async function wbRelayTranscribe(event, method, control) {
         if (res.status >= 400) {
           const f = wbRelayStatusError(res, 'asr', 'asr')
           const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
-          return { refusal: refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(res.status === 413 ? 413 : res.status >= 500 ? 502 : 400, f.message, { code: f.code }) }
+          return { refusal, answer: wbErrorResponse(res.status >= 500 ? 502 : res.status, f.message, { code: f.code }) }
         }
         const env = wbJsonParse(res.text || '')
         const got = wbParseAsrResponse(env.ok ? env.value : null)

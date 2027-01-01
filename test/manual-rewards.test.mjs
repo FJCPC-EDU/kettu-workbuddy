@@ -23,9 +23,9 @@ async function setup(section, action) {
     const settled = writes.length > 0 && !flags.fail
     const data = {
       'buddy/info': { buddy: { name: 'Mimi' } }, 'buddy/travel/status': { state: settled && action === 'arrival' ? 'idle' : ok ? action === 'arrival' ? 'arrived' : 'idle' : 'traveling', daily_limit_reached: false, record_id: 5 },
-      'buddy/travel/config': { locations: [{ id: 2, name: '杭州' }] }, 'buddy/list': {},
+      'buddy/travel/config': { locations: [{ id: 2, name: '杭州' }, { id: 3, name: '苏州' }] }, 'buddy/list': {},
       energy: { balance: settled ? 20 : 28 }, 'buddy/quota': { affordable: 3, max_open_count: 5, energy_cost: flags.price },
-      streak: { makeup_cards: { balance: ok ? 1 : 0 }, redemption_status: { tiers: [{ tier: '14d', days: 14 }], tier_14d_status: settled ? 'redeemed' : ok ? 'available' : 'locked' } },
+      streak: { makeup_cards: { balance: ok ? 1 : 0 }, redemption_status: { tiers: [{ tier: '14d', days: 14, voucher_cost: flags.vouchers || 1, voucher_balance: 3 }], tier_14d_status: settled ? 'redeemed' : ok ? 'available' : 'locked' } },
       heatmap: { cells: [{ date: yesterday, score: settled ? 1 : 0 }] }, 'lottery/summary': { module: { enabled: ok }, chances: settled ? 0 : 1 },
       'get-user-resource': { can_claim_gift: ok, gift_claimed: settled }, 'compensation-status': { active: ok, claimed: settled },
       config: { config: { in_period: ok && u.search.includes('starbucks') } }, tasks: { tasks: [{ task_code: 'ai_chat', target_count: 3 }], progress: [{ task_code: 'ai_chat', progress: 3, claimed_at: settled ? 123 : null }] }, vouchers: {}
@@ -98,6 +98,22 @@ test('storage key order does not change a confirmed quote', async () => {
   plugin.store.set(key, row)
   await send()
   assert.equal(writes.length, 1)
+})
+
+test('the manual trip uses exactly the chosen destination and never accepts a supplied location override', async () => {
+  const { send, writes } = await setup('travel', 'depart')
+  await send({ index: 3, location: 8, body: { location_id: 20 } })
+  assert.deepEqual(writes.map(w => w.body), [{ location_id: 3 }])
+})
+
+test('a different voucher cost or new login invalidates an otherwise eligible confirmed tier', async () => {
+  for (const changed of ['price', 'login']) {
+    const { flags, send, plugin, a, writes } = await setup('streak', 'redeem')
+    if (changed === 'price') flags.vouchers = 2
+    else plugin.store.set('account:' + a.id, { ...a, loginAt: Date.now() })
+    await send()
+    assert.deepEqual(writes, [])
+  }
 })
 
 test('optional campaign outage does not block a confirmed compensation', async () => {

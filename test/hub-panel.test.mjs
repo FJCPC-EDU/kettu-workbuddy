@@ -40,6 +40,24 @@ function mount() {
   return { clock, host, document, data, get, send, snap, tab, last }
 }
 
+test('account cards keep catalogue, unknown chat, channel rejection and tool-free delivery distinct', () => {
+  const { data, snap, tab } = mount()
+  const panel = tab('accounts')
+  data.accounts[0].catalogCheck = { kind: 'ok', httpStatus: 200, at: now }
+  snap()
+  assert.match(text(panel), /目录核验：正常/)
+  assert.match(text(panel), /暂无本次登录的结果；目录成功不代表聊天通过/)
+  data.accounts[0].lastChat = { kind: 'channel-rejected', model: '<fixture>', httpStatus: 400, tools: 386, at: now }
+  snap()
+  assert.match(text(panel), /本次调用渠道被拒绝 · 11128 · 未重试.*HTTP 400.*工具 386/)
+  assert.equal(panel.querySelector('fixture'), null)
+  assert.equal(data.accounts[0].routingEnabled, true)
+  data.accounts[0].lastChat = { kind: 'delivered', model: 'fixture', httpStatus: 200, tools: 0, at: now }
+  snap()
+  assert.match(text(panel), /最近聊天：已交付.*HTTP 200.*工具 0/)
+  assert.doesNotMatch(text(panel), /11128/)
+})
+
 test('routing keeps fixed steps separate and sends only the current draft for a read-only preview', () => {
   const { get, data, host, last, tab, send, snap } = mount()
   const panel = tab('routing')
@@ -406,6 +424,73 @@ test('group counts follow the mounted settings and collapse again after leaving 
   check()
   assert.equal(panel.querySelector('.access-key-input').value, '')
   assert.equal(host.requests('access.get').length, 1)
+})
+
+test('the catalogue shows all current rows and a manual toggle retains temporarily missing choices', () => {
+  const { data, snap, tab, last } = mount()
+  data.providers[cn] = { site: cn, enabled: true, hasAccounts: true, registered: true, models: 1,
+    available: [{ id: 'common' }, { id: 'new-option' }], selected: ['absent', 'common'] }
+  snap()
+  const panel = tab('provider')
+  assert.match(text(panel), /聊天目录 2 已写入 Kettu 1/)
+  const rows = panel.querySelectorAll('.mp-pill')
+  assert.equal(rows.length, 2)
+  rows[1].click()
+  assert.deepEqual(last('models.save').ids, ['absent', 'common', 'new-option'])
+})
+
+test('card check-in is independent of chat routing, reports pending states and respects the active request', () => {
+  const { data, snap, host, send, get, last } = mount()
+  data.accounts[0].checkin = { day, outcome: 'done' }
+  data.accounts[1].authState = 'catalog-refused'
+  snap()
+  const buttons = () => get('panel-accounts').querySelectorAll('.account-checkin')
+  assert.deepEqual(buttons().map(b => b.disabled), [true, false, true])
+  const btn = buttons()[1]
+  btn.click()
+  btn.click()
+  assert.equal(host.requests('tasks.quickCheckin').length, 1)
+  const req = last('tasks.quickCheckin')
+  assert.deepEqual(req.accountIds, ['b'])
+  assert.match(text(buttons()[1]), /签到中/)
+  snap({ saved: req.type, requestId: req.requestId + 1 })
+  assert.equal(buttons()[1].disabled, true)
+  send({ type: 'tasks.progress', requestId: req.requestId, data: { done: 1, total: 1, success: 0, failed: 1, accountId: 'b' },
+    results: [{ action: 'checkin', state: 'pending' }] })
+  data.accounts[1].checkinPending = true
+  snap({ saved: req.type, requestId: req.requestId })
+  assert.equal(buttons()[1].disabled, true)
+  assert.match(text(get('panel-accounts')), /Beta.*结果待核对/)
+  assert.equal(last('routing.save'), undefined)
+})
+
+test('cost actions refresh before confirming, do not retain a replaced quote, and cannot run over a scheduled job', () => {
+  const { data, snap, host, tab, last } = mount()
+  const box = { revision: 'first', items: [{ type: 'quota', cost: 8, action: 'open' }] }
+  data.tasks.accounts = [{ id: 'a', name: 'Alpha', sections: { box } }]
+  snap()
+  const panel = tab('tasks')
+  const settle = () => snap({ saved: 'tasks.refresh', requestId: last('tasks.refresh').requestId })
+  settle()
+  const control = () => button(panel.querySelector('.tc-controls'), '开盒')
+  control().click()
+  assert.equal(last('tasks.refresh').section, 'box')
+  assert.deepEqual(last('tasks.refresh').accountIds, ['a'])
+  settle()
+  const choice = () => panel.querySelector('.tc-picker').querySelector('.tc-item-action')
+  choice().click()
+  button(panel.querySelector('.tc-picker'), '取消').click()
+  assert.equal(last('tasks.reward'), undefined)
+  choice().click()
+  assert.ok(panel.querySelector('.tc-confirm'))
+  box.revision = 'second'
+  box.items[0].cost = 9
+  snap()
+  assert.equal(panel.querySelector('.tc-confirm'), null)
+  data.busy = true
+  snap()
+  assert.ok(choice().disabled && control().disabled)
+  assert.equal(host.requests('tasks.reward').length, 0)
 })
 
 test('catalogue controls toggle per site, retain search and remain reachable from the keyboard', () => {

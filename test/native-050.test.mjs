@@ -58,6 +58,7 @@ function loadWithNative(opts = {}) {
       async stop() { native.running = false; return null },
       async send(frame) {
         if (native.dropReplies.has(frame.type)) { native.held = frame; return null }
+        if (frame.type === 'ping' && native.running) { reply(frame.id, { pong: true, version: native.info.version }); return null }
         if (frame.type === 'info') { reply(frame.id, native.info); return null }
         if (frame.type === 'reverse') {
           native.reverseCalls.push(frame)
@@ -102,7 +103,7 @@ async function boot(opts = {}) {
 }
 
 test('manifest: native block, native permission, bundled companion file, about mentions Tier 3', () => {
-  assert.equal(manifest.version, '0.5.26')
+  assert.equal(manifest.version, '0.5.31')
   const native = ext.native
   assert.ok(native && typeof native === 'object', 'native block exists')
   assert.equal(native.source, 'https://github.com/FJCPC-EDU/kettu-workbuddy')
@@ -121,7 +122,7 @@ test('manifest: native block, native permission, bundled companion file, about m
     assert.match(about, /\/workbuddy/, locale + ' about keeps /workbuddy')
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.26')
+  assert.equal(pkg.version, '0.5.31')
 })
 
 test('native handshake: companion starts, answers hello, info returns real LAN IPs; snapshot carries them without secrets', async () => {
@@ -295,6 +296,70 @@ test('tier 2 degradation: the harness hook nativeUnavailable skips native.start 
   const snap = await p.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
   assert.equal(snap.data.access.lanIp, '')
   assert.equal(snap.data.native.state, 'unknown')
+})
+
+test('a transient host stop during load is retried once ready, independently of desktop login support', async () => {
+  const native = fakeNative({ startFail: 'The plugin was stopped.' })
+  const { p } = await boot({ native, prefs: { registerProviders: false, access: { lan: false, lanIp: '192.168.31.20' } } })
+  native.startFail = ''
+  await p.emit('background.wake')
+  await p.waitFor(() => native.running, 500)
+  await p.settle()
+  const snap = (await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')).data
+  assert.equal(snap.native.running, true)
+  assert.equal(snap.native.lastError, '')
+  assert.equal(snap.native.version, '0.5.3')
+  assert.deepEqual(snap.native, snap.access.native)
+  assert.equal(snap.workbuddyStatus.nativeLoginSupported, false)
+  const [status] = await p.emit('view.data', { view: 'status', locale: 'zh-CN' })
+  assert.equal(status.fields.find(f => f.label === '原生伴随程序').value, '运行中 · 0.5.3')
+  assert.equal(snap.access.lanIp, '192.168.31.20')
+  assert.equal(snap.access.enabled, false)
+  assert.deepEqual(native.reverseCalls, [])
+  assert.ok(native.starts <= 4)
+})
+
+test('a stopped host and a user stop are distinct and saved network data cannot prove liveness', async () => {
+  const native = fakeNative({ startFail: 'The plugin was stopped.' })
+  const { p, emitExited } = await boot({ native, storage: { 'native-state': { net: { at: NOW - 5000, version: '0.5.2', primary: '192.168.25.8' } } } })
+  for (let i = 0; i < 8; i++) await p.emit('background.wake')
+  assert.ok(native.starts > 1 && native.starts <= 4)
+  const [access, toast, snapshot] = await p.sendFromPanel({ type: 'access.detect' })
+  assert.equal(access.data.native.running, false)
+  assert.equal(toast.tone, 'error')
+  assert.equal(snapshot.data.native.version, '')
+  assert.equal(snapshot.data.native.reason, 'start')
+  const [status] = await p.emit('view.data', { view: 'status', locale: 'en' })
+  assert.equal(status.fields.find(f => f.label === 'Native companion').value, 'Disconnected')
+  await emitExited({ outcome: 'stopped' })
+  native.startFail = ''
+  const before = native.starts
+  await p.emit('background.wake')
+  await p.sendFromPanel({ type: 'access.detect' })
+  assert.equal(native.starts, before)
+  assert.equal(p.snapshot().native.reason, 'stopped')
+})
+
+test('an existing companion answers a correlated ping when its hello went to the previous script', async () => {
+  const native = fakeNative()
+  native.running = native.silent = true
+  const { p } = await boot({ native })
+  await p.waitFor(() => p.store.get('native-state'))
+  const snap = (await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')).data
+  assert.equal(snap.native.running, true)
+  assert.equal(p.nativeSent.filter(f => f.type === 'ping').length, 1)
+  assert.equal(native.starts, 1)
+  assert.equal(native.reverseCalls.length, 0)
+})
+
+test('host permission failures do not retry or expose raw program errors to the panel', async () => {
+  const native = fakeNative({ startFail: 'permission denied at fixture-private-directory' })
+  const { p } = await boot({ native })
+  await p.emit('background.wake')
+  const snap = (await p.sendFromPanel({ type: 'workbuddyStatus.refresh' }, m => m.type === 'snapshot')).data
+  assert.equal(snap.native.reason, 'permission')
+  assert.equal(native.starts, 1)
+  assert.doesNotMatch(JSON.stringify([snap, p.logs]), /fixture-private-directory/)
 })
 
 test('silent companion: runs but never says hello -> degrades and is not started again in a loop', async () => {

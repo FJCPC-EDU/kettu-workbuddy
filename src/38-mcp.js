@@ -423,7 +423,7 @@ function wbMcpToolDefs(summary, delivery) {
     },
     {
       name: 'workbuddy_transcribe',
-      description: 'Speech to text (ASR) with WorkBuddy Transcribe (model workbuddy-transcribe, routed to any signed-in account). Pass audio as base64 or a data URL (wav / mp3 / etc., at most about 1 MB); returns the transcript text.',
+      description: 'Speech to text (ASR) with WorkBuddy Transcribe. Pass base64 or a data URL, at most 1 MB. WorkBuddy AI requires 16-bit PCM WAV, mono/stereo, 4–192 kHz, up to 60 seconds; China keeps the posted audio route. Returns transcript text. Requests may cost credits.',
       inputSchema: {
         type: 'object',
         properties: {

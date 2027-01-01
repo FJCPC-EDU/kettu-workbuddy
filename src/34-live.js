@@ -955,6 +955,29 @@ async function wbLivePublic(limit, accounts) {
   return typeof limit === 'number' && limit > 0 ? rows.slice(0, limit) : rows
 }
 
+// Historical observations only; never turn a catalogue or HTTP 200 into chat success.
+/** @param {{id:string, loginAt?:number}} account */
+function wbLastChat(account) {
+  let last = null
+  for (const row of wbLiveVisibleRows()) {
+    if (row.accountId !== account.id || row.startedAt < (account.loginAt || 0) || wbLiveDiagnostic(row) ||
+        !/(?:chat\/completions|responses|messages)\/?$/.test(row.path) || !['done', 'failed'].includes(row.state)) continue
+    if (!last || row.endedAt > last.endedAt) last = row
+  }
+  if (!last) return null
+  const kind = last.state === 'done' && last.status === 200 && last.stage === 'complete' ? 'delivered' :
+    [200, 400].includes(last.status) && (last.routing?.attempts?.at(-1)?.reason === 'channel-rejected' ||
+      wbChatErrorCode({}, last.error) === '11128') ? 'channel-rejected' : 'failed'
+  return { kind, model: last.model || last.requestedModel || '', at: last.endedAt, httpStatus: last.status, tools: last.tools || 0 }
+}
+
+/** @param {{kind:string, model:string, at:number, httpStatus:number, tools:number} | null} chat */
+function wbLastChatText(chat) {
+  if (!chat) return '聊天：保留记录中暂无本次登录的结果（目录成功不代表聊天通过）'
+  const result = chat.kind === 'delivered' ? '已交付' : chat.kind === 'channel-rejected' ? '调用渠道被拒绝 · 11128 · 未重试' : '失败'
+  return '最近聊天：' + result + ' · ' + chat.model + ' · HTTP ' + chat.httpStatus + ' · 工具 ' + chat.tools + ' · ' + wbDay(chat.at) + ' ' + wbClock(chat.at)
+}
+
 async function wbLiveClear() {
   await wbLiveEnqueue(async () => {
     wbLivePersistCancel()

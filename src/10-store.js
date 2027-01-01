@@ -222,6 +222,17 @@ function wbAccountTags(value, accounts, strict = false) {
 }
 
 /** What the panel, tools and notifications may see of an account. No tokens. */
+function wbPublicAuthCheck(check) {
+  if (!check || !WB_AUTH_CHECK_KINDS.includes(check.kind) || !Number.isFinite(check.at) || check.at <= 0) return null
+  return { kind: check.kind, at: check.at, httpStatus: Number.isInteger(check.httpStatus) && check.httpStatus >= 100 && check.httpStatus <= 599 ? check.httpStatus : 0,
+    code: Number.isSafeInteger(check.code) ? check.code : 0 }
+}
+
+function wbPublicChatAvailable(a) {
+  return a.chatAvailable !== undefined ? a.chatAvailable === true :
+    !a.disabled && !a.expired && !a.needsLogin && !a.authPaused && a.chatAuthorized !== false && a.routingEnabled !== false && !a.isKey
+}
+
 function wbPublicAccount(a, accounts = [a]) {
   const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
   const fields = (src, keys) => {
@@ -236,6 +247,9 @@ function wbPublicAccount(a, accounts = [a]) {
   }
   const expired = !wbAccessValid(a)
   const needsLogin = !wbCanAuthorize(a)
+  const catalogRefused = wbCatalogAuthBlocked(a)
+  const authState = wbAccountDisabled(a) ? 'disabled' : needsLogin ? 'needs-login' : wbAuthPaused(a) ? 'paused' :
+    expired ? 'renewing' : catalogRefused ? 'catalog-refused' : 'ready'
   const credits = fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at'])
   if (credits && Number.isFinite(a.credits.resourcePointsRemain) && a.credits.resourcePointsRemain >= 0) {
     credits.resourcePointsRemain = a.credits.resourcePointsRemain
@@ -261,9 +275,17 @@ function wbPublicAccount(a, accounts = [a]) {
     disabled: wbAccountDisabled(a),
     authPaused: wbAuthPaused(a),
     taskPauseUntil: a.taskPauseUntil > Date.now() ? a.taskPauseUntil : 0,
+    taskPauseAt: a.taskPauseUntil > Date.now() && Number.isFinite(a.taskPause?.at) ? a.taskPause.at : 0,
+    taskPauseKind: a.taskPauseUntil > Date.now() && ['auth', 'limited', 'restricted', 'verification', 'cooldown'].includes(a.taskPause?.kind) ? a.taskPause.kind : '',
     enterpriseName: clean(a.enterpriseName),
     expired,
     needsLogin,
+    authState,
+    chatAuthorized: wbChatCanAuthorize(a) && !wbAuthPaused(a),
+    catalogAuthFailure: wbPublicAuthCheck(a.catalogAuthFailure || (catalogRefused ? a.catalogCheck : null)),
+    catalogCheck: wbPublicAuthCheck(a.catalogCheck),
+    lastChat: wbLastChat(a),
+    refreshCheck: wbPublicAuthCheck(a.refreshCheck),
     expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :
       a.uncertainRefreshDigest ? WB_REFRESH_UNKNOWN :
       wbWorkBuddyGrant(a) && a.expiredReason ? wbScrubText(a.expiredReason, a) : '需要登录 WorkBuddy',

@@ -98,7 +98,7 @@ async function wbClaimChat(live, account) {
     // No further awaits between reading the current grant and preferences and committing the turn.
     const [latest, prefs] = await Promise.all([wbLoadAccount(account.id, true), wbLoadPrefs(true)])
     const p = prefs.routing, now = Date.now()
-    if (wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
+    if (wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) || wbCatalogAuthBlocked(latest) ||
         wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
         !wbRouteAllowsModel(prefs, latest, slot.model) || wbRouteBlocked(d, latest, slot.model, now) ||
         (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
@@ -199,17 +199,19 @@ async function wbRoutePersist(d) {
     aliasOwners: d.aliasOwners, quotaResets: resets, holds: d.holds })
 }
 
-async function wbRouteCatalog(account, models, aliasGroups, policy, grant) {
+/** @param {{groups:number, references:number, distinct:number, nonChat:number}} counts */
+async function wbRouteCatalog(account, models, aliasGroups, policy, grant, counts) {
   if (!account || !account.id) return
   const list = Array.isArray(models) ? models : []
   const owner = await wbCatalogOwner(account)
   return wbRouteAtomic(async (d) => {
     const latest = await wbLoadAccount(account.id, true)
-    if (!wbSameLogin(account, latest) || !wbAccessValid(latest) || (grant && grant !== await wbChatCatalogGrant(latest))) return false
+    if (!wbSameLogin(account, latest) || !wbAccessValid(latest) || wbCatalogAuthBlocked(latest) || (grant && grant !== await wbChatCatalogGrant(latest))) return false
     let changed = false
     if (list.length) {
       d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
       d.catalogs[account.id].owner = owner
+      d.catalogs[account.id].counts = counts
       if (policy) d.catalogs[account.id].policy = policy.denied.length > 200 ? { closed: true } : policy
       changed = true
     }
@@ -265,10 +267,10 @@ function wbRouteUnescapeText(text) {
 
 /** UTC offset in ms from "UTC+8", "UTC+08:00" or "GMT-5"; null when absent or out of range. */
 function wbRouteUtcOffsetMs(text) {
-  const m = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(String(text || ''))
+  const m = /^(?:\s*[,，])?\s*(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?(?![\w:+-]|\.\d)/i.exec(String(text || ''))
   if (!m) return null
   const min = Number(m[2]) * 60 + Number(m[3] || 0)
-  if (min > 14 * 60) return null
+  if (Number(m[3] || 0) > 59 || min > 14 * 60) return null
   return (m[1] === '-' ? -1 : 1) * min * 60000
 }
 
@@ -277,11 +279,16 @@ function wbRouteResetFromText(text, now) {
   const s = wbRouteUnescapeText(text)
   if (!s) return 0
   const m = /(?:reset at|将在)\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s)
-    || /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*(?:UTC|GMT)\s*[+-]\s*\d{1,2}(?::?\d{2})?/i.exec(s)
+    || /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?=\s*(?:UTC|GMT))/i.exec(s)
   if (!m) return 0
-  const off = wbRouteUtcOffsetMs(s)
+  const off = wbRouteUtcOffsetMs(s.slice(m.index + m[0].length))
   if (off === null) return 0
-  const at = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) - off
+  const [year, month, day, hour, minute, second] = m.slice(1).map(Number)
+  const stamp = Date.UTC(year, month - 1, day, hour, minute, second)
+  const date = new Date(stamp)
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
+      date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return 0
+  const at = stamp - off
   return Number.isFinite(at) && at > now && at < Date.UTC(2100, 0, 1) ? at : 0
 }
 
@@ -329,7 +336,10 @@ function wbRouteRefusal(status, headers, text) {
     if (wbCanRenewChallenge(headers, text)) return { reason: 'authentication', until: until || now + 60000, scope: 'account', safe: false }
     return null
   }
-  if (status === 403 || WB_REFUSED.test(text || '') || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) {
+  if (status === 400 && (wbChatErrorCode(env, text) === '11128' || WB_REFUSED.test(text || ''))) {
+    return { reason: 'channel-rejected', scope: 'request', safe: false }
+  }
+  if (status === 403 || wbIsRestricted(400, { code, msg: e.message || env.msg || '' })) {
     const wave = status === 403 && (String(code) === '11140' || /unusual activity|账号存在异常行为|已被限制/i.test(text))
     return { reason: 'restricted', until: 0, scope: 'account', safe: false, wave }
   }
@@ -784,8 +794,8 @@ async function wbChatRefused(account, model, refusal, answer) {
 }
 
 async function wbRouteBlock(account, model, refusal, kind) {
-  if (!refusal) return
-  // A revoked sign-in stays off for routing (persisted in prefs) until the user signs in again.
+  if (!refusal || refusal.scope === 'request') return
+  // Authentication state excludes revoked logins without editing user preferences.
   if (refusal.reason === 'revoked') {
     await wbMarkExpired(account, '登录已被 WorkBuddy 撤销')
     return
@@ -889,6 +899,7 @@ const WB_ROUTE_REASON_LABELS = {
 }
 
 function wbRouteReasonLabel(reason) {
+  if (reason === 'channel-rejected') return '本次调用渠道被拒绝（11128），未重试'
   return WB_ROUTE_REASON_LABELS[String(reason || '')] || String(reason || '限制')
 }
 
@@ -1013,24 +1024,14 @@ function wbRouteAccountEnabled(routing, id) {
   return !opt || opt.enabled !== false
 }
 
-/** Boot normalization: accounts whose sign-in was revoked upstream get persistent routing off. */
-async function wbNormalizeRevokedAccounts() {
-  try {
-    const accounts = await wbListAccounts()
-    for (const a of accounts) {
-      if (!wbWorkBuddyGrant(a) || !a.expired) continue
-      if (!wbRevokedReason(String(a.expiredReason || '') + ' ' + String(a.lastError || ''))) continue
-      const prefs = await wbLoadPrefs()
-      const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
-      if (opt && opt.enabled === false && opt.autoDisabled === true) continue
-      await wbRouteSetAutoDisabled(a.id, true, a.expiredReason || a.lastError || 'revoked', a)
-    }
-  } catch (e) {
-    console.error('normalize revoked accounts: ' + (e && e.message))
-  }
+// Account-level chat availability; model-specific permissions/quotas are still
+// checked by the candidate loop. Task/media authorization stays independent.
+function wbAccountChatAvailable(account, routing, blocks = []) {
+  return wbChatCanAuthorize(account) && !wbAuthPaused(account) && wbRouteAccountEnabled(routing, account.id) &&
+    !(Number.isFinite(account.credits?.total) && account.credits.total < WB_BALANCE_RESERVE) &&
+    !blocks.some(block => !block.model && !block.kind) &&
+    (routing?.mode !== 'manual' || routing.manual?.[account.site] === account.id)
 }
-
-
 
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
 function wbChatModelLike(model) {
@@ -1040,7 +1041,8 @@ function wbChatModelLike(model) {
   return true
 }
 
-function wbRouteDefaultSite(all, p) {
+function wbRouteDefaultSite(all, p, chat = false) {
+  if (chat) all = all.filter(wbChatCanAuthorize)
   if (p.mode === 'manual') {
     const site = WB_SITE_IDS.find(id => all.some(a => a.site === id && a.id === p.manual[id] && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)))
     if (site) return site
@@ -1098,7 +1100,7 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
         const pinned = all.find(a => a.id === owner.id)
         if (pinned) await wbCatalogOwner(pinned)
       }
-      const site = picked.siteId || owner?.site || ticket?.site || wbRouteDefaultSite(all, p)
+      const site = picked.siteId || owner?.site || ticket?.site || wbRouteDefaultSite(all, p, options.chat)
       const model = picked.model
       const order = wbRouteOrder(p, options.keyId)
       const adjustable = options.chat && !owner && p.mode !== 'manual' && !tried.size && wbRouteConcreteModel(model)
@@ -1164,6 +1166,7 @@ async function wbRoutePool(ctx, site, model) {
     const balance = a.credits && Number.isFinite(a.credits.total) ? a.credits.total : null
     let reason = ''
     if (!wbCanAuthorize(a)) reason = 'expired'
+    else if (options.chat && wbCatalogAuthBlocked(a)) reason = 'authentication'
     else if (wbAuthPaused(a)) reason = 'authentication'
     else if (!opt.enabled) reason = 'disabled'
     else if (!synthetic && (!wbChatModelLike(model.toLowerCase()) || !wbChatModelId(model) || model.includes('*') ||

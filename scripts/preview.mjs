@@ -10,7 +10,7 @@ const uiDir = join(root, 'sh.kettu', 'ui')
 const port = Number(process.env.PORT || 4183)
 // Opt in with npm run preview -- --fixture after build. Only the synthetic
 // test host runs. Reloading the browser keeps this process's in-memory store.
-const host = process.argv.includes('--fixture') ? await (await import('../test/panel-fixture.mjs')).panelFixture() : null
+const host = process.argv.includes('--fixture') ? await (await import('../test/panel-fixture.mjs')).panelFixture({ taskDemo: process.argv.includes('--tasks') }) : null
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' }
 const themes = JSON.parse(readFileSync(join(root, 'scripts', 'theme-tokens.json'), 'utf8'))
 const demoModels = JSON.parse(readFileSync(join(root, 'scripts', 'demo-models.json'), 'utf8'))
@@ -58,7 +58,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.26',
+  version: '0.5.31',
   workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
@@ -148,6 +148,10 @@ const snapshot = {
 }
 
 // Synthetic route/cache examples, never a real account request.
+snapshot.accounts[0].catalogCheck = { kind: 'ok', httpStatus: 200, at: now - 5000 }
+snapshot.accounts[0].lastChat = { kind: 'delivered', model: 'deepseek-v4.1-flash', httpStatus: 200, tools: 0, at: now - 3200 }
+snapshot.accounts[3].catalogCheck = { kind: 'ok', httpStatus: 200, at: now - 5000 }
+snapshot.accounts[3].lastChat = { kind: 'channel-rejected', model: 'demo-vision', httpStatus: 400, tools: 12, at: now - 2000 }
 snapshot.settings.routing = { mode: 'smart', accounts: {
   wb_demo2: { enabled: false, order: 0, weight: 1 },
   wb_demo3: { enabled: false, autoDisabled: true, order: 1, weight: 2 },
@@ -205,6 +209,10 @@ function installPreview(snapshot, themes) {
     Object.assign(snapshot.routingCenter.channels[0], { waiting: 2, accountId: 'wb_demo1' })
   }
   if (params.get('renewing') === '1') Object.assign(snapshot.accounts[2], { needsLogin: false, hasRefresh: true, routingAutoDisabled: false, expiredReason: '等待 WorkBuddy 续期' })
+  if (params.get('auth') === 'revoked') Object.assign(snapshot.accounts[0], { expired: true, needsLogin: true, authState: 'needs-login',
+    expiredReason: '登录已被 WorkBuddy 撤销，请重新登录', catalogCheck: { kind: 'revoked', at: snapshot.now, httpStatus: 401, code: 12153 } })
+  if (params.get('auth') === 'refused') Object.assign(snapshot.accounts[0], { authState: 'catalog-refused', chatAuthorized: false, chatAvailable: false,
+    catalogCheck: { kind: 'unauthorized', at: snapshot.now, httpStatus: 401, code: 0 } })
   const catalogues = structuredClone(snapshot.providers)
   const demoKey = 'preview-only-demo'
   if (params.get('empty') === '1') {
@@ -294,7 +302,7 @@ function installPreview(snapshot, themes) {
     const day = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
     const credit = snapshot.creditUsage && snapshot.creditUsage.day === day ? snapshot.creditUsage : { day, total: 0, estimated: 0, count: 0, byAccount: {} };
     const rows = snapshot.live || [];
-    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, routingEnabled: a.routingEnabled !== false }));
+    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, chatAuthorized: a.chatAuthorized, chatAvailable: a.chatAvailable, routingEnabled: a.routingEnabled !== false }));
     const live = { running: 0, done: 0, failed: 0, successRate: null, avgDurationMs: null, tokens: { prompt: 0, completion: 0, cached: 0, total: 0 } };
     const byModel = {}, byAccount = {};
     const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, calls: 0, ok: 0, credits: 0, tokens: 0 }));
@@ -349,11 +357,12 @@ function installPreview(snapshot, themes) {
       // Retain a safe trace for checking UI events, without input fields or addresses.
       const { type, requestId, site, id, accountId, accountIds, section, force, includeTravel } = message
       window.__sent ||= []
-      window.__sent.push({ type, requestId, site, id, accountId, accountIds, section, force, includeTravel })
+      window.__sent.push({ type, requestId, site, id, accountId, accountIds, section, force, includeTravel, action: message.action })
       if (window.__fixture && this.view === 'panel') {
         fetch('/fixture', { method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ frame: window.__fixture, message }) }).then(r => r.json()).then(({ replies, copies }) => {
+          body: JSON.stringify({ frame: window.__fixture, message }) }).then(r => r.json()).then(({ replies, copies, writes, wakes }) => {
           window.__fixtureCopies = copies
+          window.__tasks = { writes, wakes }
           for (const reply of replies) listeners.forEach(fn => fn(reply))
           if (type === 'hello' && params.get('tab')) setTimeout(() => document.getElementById('tab-' + params.get('tab'))?.click(), 120)
         }).catch(() => listeners.forEach(fn => fn({ type: 'error', requestId, message: preview })))
@@ -381,6 +390,8 @@ function installPreview(snapshot, themes) {
           emit({ type: 'tasks.progress', data: { done, total, success: done - failed, failed, accountId: id } })
           if (done === total) snap(type)
         }, 500 * (index + 1)))
+      } else if (type === 'tasks.execute' || type === 'tasks.reward' || type === 'tasks.accept' || type === 'tasks.claim') {
+        emit({ type: 'error', message: preview })
       } else if (type === 'tasks.refresh') {
         const at = Date.now()
         for (const row of snapshot.tasks.accounts) {
@@ -488,7 +499,7 @@ function installPreview(snapshot, themes) {
           if (!original) snapshot.accounts.push(account)
           const opt = snapshot.settings.routing.accounts[account.id]
           if (opt?.autoDisabled) { opt.enabled = true; delete opt.autoDisabled }
-          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false,
+          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false, authState: 'ready', chatAuthorized: true, chatAvailable: account.routingEnabled !== false, catalogAuthFailure: null, catalogCheck: null, refreshCheck: null,
             routingEnabled: opt?.enabled !== false, expiresAt: Date.now() + 86400000 * 20 })
           updateAccounts()
           emit({ type: 'login.done', id, account, refresh: '' })
@@ -611,7 +622,7 @@ const server = createServer(async (req, res) => {
       host.plugin.clock.now = Date.now()
       const replies = await host.dispatch(message, frame)
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ replies, copies: host.slots.copies }))
+      res.end(JSON.stringify({ replies, copies: host.slots.copies, writes: host.slots.writes, wakes: host.slots.wakes }))
     } catch { res.writeHead(400).end() }
     return
   }

@@ -620,6 +620,73 @@ function wbParseAsrResponse(payload) {
   return { text: payload.text }
 }
 
+// International live ASR accepts PCM. Bound expansion before allocating samples.
+// Protocol reference: magpie-community/plugins, workbuddy 0.2.104 (MIT).
+function wbWavPcm(bytes) {
+  const bad = () => { throw wbErr('WorkBuddy AI requires a valid 16-bit PCM WAV (mono or stereo, 4–192 kHz, up to 60 seconds)', { status: 400 }) }
+  const word = at => (bytes[at] || 0) + (bytes[at + 1] || 0) * 256
+  const sizeOf = at => word(at) + word(at + 2) * 65536
+  const tag = at => String.fromCharCode(...bytes.slice(at, at + 4))
+  if (bytes.length < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') bad()
+  let format, data
+  const end = sizeOf(4) + 8
+  if (end > bytes.length || end < 44) bad()
+  for (let at = 12; at + 8 <= end;) {
+    const size = sizeOf(at + 4), from = at + 8
+    if (from + size > end) bad()
+    if (tag(at) === 'fmt ') {
+      if (format || size < 16 || word(from) !== 1 || word(from + 14) !== 16) bad()
+      const channels = word(from + 2), rate = sizeOf(from + 4)
+      if (![1, 2].includes(channels) || rate < 4000 || rate > 192000 ||
+          word(from + 12) !== channels * 2 || sizeOf(from + 8) !== rate * channels * 2) bad()
+      format = { channels, rate }
+    }
+    if (tag(at) === 'data') {
+      if (data) bad()
+      data = { from, size }
+    }
+    at = from + size + (size & 1)
+  }
+  if (!format || !data || !data.size || data.size % (format.channels * 2)) bad()
+  const frames = data.size / (format.channels * 2)
+  if (frames / format.rate > 60) bad()
+  const count = Math.floor(frames * 16000 / format.rate)
+  if (!count || count > 60 * 16000) bad()
+  const pcm = new Uint8Array(count * 2)
+  const sample = frame => {
+    let sum = 0
+    for (let c = 0; c < format.channels; c++) {
+      const value = word(data.from + (Math.min(frame, frames - 1) * format.channels + c) * 2)
+      sum += value >= 32768 ? value - 65536 : value
+    }
+    return sum / format.channels
+  }
+  for (let i = 0; i < count; i++) {
+    const x = i * format.rate / 16000, first = Math.floor(x)
+    let value
+    if (format.rate > 16000) {
+      const last = Math.min(frames, Math.max(first + 1, Math.floor((i + 1) * format.rate / 16000)))
+      value = 0
+      for (let j = first; j < last; j++) value += sample(j)
+      value /= last - first
+    } else value = sample(first) + (sample(first + 1) - sample(first)) * (x - first)
+    value = Math.max(-32768, Math.min(32767, Math.round(value)))
+    pcm[i * 2] = value & 255
+    pcm[i * 2 + 1] = (value >> 8) & 255
+  }
+  return pcm
+}
+
+function wbAsrText(data) {
+  const whole = typeof data?.text === 'string' ? data.text : ''
+  const parts = Array.isArray(data?.sentences) ? data.sentences.map(s => s?.text) : []
+  const bare = text => text.replace(/\s+/g, '')
+  if (!parts.length || parts.some(t => typeof t !== 'string') || bare(parts.join('')) !== bare(whole)) return whole
+  const wide = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/
+  return parts.map(t => t.trim()).filter(Boolean).reduce((all, t) => all +
+    (all && !wide.test(all.slice(-1)) && !wide.test(t[0]) ? ' ' : '') + t, '')
+}
+
 // ---- embeddings --------------------------------------------------------------
 
 function wbEmbeddingInput(raw) {

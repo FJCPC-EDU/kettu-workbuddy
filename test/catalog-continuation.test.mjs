@@ -38,10 +38,10 @@ async function boot({ accounts = [a], config = () => ok(), renew = () => apiResp
   await p.waitFor(() => p.providers.has('cn') && p.providers.has('ai'))
   await p.settle()
   let seq = 0
-  const send = async (stream = false, conversation_id = 'stable') => {
+  const send = async (stream = false, conversation_id = 'stable', extra = {}) => {
     const id = 'request-' + ++seq
     const [answer] = await p.emit('network.request', { id, method: 'POST', path: '/v1/cn/chat/completions',
-      body: JSON.stringify({ model, conversation_id, stream, messages: stream ? history : [first] }) })
+      body: JSON.stringify({ model, conversation_id, stream, messages: stream ? history : [first], ...extra }) })
     if (answer.more) await p.waitFor(() => p.finishes.some(f => f.handle === id))
     await p.settle()
     const row = p.store.get('forward-live')?.[0]
@@ -52,6 +52,60 @@ async function boot({ accounts = [a], config = () => ok(), renew = () => apiResp
     rotate: () => hooks.renew(a, { force: true, background: true }),
     sync: () => p.sendFromPanel({ type: 'provider.sync', site: 'workbuddy' }, m => m.type === 'snapshot') }
 }
+
+test('CN catalogue success, 11128 with tools and a delivered short chat are three distinct observations', async () => {
+  const checkin = { day: '2027-01-02', outcome: 'claimed', at: now - 10000 }
+  const { p, send, sent, account, sync, rotations } = await boot({ accounts: [{ ...a, checkin }, b],
+    reply: n => n === 1 ? { ...apiError(400, { code: 11128, msg: 'Illegal API invocation from an unapproved channel private-body' }),
+      headers: { 'www-authenticate': 'Bearer error="invalid_token"', 'retry-after': '10' } } : null })
+  const snapshot = async () => (await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')).data
+  const prefs = structuredClone(p.store.get('prefs'))
+  const initial = (await snapshot()).accounts[0]
+  assert.equal(initial.catalogCheck.httpStatus, 200)
+  assert.equal(initial.lastChat, null)
+  const tools = Array.from({ length: 386 }, (_, i) => ({ type: 'function', function: { name: 'tool_' + i, parameters: { type: 'object' } } }))
+  const messages = [{ role: 'system', content: 'private-system' }, ...Array.from({ length: 13 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: 'private-turn-' + i,
+  }))]
+  const denied = await send(true, 'private-thread', { tools, messages })
+  assert.equal(denied.status, 400)
+  assert.equal(JSON.parse(denied.wire).error.code, '11128')
+  assert.equal(denied.headers['www-authenticate'], undefined)
+  assert.equal(denied.headers['retry-after'], undefined)
+  assert.deepEqual(denied.row.routing.attempts.map(r => r.reason), ['channel-rejected'])
+  assert.deepEqual([denied.row.state, denied.row.stage, denied.row.messages, denied.row.tools], ['failed', 'open', 14, 386])
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0].body.messages, messages)
+  assert.equal(sent[0].body.tools.length, tools.length)
+  assert.equal(sent[0].url, 'https://copilot.tencent.com/v2/chat/completions')
+  assert.equal(sent[0].body.model, model)
+  assert.equal(p.store.get('credit-daily').calls.total, 0)
+  assert.deepEqual(p.store.get('routing-state').blocks, {})
+  assert.equal(p.store.get('workbuddy-chat-owners').sessions.length, 0)
+  p.clock.now += 1000
+  await sync()
+  const view = await snapshot()
+  const [one, two] = view.accounts
+  assert.equal(one.catalogCheck.kind, 'ok')
+  assert.deepEqual(one.lastChat, { kind: 'channel-rejected', model, at: now, httpStatus: 400, tools: 386 })
+  assert.equal(two.lastChat, null)
+  assert.deepEqual(view.accounts.map(a => [a.chatAvailable, a.routingEnabled, a.needsLogin, a.taskPauseUntil]),
+    [[true, true, false, 0], [true, true, false, 0]])
+  assert.deepEqual(account().checkin, checkin)
+  assert.deepEqual(p.store.get('prefs'), prefs)
+  assert.equal(p.store.get('runstate')?.restricted?.[a.id], undefined)
+  assert.match(await p.exports.status(), /聊天.*11128/)
+  assert.match(await p.exports.accounts(), /聊天.*11128/)
+  assert.doesNotMatch(JSON.stringify([view, p.logs, p.store.get('forward-live'), p.store.get('workbuddy-chat-owners'), denied.wire]), /private-|access-token-aaaa|refresh-token-aaaa/)
+  const short = await send(true, 'short', { messages: [first] })
+  assert.match(short.wire, /"content":"fixture".*"finish_reason":"stop"[\s\S]*\[DONE\]/)
+  assert.deepEqual(sent.map(s => s.headers['X-User-Id']), [a.uid, a.uid])
+  assert.equal(rotations.length, 0)
+  assert.equal(p.store.get('credit-daily').calls.total, 1)
+  assert.deepEqual((await snapshot()).accounts[0].lastChat, { kind: 'delivered', model, at: now + 1000, httpStatus: 200, tools: 0 })
+  p.store.set('account:' + a.id, { ...account(), loginAt: now + 2000 })
+  assert.equal((await snapshot()).accounts[0].lastChat, null, 'an old delivery does not verify a new login')
+})
 
 test('a delivered CN turn and its immediate stream use the same current grant without a third config GET', async () => {
   const { p, reads, sent, rotations, account, send } = await boot({ config: n => n === 3 ? apiError(401, { code: 401 }) : ok() })
@@ -121,7 +175,7 @@ test('a renewal during the catalogue read discards the stale challenge and check
   assert.equal(sent[1].headers.Authorization, reads[3].Authorization)
 })
 
-test('an explicit provider refresh rejection wins over a pending continuation, without rotating or resending', async () => {
+test('an explicit provider refresh revocation wins over a pending continuation, without rotating or resending', async () => {
   let release
   const { p, reads, sent, send, sync, rotations } = await boot({ config: n => n === 3 ? new Promise(r => { release = r }) : ok() })
   await send()
@@ -129,7 +183,7 @@ test('an explicit provider refresh rejection wins over a pending continuation, w
   await p.waitFor(() => release)
   const follow = send(true)
   await p.settle()
-  release(challenge)
+  release(revoked)
   await refresh
   assert.equal((await follow).status, 401)
   assert.deepEqual([reads.length, sent.length, rotations.length], [3, 1, 0])
@@ -154,7 +208,9 @@ for (const [why, renewal, remaining, expired] of [
   assert.equal(account().expired, expired)
   assert.deepEqual([rotations.length, reads.length - before, sent.length], [1, 1 + remaining, 1])
   assert.ok(reads.slice(before).every(h => h['X-User-Id'] === a.uid))
-  assert.deepEqual(p.store.get('account:second'), b)
+  const { catalogCheck, ...other } = p.store.get('account:second')
+  assert.deepEqual(other, b)
+  assert.equal(catalogCheck.kind, 'ok')
   assert.equal(p.store.get('credit-daily').calls.total, 1)
 })
 
@@ -188,7 +244,7 @@ test('legacy and malformed owners cannot transfer a conversation or retry to a r
   }
 })
 
-for (const change of ['deadline', 'login', 'credential', 'revoked', 'model', 'tier']) test('submission checks ' + change +
+for (const change of ['deadline', 'login', 'credential', 'revoked', 'catalog401', 'model', 'tier']) test('submission checks ' + change +
   ' after the last asynchronous grant check', async () => {
   const { p, sent, send, reads } = await boot()
   await send()
@@ -197,7 +253,8 @@ for (const change of ['deadline', 'login', 'credential', 'revoked', 'model', 'ti
   let grants = 0
   p.kettu.call = async (name, ...args) => {
     if (name === 'crypto.sha256' && args[0].data.includes(a.access) && ++grants === 2) {
-      const updates = { login: { uid: b.uid }, credential: { credentialRevision: 5 }, revoked: { expired: true }, tier: { tier: { paid: false } } }
+      const updates = { login: { uid: b.uid }, credential: { credentialRevision: 5 }, revoked: { expired: true },
+        catalog401: { catalogCheck: { kind: 'unauthorized', at: now + 29999, httpStatus: 401, code: 0 } }, tier: { tier: { paid: false } } }
       if (change === 'deadline') p.clock.now++
       else if (change === 'model') p.store.set('prefs', { ...p.store.get('prefs'), models: { workbuddy: [] } })
       else p.store.set('account:' + a.id, { ...p.store.get('account:' + a.id), ...updates[change] })
@@ -250,11 +307,26 @@ test('model expiry and explicit permission changes override a recent successful 
     const two = await send(true)
     assert.ok(two.status >= 400, mode)
     assert.equal(sent.length, 1, mode)
-    if (mode === 'catalogue 401') assert.equal(two.status, 401)
+    if (mode === 'catalogue 401') assert.equal(two.row.routing.attempts.length, 0, 'failed authorization never becomes a chat attempt')
     assert.equal(rotations.length, 0)
     assert.equal(reads.length >= 3, mode !== 'manual disable')
     assert.equal(p.store.get('credit-daily').calls.total, 1)
   }
+})
+
+test('a completed conversation cannot reuse its 30-second check after a plain catalogue 401, including restart', async () => {
+  let reject = false
+  const { p, send, sync, sent, rotations, reads } = await boot({ config: () => reject ? apiError(401, {}) : ok() })
+  await send()
+  p.clock.now += 1000
+  reject = true
+  await sync()
+  const n = reads.length
+  assert.ok((await send(true)).status >= 400)
+  assert.deepEqual([sent.length, rotations.length, reads.length], [1, 0, n])
+  const after = await boot({ storage: Object.fromEntries(p.store), config: () => apiError(401, {}) })
+  assert.ok((await after.send(true)).status >= 400)
+  assert.equal(after.sent.length, 0)
 })
 
 test('the continuation window is fixed at the original read and never applies to another conversation or restart', async () => {

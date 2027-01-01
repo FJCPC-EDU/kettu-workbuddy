@@ -165,6 +165,35 @@ test('11128 is an exact channel rejection, a bare 500 never cools down or rewrit
   }
 })
 
+for (const [path, model] of [...paths.map(path => [path, 'fixture']), ['messages', 'claude-fixture']]) {
+  for (const stream of [false, true]) for (const inBand of [false, true]) {
+    test(path + ' isolates 11128 from login and tasks, ' + model + ', stream=' + stream + ', inBand=' + inBand, async () => {
+      const another = makeAccount({ ...account, id: 'wb_other', uid: 'other-user' })
+      const envelope = { type: 'error', error: { code: '11128', message: 'unapproved channel private-channel-body' } }
+      const reply = inBand ? 'event: error\n' + data(envelope) : { status: 400, body: JSON.stringify(envelope),
+        headers: { 'www-authenticate': 'Bearer error="invalid_token"', 'retry-after': '10' } }
+      const { send, sent, p } = await boot([reply], { storage: storageWithAccounts([account, another]) })
+      const answer = await send(path, { model, stream })
+      await p.settle()
+      const row = p.store.get('forward-live')[0]
+      assert.equal(answer.status, inBand ? 200 : 400)
+      assert.match(answer.wire, /11128/)
+      assert.doesNotMatch(answer.wire, /private-channel-body|response.completed|message_stop|\[DONE\]/)
+      assert.equal(answer.headers['www-authenticate'], undefined)
+      assert.equal(answer.headers['retry-after'], undefined)
+      assert.equal(row.state, 'failed')
+      assert.equal(row.routing.attempts.at(-1).reason, 'channel-rejected')
+      assert.equal(sent.length, 1)
+      assert.equal(p.store.get('credit-daily').calls.total, 0)
+      assert.deepEqual(p.store.get('routing-state')?.blocks || {}, {})
+      const view = (await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')).data
+      assert.deepEqual(view.accounts.map(a => [a.needsLogin, a.taskPauseUntil, a.routingEnabled, a.chatAvailable]),
+        [[false, 0, true, true], [false, 0, true, true]])
+      assert.deepEqual(view.accounts.find(a => a.id === row.accountId).lastChat, { kind: 'channel-rejected', model, at: now, httpStatus: inBand ? 200 : 400, tools: 1 })
+    })
+  }
+}
+
 test('11153 learns only a matching tool-to-user boundary on the same login and model, without a retry', async () => {
   const reply = packet({ content: 'ok' }, 'stop') + end
   const { p, send, sent } = await boot([{ status: 400, body: '{"code":11153,"msg":"private"}' }, reply, reply, reply, reply])

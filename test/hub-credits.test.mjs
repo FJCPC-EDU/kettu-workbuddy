@@ -104,6 +104,17 @@ test('clean invalid units, dates and quantities without counting two instances a
   assert.throws(() => p.wbPackageCredits(cn, [{ CapacitySize: 8 }], [], now), /套餐数据/)
 })
 
+test('international same-code expiry batches retain separate grant instances', async () => {
+  const p = await boot(ai, async () => apiResponse({}))
+  const batch = { PackageCode: 'same-code', CapacityUnit: 'credits', DeductionEndTime: now + 3600000, CapacityRemain: 31 }
+  const first = { ...batch, AccountId: 'grant-a', DeductionStartTime: now - 3600000 }
+  const second = { ...batch, AccountId: 'grant-b', DeductionStartTime: now - 1800000, CapacityRemain: 17 }
+  const result = p.wbPackageCredits(ai, [first, second, first], [], now)
+  assert.equal(result.total, 48)
+  assert.equal(result.soonest, now + 3600000)
+  assert.doesNotMatch(JSON.stringify(result), /grant-a|grant-b|DeductionStartTime/)
+})
+
 test('complete cycle summary takes precedence over the visible list, pages cannot duplicate an instance', async () => {
   const p = await boot(cn, async (url, init) => {
     if (url.endsWith(summaryPath)) return apiResponse({ Packages: [{ ...summary[0], CycleTotalCapacity: '8863', CycleRemainCapacity: '397.79' }] })
