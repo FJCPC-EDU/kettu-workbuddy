@@ -1,6 +1,6 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.30",
+  "version": "0.5.31",
   "private": true,
   "type": "module",
   "description": "WorkBuddy routing, tools, images and automatic check-in",

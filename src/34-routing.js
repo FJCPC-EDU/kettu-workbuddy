@@ -267,10 +267,10 @@ function wbRouteUnescapeText(text) {
 
 /** UTC offset in ms from "UTC+8", "UTC+08:00" or "GMT-5"; null when absent or out of range. */
 function wbRouteUtcOffsetMs(text) {
-  const m = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(String(text || ''))
+  const m = /^(?:\s*[,，])?\s*(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?(?![\w:+-]|\.\d)/i.exec(String(text || ''))
   if (!m) return null
   const min = Number(m[2]) * 60 + Number(m[3] || 0)
-  if (min > 14 * 60) return null
+  if (Number(m[3] || 0) > 59 || min > 14 * 60) return null
   return (m[1] === '-' ? -1 : 1) * min * 60000
 }
 
@@ -279,11 +279,16 @@ function wbRouteResetFromText(text, now) {
   const s = wbRouteUnescapeText(text)
   if (!s) return 0
   const m = /(?:reset at|将在)\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s)
-    || /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*(?:UTC|GMT)\s*[+-]\s*\d{1,2}(?::?\d{2})?/i.exec(s)
+    || /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?=\s*(?:UTC|GMT))/i.exec(s)
   if (!m) return 0
-  const off = wbRouteUtcOffsetMs(s)
+  const off = wbRouteUtcOffsetMs(s.slice(m.index + m[0].length))
   if (off === null) return 0
-  const at = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) - off
+  const [year, month, day, hour, minute, second] = m.slice(1).map(Number)
+  const stamp = Date.UTC(year, month - 1, day, hour, minute, second)
+  const date = new Date(stamp)
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
+      date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return 0
+  const at = stamp - off
   return Number.isFinite(at) && at > now && at < Date.UTC(2100, 0, 1) ? at : 0
 }
 

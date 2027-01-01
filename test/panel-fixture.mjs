@@ -26,7 +26,7 @@ export async function panelFixture({ now = Date.now(), storage, taskDemo = false
   const slots = { importResult: 'new', saved: null, launches: 0, copies: 0, profiles: [], writes: [], wakes: 0 }
   const fileName = 'workbuddy-accounts-20261231-091500.wbbackup'
   const native = {
-    async start() { queueMicrotask(() => emit({ type: 'hello', version: '0.5.30' })) },
+    async start() { queueMicrotask(() => emit({ type: 'hello', version: '0.5.31' })) },
     async send(msg) {
       const answer = (result, error) => emit({ type: 'reply', id: msg.id, ok: !error, result, error })
       if (msg.type === 'info') return answer({ os: 'windows', lanIps: [] })

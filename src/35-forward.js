@@ -1709,8 +1709,10 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
 function wbModelListRow(id, name, kind, extra) {
   const row = { id: id, object: 'model', created: 0, owned_by: 'workbuddy', type: kind || 'chat', capabilities: [kind || 'chat'] }
   if (name) row.display_name = name
-  if (extra && extra.contextWindow > 0) row.context_window = extra.contextWindow
-  if (extra && extra.maxOutputTokens > 0) row.max_output_tokens = extra.maxOutputTokens
+  if (Number.isFinite(extra?.contextWindow) && extra.contextWindow > 0) {
+    row.context_window = row.context_length = row.maxInputTokens = extra.contextWindow
+  }
+  if (Number.isFinite(extra?.maxOutputTokens) && extra.maxOutputTokens > 0) row.max_output_tokens = row.maxOutputTokens = extra.maxOutputTokens
   return row
 }
 

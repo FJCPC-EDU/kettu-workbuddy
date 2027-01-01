@@ -1,4 +1,4 @@
-# WorkBuddy · kettu-workbuddy 0.5.30
+# WorkBuddy · kettu-workbuddy 0.5.31
 
 在 Kettu 中使用 WorkBuddy 国内版和 WorkBuddy AI。**每个账号在浏览器完成一次 WorkBuddy 官方授权，模型和任务共用该授权。** 插件按账号续期，不需要再绑定其他产品、填写客户端标识或导入登录文件。这是社区插件，未获腾讯官方背书。
 
@@ -79,11 +79,16 @@ Kettu 状态页显示原生伴随程序的连接状态和握手版本。**设置
 | `POST /v1/chat/completions` | 完整消息、内联图片、函数声明和调用结果 |
 | `POST /v1/responses` | 完整 `input`、`instructions`、`input_image`、`function_call` 与 `function_call_output` |
 | `POST /v1/messages` | 国内模型。Claude 使用原生接口，其他国内聊天模型通过聊天接口转换常用的文字、图片和工具块 |
+| `POST /v1/messages/count_tokens` | 本地估算输入 token，不调用模型；响应头 `x-workbuddy-estimated: true` |
 | `/v1/images/*`、`/v1/videos`、`/v1/media/*`、`/v1/audio/*`、`/v1/embeddings`、`/mcp` | 按模型能力和账号权限处理显式媒体请求。视频取消只停止本地跟踪，无法撤回上游费用 |
 
 在 **设置** 的本机密钥区域选择全部、仅聊天或仅媒体。旧设置默认全部。范围同时过滤模型目录并限制本机密钥接口，覆盖旧版 `/u` 地址。媒体包括图片、视频、语音、嵌入和媒体 MCP。Kettu 自身随机路径供应商入口独立。将带鉴权的完整 `/workbuddy/v1/codex/models` 地址用于 Codex 的 `model_catalog_url`，目录只返回已授权且已勾选的聊天模型。范围调整不撤回已提交请求。详见 [四仓库调研与功能边界](docs/upstream-0.5.26.md)。
 
 聊天请求最多 4 MiB UTF-8，默认 JSON，显式 `stream: true` 启用 SSE。提供完整历史和稳定的 `conversation_id`，工具由调用方执行，逐一回传匹配的调用 ID 和结果。图片理解支持内联 PNG、JPEG、GIF、WebP。模型可用性取决于上游真实目录和授权。生成图片要求转为 Base64 时只会从声明的模型服务域下载，其他来源保留结果 URL。
+
+`/v1/models` 同时提供已知的 `context_window`、`context_length`、`maxInputTokens`、`max_output_tokens` 和 `maxOutputTokens`。这些值来自授权目录，不设置虚构的全局容量。Hermes 消息级 `token_count` 仅接受非负有限数字，校验后移除；上下文与用量继续独立计算。
+
+**国际版语音转写** 通过 `/v1/audio/transcriptions` 接收 JSON Base64 或原始 WAV，使用 WebSocket 提交到 WorkBuddy AI。支持 16 位 PCM WAV、单/双声道、4–192 kHz，最多 1 MB 和 60 秒。本地转为 16 kHz 单声道并按节奏发送；其他编码需先由调用方转为 WAV。四个并发转写为上限，整体等待最多 50 秒。国内版沿用原上传方式。断线、取消和未完整交付不计成功，不重发音频；真实可用性仍取决于上游授权。重置时间只读取紧邻日期的有效 UTC/GMT 时区，非法日期不自动进位。详见 [0.5.31 五仓库调研](docs/upstream-0.5.31.md)。
 
 智能路由优先分配空闲账号。已提交的同轮请求和完整交付的续问各保留最近 512 个归属，30 分钟内可跨重启恢复。未传会话 ID 时以首条用户消息的加盐摘要为依据，相同开场可能视为同一会话。原账号不可用或归属冲突时需恢复原账号或新建会话。遵守手动选路、20 积分预留、模型额度窗口 5% 预留和限流冷却。聊天接口返回 401 或传输失败时不自动重发。明确令牌失效时，续期结果供后续请求使用。
 

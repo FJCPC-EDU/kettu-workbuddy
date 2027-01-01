@@ -309,7 +309,6 @@ test('video: submit returns a task id at once, get polls to completion and credi
 
 for (const [tool, args, path, payload] of [
   ['workbuddy_tts', { text: 'Fixture speech' }, '/agenttool/v1/tts', 'event: audio\ndata: AQIDBA==\n\n'],
-  ['workbuddy_transcribe', { audio: 'AQIDBA==' }, '/agenttool/v1/asr', '{"code":0,"text":"Fixture transcript"}'],
   ['workbuddy_embed', { input: 'Fixture embedding' }, '/v2/embeddings', '{"code":0,"data":[{"embedding":[0.5]}]}'],
 ]) test(`${tool} pins the default service to the explicit site without fallback`, async () => {
   const cn = makeAccount()
@@ -330,6 +329,40 @@ for (const [tool, args, path, payload] of [
   assert.equal(missing.result.isError, true)
   assert.match(missing.result.content[0].text, /HTTP 503/)
   assert.deepEqual(sent, [['www.workbuddy.ai', path]], 'no paid request to the other version')
+})
+
+test('international MCP transcription uses its explicit site and never falls back to China', async () => {
+  const cn = makeAccount(), intl = makeAccount({ id: 'fixture-asr-intl', site: 'workbuddy-ai' })
+  const p = await boot({ accounts: [cn, intl], timeoutCap: 1000 })
+  const bytes = Buffer.alloc(46)
+  bytes.write('RIFF'); bytes.writeUInt32LE(38, 4); bytes.write('WAVEfmt ', 8)
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22)
+  bytes.writeUInt32LE(16000, 24); bytes.writeUInt32LE(32000, 28); bytes.writeUInt16LE(2, 32)
+  bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(2, 40)
+  const args = { audio: bytes.toString('base64'), site: 'workbuddy-ai' }
+  const call = p.kettu.call, opens = []
+  p.kettu.call = async (name, ...values) => {
+    if (name === 'network.ws.open') {
+      opens.push(values[0]); await p.emit('network.ws.open', { id: 'mcp-asr' }); return { id: 'mcp-asr' }
+    }
+    if (name === 'network.ws.close') return null
+    if (name === 'network.ws.send') {
+      const m = values[0], type = m.encoding === 'text' ? JSON.parse(m.data).event : ''
+      if (type) await p.emit('network.ws.message', { id: m.id, encoding: 'text', data: JSON.stringify(
+        type === 'asr.start' ? { event: 'asr.started' } : { event: 'asr.done', data: { text: 'Fixture transcript' } }) })
+      return null
+    }
+    return call(name, ...values)
+  }
+  const selected = await callTool(p, 'workbuddy_transcribe', args)
+  assert.ok(!selected.result.isError, JSON.stringify(selected.result))
+  assert.equal(selected.result.content[0].text, 'Fixture transcript')
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].url, 'wss://www.workbuddy.ai/v2/audio/asr?model=cloud-asr-3')
+  const unavailable = await boot({ accounts: [cn] })
+  const missing = await callTool(unavailable, 'workbuddy_transcribe', args)
+  assert.match(missing.result.content[0].text, /HTTP 503/)
+  assert.equal(unavailable.requests.some(r => r.open || r.start), false)
 })
 
 for (const trigger of ['deadline', 'size']) for (const refuse of [false, true]) test(`MCP ${trigger} continuation accounts only for delivered results (refuse=${refuse})`, async () => {
