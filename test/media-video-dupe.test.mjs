@@ -344,7 +344,8 @@ for (const failCleanup of [false, true]) test(`unsent video releases its reserva
     return orig(name, ...args)
   }
   const [failed] = await p.emit('network.request', videoReq('fixture-renewal-failure'))
-  assert.equal(failed.status, 401, failed.body)
+  assert.equal(failed.status, 502, 'temporary renewal transport failure stops before submission')
+  assert.equal(p.store.get('account:' + account.id).expired, false)
   assert.ok(renewals > 0)
   assert.equal(opens, 0)
   const reserved = p.store.get('media-tasks')

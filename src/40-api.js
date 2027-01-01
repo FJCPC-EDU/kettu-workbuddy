@@ -1,10 +1,9 @@
 // kettu-workbuddy — WorkBuddy API operations: check-in, credits, streak, model
-// catalogue. Check-in follows the official magpie-community
-// WorkBuddy plugin (checkinOf); credits follow magpie-workbuddy-plus board.mjs.
+// catalogue. See also 40-credits.js for WorkBuddy package accounting.
 
 'use strict'
 
-const WB_CHECKIN_BLOCKED = /blocked for security/i
+const WB_CHECKIN_BLOCKED = /blocked for security|security reasons|安全验证|安全拦截|风控|请完成验证/i
 const WB_FAR_FUTURE = 730 * 86400000
 
 function wbMeterNum() {
@@ -15,49 +14,69 @@ function wbMeterNum() {
   return undefined
 }
 
-async function wbSaveCheckin(account, record) {
-  await wbUpdateAccount(account.id, (latest) => {
+// A 200 or a shared business code is not a receipt. Inspect the wording only
+// to classify it, then discard it (Hub checkin_state, v2.8.9–v2.9.6).
+function wbCheckinResponse(status, code, reason) {
+  if (/处理中|请勿重复操作|系统繁忙|稍后再试|\b(?:processing|pending)\b/i.test(reason)) {
+    throw wbErr('签到结果待确认，请刷新', { status, checkinPending: true })
+  }
+  if (/失败|\bfailed\b/i.test(reason)) throw wbErr('签到未成功，请稍后刷新', { status, checkinRejected: true })
+  if (code === 1001 || ((code === 0 || code === 10001) && /已签到|already checked[ -]in/i.test(reason))) {
+    throw wbErr('今日已签到', { status, code: 1001, checked: true })
+  }
+}
+
+async function wbSaveCheckin(account, record, rejected = false) {
+  const saved = await wbUpdateAccount(account.id, (latest) => {
+    if (!wbSameLogin(account, latest) || latest.expired || wbAccountDisabled(latest)) return false
+    const previous = latest.checkin
+    if (previous?.day > record.day || (previous?.day === record.day && ['claimed', 'done'].includes(previous.outcome) && record.outcome !== 'claimed')) return false
+    if ((['claimed', 'done'].includes(record.outcome) || rejected) && latest.checkinPendingDay === record.day) delete latest.checkinPendingDay
     latest.checkin = record
     if (record.streak) latest.streak = Object.assign({}, latest.streak || {}, { days: record.streak, at: record.at })
     latest.updatedAt = Date.now()
   })
-  return record
+  if (saved) return record
+  const current = await wbLoadAccount(account.id, true)
+  if (wbSameLogin(current, account) && current.checkin?.day === record.day && ['claimed', 'done'].includes(current.checkin.outcome)) return current.checkin
+  throw wbErr('账号状态已变化或无法保存签到记录，请刷新', { stopped: true })
 }
 
 /** Daily check-in for one account: read the activity status, then claim when unchecked. */
 async function wbCheckin(account) {
+  return wbWithTaskLock(account.id, () => wbCheckinLocked(account))
+}
+
+async function wbCheckinLocked(account) {
   const site = wbSite(account.site)
   const day = wbDay()
   const mk = (outcome, extra) => Object.assign({ day: day, outcome: outcome, at: Date.now() }, extra || {})
-  if (wbIsKeyAccount(account)) return mk('ineligible', { message: 'API Key 账号不支持个人签到' })
+  if (account.enterpriseId || !wbCanAuthorize(account)) return mk('ineligible', { message: '需要登录 WorkBuddy 个人账号' })
+  if (wbTasksPaused(account)) return mk('blocked', { message: '该账号任务已暂停，请次日再试' })
   // A paused CN account (401 / 12153) makes no upstream request at all, so batch jobs
   // never hammer the session into a revocation.
   if (wbAuthPaused(account)) {
-    const hint = site.ai ? '' : '；国内版请确认 X-Device-Token 有效后重新登录'
+    const hint = site.ai ? '' : '，请在浏览器重新登录 WorkBuddy'
     return mk('ineligible', { message: '账号鉴权暂时失败，已暂停本次操作' + hint })
   }
-  // Post-login warm-up (hub login_warmup_minutes): a freshly signed-in account skips
-  // check-in for its short warm-up window instead of adding more calls right away.
-  if (Number(account.loginWarmupUntil) > Date.now()) {
-    return mk('ineligible', { message: '新登录账号预热中，稍后再执行签到' })
-  }
+  // Post-login warm-up only deprioritizes routing in the hub; it never blocks check-in.
+  // Manual or scheduled check-in may run as soon as the account is signed in.
   let status
   try {
     status = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
   } catch (e) {
-    if (Number(e.code) === 1001) return await wbSaveCheckin(account, mk('done'))
-    if (!wbDropped(e)) {
-      const message = wbScrubText(e.message || String(e), account)
-      await wbLog('签到失败：' + message, 'error', account)
-      return await wbSaveCheckin(account, mk('failed', { message: message }))
-    }
-    throw e
+    if (e.checked) return wbSaveCheckin(account, mk('done'))
+    if (e.signInGone || e.authChanged || e.renewalFailed) throw e
+    const message = wbDropped(e) ? '未能读取签到状态，请重试' : wbScrubText(e.message, account)
+    await wbLog('签到失败：' + message, 'error', account)
+    return wbSaveCheckin(account, mk(e.blocked || e.restricted ? 'blocked' : 'failed', { message, ...(e.taskAuthRefusal ? { authRefused: true } : {}) }))
   }
-  if (!status || status.active !== true) {
+  if (status?.active === false) {
     const record = await wbSaveCheckin(account, mk('inactive'))
     await wbLog('签到：当前没有签到活动', 'info', account)
     return record
   }
+  if (!wbTaskOwned(status, account)) return wbSaveCheckin(account, mk('failed', { message: '签到状态无法核对，请刷新' }))
   const checked = status.today_checked_in !== undefined ? status.today_checked_in : status.todayCheckedIn
   if (checked === true) {
     const raw = Number(status.today_credit !== undefined ? status.today_credit : status.daily_credit)
@@ -66,148 +85,121 @@ async function wbCheckin(account) {
     await wbLog('今日已签到' + (record.credit ? '（+' + record.credit + ' 积分）' : ''), 'ok', account)
     return record
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const got = await wbMeter(account, '/v2/billing/meter/daily-checkin', {})
-      const credit = Number(got && got.credit)
-      const streak = Number(got && got.streak_days)
-      const record = await wbSaveCheckin(
-        account,
-        mk('claimed', {
-          credit: Number.isFinite(credit) && credit > 0 ? credit : 0,
-          streak: Number.isFinite(streak) && streak > 0 ? streak : 0,
-          message: got && got.message ? wbScrubText(got.message, account) : '',
-        }),
-      )
-      await wbLog('签到成功' + (record.credit ? '，+' + record.credit + ' 积分' : '') + (record.streak ? '，连续 ' + record.streak + ' 天' : ''), 'ok', account)
-      return record
-    } catch (e) {
-      const code = Number(e.code)
-      if (code === 1001) return await wbSaveCheckin(account, mk('done'))
-      if (code === 1002) return await wbSaveCheckin(account, mk('ineligible', { message: wbScrubText(e.message || '', account) }))
-      if (code === 1003) return await wbSaveCheckin(account, mk('inactive', { message: wbScrubText(e.message || '', account) }))
-      if (e.status === 401) {
-        // The check-in takes the app's own session; a refusal here is not a failure of the sign-in.
-        let usable = false
-        try {
-          await wbMeter(account, '/billing/meter/get-user-resource-summary', {})
-          usable = true
-        } catch (err) {
-          usable = false
-        }
-        if (usable) return await wbSaveCheckin(account, mk('ineligible', { message: site.name + ' 的签到需要在官方客户端内完成' }))
-        throw e
-      }
-      const said = String(e.said || e.message || '')
-      const blocked = WB_CHECKIN_BLOCKED.test(said)
-      const transient = (e.status >= 500 || code === 10000) && !blocked && !e.network
-      if (transient && attempt < 2) {
-        await wbSleep(attempt === 0 ? 1000 : 2000)
-        continue
-      }
-      if (e.network || wbDropped(e)) throw e
-      const message = wbScrubText(e.message || said, account)
-      // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
-      if (blocked) {
-        await wbLog('签到被安全检查拦截，今天不再自动重试：' + message, 'warn', account)
-        return await wbSaveCheckin(account, mk('blocked', { message: message }))
-      }
-      await wbLog('签到失败：' + message, 'error', account)
-      return await wbSaveCheckin(account, mk('failed', { message: message }))
+  if (status.active !== true || checked !== false || !wbTaskAllowed(status) || day !== wbDay()) return wbSaveCheckin(account, mk('failed', { message: '签到状态不完整，请刷新' }))
+  try {
+    const latest = await wbLoadAccount(account.id, true)
+    if (!wbSameLogin(latest, account) || !wbCanAuthorize(latest) || latest.enterpriseId || wbAuthPaused(latest) || wbTasksPaused(latest)) {
+      return mk('ineligible', { message: '账号状态已变化，请刷新' })
     }
+    if (latest.checkin && latest.checkin.day === day && ['claimed', 'done'].includes(latest.checkin.outcome)) return latest.checkin
+    // An interrupted write can only be reconciled by a later status read.
+    if (latest.checkinPendingDay === day) return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    if (!await wbUpdateAccount(account.id, a => {
+      if (!wbSameLogin(a, latest) || !wbCanAuthorize(a) || wbAuthPaused(a) || wbTasksPaused(a) || a.checkinPendingDay === day ||
+          (a.checkin?.day === day && ['claimed', 'done'].includes(a.checkin.outcome))) return false
+      a.checkinPendingDay = day
+    }) || day !== wbDay()) throw wbErr('未保存签到记录，已暂停')
+    const got = await wbMeter(latest, '/v2/billing/meter/daily-checkin', {})
+    if (!wbTaskOwned(got, account) || got.ok === false || got.success === false || got.today_checked_in === false ||
+        (wbTaskNumber(got.credit) === null && wbTaskNumber(got.streak_days) === null && got.today_checked_in !== true)) {
+      return wbSaveCheckin(latest, mk('failed', { message: '签到结果待确认，请刷新' }))
+    }
+    const credit = Number(got && got.credit)
+    const streak = Number(got && got.streak_days)
+    const record = await wbSaveCheckin(
+      account,
+      mk('claimed', {
+        credit: Number.isFinite(credit) && credit > 0 ? credit : 0,
+        streak: Number.isFinite(streak) && streak > 0 ? streak : 0,
+      }),
+    )
+    await wbLog('签到成功' + (record.credit ? '，+' + record.credit + ' 积分' : '') + (record.streak ? '，连续 ' + record.streak + ' 天' : ''), 'ok', account)
+    return record
+  } catch (e) {
+    const code = Number(e.code)
+    if (e.signInGone || e.authChanged) throw e
+    if (e.checked) return await wbSaveCheckin(account, mk('done'))
+    if (e.taskAuthRefusal) return wbSaveCheckin(account, mk('failed', { message: e.message, authRefused: true }), true)
+    if (e.status === 401) throw e
+    const blocked = e.blocked || e.restricted
+    const message = wbDropped(e) && !e.notSent ? '签到结果待确认，请刷新' : wbScrubText(e.message, account)
+    // A security block stands for the day: automatic runs skip it (magpie checkinOf outcome "blocked").
+    if (blocked) {
+      await wbLog('签到被安全检查拦截，今天不再自动重试：' + message, 'warn', account)
+      return await wbSaveCheckin(account, mk('blocked', { message: message }))
+    }
+    if (e.status < 500 && (code === 1002 || code === 1003)) {
+      return wbSaveCheckin(account, mk(code === 1002 ? 'ineligible' : 'inactive', { message }), true)
+    }
+    await wbLog('签到失败：' + message, 'error', account)
+    const rejected = e.notSent || e.checkinRejected || (!e.checkinPending && [400, 403, 429].includes(e.status))
+    return await wbSaveCheckin(account, mk('failed', { message: message }), rejected)
   }
-  return await wbSaveCheckin(account, mk('failed', { message: '签到重试后仍失败' }))
 }
 
 /** Read-only check-in status, used by the account refresh. */
 async function wbCheckinStatus(account) {
-  if (wbIsKeyAccount(account)) return { active: false, checked: false, credit: 0, streak: 0, at: Date.now() }
+  if (!wbCanAuthorize(account) || account.enterpriseId || wbTasksPaused(account)) return { active: false, checked: false, credit: 0, streak: 0, at: Date.now() }
   const s = await wbMeter(account, '/v2/billing/meter/checkin-activity-status', {})
   const checked = s && (s.today_checked_in !== undefined ? s.today_checked_in : s.todayCheckedIn)
   return {
     active: !!(s && s.active === true),
-    checked: checked === true,
+    checked: checked === true && wbTaskOwned(s, account),
     credit: Number(s && s.today_credit) || 0,
     streak: Number(s && s.streak_days) || 0,
     at: Date.now(),
   }
 }
 
-/** Credit balance of an account (personal packages, or the enterprise monthly allowance). */
-async function wbFetchCredits(account) {
+// Status refreshes and task readbacks can overlap. Publish one observation per
+// login, never a partial page or a result belonging to an earlier browser login.
+const wbCreditReads = new Map()
+function wbFetchCredits(account) {
+  if (!wbCanAuthorize(account)) return Promise.resolve(null)
+  const key = wbLoginKey(account)
+  if (wbCreditReads.has(key)) return wbCreditReads.get(key)
+  const task = wbReadCredits(account).finally(() => wbCreditReads.delete(key))
+  wbCreditReads.set(key, task)
+  return task
+}
+
+async function wbReadCredits(account) {
   const site = wbSite(account.site)
   const now = Date.now()
-  let credits = null
-  if (wbIsKeyAccount(account)) return null
+  let credits, tier
   if (account.enterpriseId) {
     const u = await wbBillingRequest(account, site.billing, '/billing/meter/get-enterprise-user-usage', {})
     const limit = wbMeterNum(u && u.limitNum), used = wbMeterNum(u && u.credit)
-    if (limit === undefined || used === undefined) throw wbErr('企业积分接口缺少额度或用量')
+    if (!(limit >= 0 && used >= 0)) throw wbErr('企业积分接口缺少额度或用量')
     credits = {
-      total: Math.round(Math.max(0, limit - used) * 100) / 100,
-      limit: Math.round(limit * 100) / 100,
-      used: Math.round(used * 100) / 100,
-      resets: wbBeijingMs(u && u.cycleResetTime),
+      total: wbMeterRound(Math.max(0, limit - used)),
+      limit: wbMeterRound(limit),
+      used: wbMeterRound(used),
+      resets: wbCreditTime(u.cycleResetTime || u.cycleEndTime),
       enterprise: true,
       source: 'enterprise-usage',
       at: now,
     }
   } else {
-    let data = null
-    let lastErr = null
-    const attempts = [
-      { base: site.billing, path: '/billing/meter/get-user-resource' },
-      { base: site.endpoint, path: '/v2/billing/meter/get-user-resource' },
-    ]
-    for (const attempt of attempts) {
-      try {
-        data = await wbBillingRequest(account, attempt.base, attempt.path, {})
-        lastErr = null
-        break
-      } catch (e) {
-        lastErr = e
-        if (wbDropped(e)) break
-      }
-    }
-    if (lastErr) throw lastErr
-    const found = (data && data.Response && data.Response.Data) || data || {}
-    const rows = Array.isArray(found.Accounts) ? found.Accounts : found.TotalCount === 0 ? [] : null
-    if (!rows) throw wbErr('积分接口缺少 Accounts 列表')
-    let total = 0
-    let soonest = 0
-    for (const a of rows) {
-      if (!a || typeof a !== 'object') throw wbErr('积分接口返回了无法解析的套餐数据')
-      const unit = (String(a.CapacityUnit || a.OriginUnit || '').trim() || '').toLowerCase()
-      if (unit && unit !== 'credit' && unit !== 'credits') continue
-      const end = wbBeijingMs(a.CycleEndTime) || wbBeijingMs(a.ExpiredTime) || Number(a.DeductionEndTime) || 0
-      if (end && end <= now) continue
-      let left = wbMeterNum(a.CycleCapacityRemainPrecise, a.CycleCapacityRemain, a.CapacityRemainPrecise, a.CapacityRemain)
-      if (left === undefined) {
-        const size = wbMeterNum(a.CycleCapacitySizePrecise, a.CycleCapacitySize, a.CapacitySizePrecise, a.CapacitySize)
-        const used = wbMeterNum(a.CycleCapacityUsedPrecise, a.CycleCapacityUsed, a.CapacityUsedPrecise, a.CapacityUsed)
-        if (size === undefined || used === undefined) throw wbErr('积分接口返回了无法解析的套餐数据（缺少额度或用量）')
-        left = Math.max(0, size - used)
-      }
-      if (!(left > 0)) continue
-      total += left
-      if (end && end <= now + WB_FAR_FUTURE && (!soonest || end < soonest)) soonest = end
-    }
-    credits = { total: Math.round(total * 100) / 100, soonest: soonest, source: 'personal-packages', at: now }
+    const reading = await wbPersonalCredits(account, site, now)
+    credits = reading.credits
+    tier = reading.tier
   }
-  await wbUpdateAccount(account.id, (latest) => {
-    if (String(latest.enterpriseId || '') !== String(account.enterpriseId || '')) return false
+  const saved = await wbUpdateAccount(account.id, (latest) => {
+    if (!wbSameLogin(latest, account) || !wbCanAuthorize(latest) || latest.credits?.at > now) return false
     latest.credits = credits
-    latest.updatedAt = now
-    latest.lastError = ''
+    if (tier) latest.tier = tier
+    latest.updatedAt = Date.now()
+    if (!latest.uncertainRefreshDigest && !latest.aheadFails) latest.lastError = ''
   })
+  if (!saved) throw wbErr('账号已变化或无法保存积分，请刷新', { authChanged: true })
   return credits
 }
 
 /** Login streak and today's activity, as the growth center shows them. */
 async function wbFetchStreak(account, opts) {
-  if (wbIsKeyAccount(account)) return null
-  // Background refreshes pass noRetry so a rate-limited account never stalls the hourly tick.
-  const requestOpts = opts && opts.noRetry ? { noRetry: true } : undefined
+  if (!wbTaskEligible(account)) return null
+  const requestOpts = { noRetry: !!opts?.noRetry, taskAuth: true }
   const s = await wbGet(account, '/activity/growth/streak', requestOpts)
   let active = false
   try {
@@ -224,7 +216,10 @@ async function wbFetchStreak(account, opts) {
     active: active,
     at: Date.now(),
   }
-  await wbUpdateAccount(account.id, (latest) => { latest.streak = streak })
+  await wbUpdateAccount(account.id, latest => {
+    if (!wbSameLogin(latest, account) || latest.expired) return false
+    latest.streak = streak
+  })
   return streak
 }
 
@@ -236,12 +231,13 @@ async function wbFetchStreak(account, opts) {
 
 // "x0.11", "0.50x", "0.34 credits", "0" are rates; "" (Auto) floats with the task.
 function wbCreditsRate(credits) {
+  if (typeof credits !== 'number' && typeof credits !== 'string') return null
   const s = String(credits === undefined || credits === null ? '' : credits)
     .trim()
     .toLowerCase()
     .replace(/\s+credits?$/, '')
     .replace(/^x+|x+$/g, '')
-  if (s === '') return null
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null
   const n = Number(s)
   return Number.isFinite(n) && n >= 0 ? n : null
 }
@@ -323,25 +319,31 @@ function wbPromoScheduleLive(schedule, now) {
   return false
 }
 
-/** Promotion records of /v3/config keyed by model id (raw, schedules intact). */
-function wbModelPromos(cfg) {
-  const byModel = {}
+/** Keep only the display text, discount and clock ranges of each promotion. */
+function wbModelPromos(cfg, account = {}) {
+  const byModel = Object.create(null)
   const list = Array.isArray(cfg && cfg.modelPromotions) ? cfg.modelPromotions : []
   for (const p of list) {
     if (!p || typeof p !== 'object' || p.enabled === false) continue
     const ids = Array.isArray(p.modelIds) ? p.modelIds : []
     if (!ids.length) continue
     const discount = p.discount && typeof p.discount === 'object' ? p.discount : null
-    const factor = discount && discount.factor !== undefined && discount.factor !== null ? Number(discount.factor) : null
+    const factor = wbMeterNum(discount?.factor) ?? null
     const discounted = discount ? wbCreditsRate(discount.discountedCredits) : null
+    const schedule = p.schedule && typeof p.schedule === 'object' ? p.schedule : null
+    const date = s => typeof s === 'string' && Number.isFinite(Date.parse(s)) ? s : undefined
+    if ((p.schedule != null && (!schedule || Array.isArray(schedule))) ||
+        (schedule?.validFrom && !date(schedule.validFrom)) || (schedule?.validUntil && !date(schedule.validUntil)) ||
+        (schedule?.daily != null && !Array.isArray(schedule.daily))) continue
     const promo = {
-      label: p.badge ? String(p.badge.label || p.badge.labelEn || '') : '',
-      labelEn: p.badge ? String(p.badge.labelEn || '') : '',
-      note: p.hover ? String(p.hover.textZh || p.hover.textEn || '').slice(0, 240) : '',
-      noteEn: p.hover ? String(p.hover.textEn || '').slice(0, 240) : '',
+      label: wbCatalogLabel(p.badge?.label || p.badge?.labelEn, account),
+      labelEn: wbCatalogLabel(p.badge?.labelEn, account),
+      note: wbCatalogLabel(p.hover?.textZh || p.hover?.textEn, account).slice(0, 240),
+      noteEn: wbCatalogLabel(p.hover?.textEn, account).slice(0, 240),
       factor: factor !== null && Number.isFinite(factor) ? factor : null,
       discounted: discounted,
-      schedule: p.schedule && typeof p.schedule === 'object' ? { validFrom: p.schedule.validFrom, validUntil: p.schedule.validUntil, daily: p.schedule.daily } : null,
+      schedule: schedule ? { validFrom: date(schedule.validFrom), validUntil: date(schedule.validUntil),
+        daily: Array.isArray(schedule.daily) ? schedule.daily.slice(0, 24).map(t => ({ start: wbHhmm(t?.start), end: wbHhmm(t?.end) })) : [] } : null,
     }
     for (const id of ids) {
       if (typeof id !== 'string' || !id) continue
@@ -400,6 +402,9 @@ function wbCatalogRow(raw) {
   if (raw.reasoning) row.reasoning = true
   if (Array.isArray(raw.efforts) && raw.efforts.length) row.efforts = raw.efforts.slice(0, 12)
   if (typeof raw.defaultEffort === 'string' && raw.defaultEffort) row.defaultEffort = raw.defaultEffort
+  for (const key of ['supportsToolCall', 'supportsImages', 'supportsReasoning']) {
+    if (typeof raw[key] === 'boolean') row[key] = raw[key]
+  }
   if (raw.images === true) row.images = true
   if (raw.custom === true) row.custom = true
   return row
@@ -407,7 +412,7 @@ function wbCatalogRow(raw) {
 
 /** Tidy display titles: duplicate names get "(SUFFIX)" and opaque names carry their id. */
 function wbFinishCatalog(rows) {
-  const byTitle = {}
+  const byTitle = Object.create(null)
   for (const row of rows) {
     const key = row.title.toLowerCase()
     if (!byTitle[key]) byTitle[key] = []
@@ -467,6 +472,11 @@ function wbDefaultEffortOf(d, efforts) {
   return own && efforts.indexOf(own) >= 0 ? own : ''
 }
 
+// Keep the chat request path and provider injection on the same active list.
+function wbConfigAgent(cfg, siteId) {
+  return wbProductConfig(cfg, { siteId }).agent
+}
+
 /**
  * Reads the signed-in account's product config and returns its chat models with metadata.
  * Also appends an enterprise's own `custom:` models carried in the config (magpie liveModels).
@@ -476,14 +486,13 @@ function wbCatalogFromConfig(cfg, opts) {
   const options = opts || {}
   const en = options.lang === 'en'
   const siteId = options.siteId || ''
-  const agents = Array.isArray(cfg && cfg.agents) ? cfg.agents : []
-  const cli = agents.find((a) => a && a.name === 'cli')
-  const ids = cli && Array.isArray(cli.models) ? cli.models.filter((x) => typeof x === 'string' && x) : []
-  const details = Array.isArray(cfg && cfg.models) ? cfg.models : []
-  const promos = wbModelPromos(cfg)
+  cfg = wbProductConfig(cfg, options)
+  const agent = wbConfigAgent(cfg, siteId)
+  const ids = agent?.models || []
+  const details = new Map(cfg.models.map(m => [m.id.toLowerCase(), m]))
+  const promos = cfg.promos
   const rows = []
   const add = (id, d) => {
-    if (rows.some((m) => m.id === id)) return
     const tags = Array.isArray(d.tags) ? d.tags : []
     const ctx = Number(d.maxInputTokens)
     const maxOut = Number(d.maxOutputTokens)
@@ -504,30 +513,14 @@ function wbCatalogFromConfig(cfg, opts) {
         efforts: levels,
         defaultEffort: wbDefaultEffortOf(d, efforts),
         images: d.supportsImages === true,
+        supportsImages: d.supportsImages, supportsToolCall: d.supportsToolCall, supportsReasoning: d.supportsReasoning,
         custom: id.indexOf('custom:') === 0,
       }),
     )
   }
   for (const id of ids) {
-    if (rows.length >= 80) break
-    add(id, details.find((m) => m && m.id === id) || {})
-  }
-  // Enterprise custom models the config lists itself (cli present, modelType enterprise).
-  if (cli) {
-    for (const d of details) {
-      if (rows.length >= 90) break
-      if (d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0) add(d.id, d)
-    }
-  }
-  // Enterprise custom models from the console endpoint (when supplied).
-  if (Array.isArray(options.custom)) {
-    for (const d of options.custom) {
-      if (rows.length >= 90) break
-      if (d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0) {
-        const detail = details.find((m) => m && m.id === d.id) || d
-        add(d.id, detail)
-      }
-    }
+    if (rows.length >= 200) break
+    add(id, details.get(id.toLowerCase()) || {})
   }
   return wbFinishCatalog(rows)
 }
@@ -555,9 +548,6 @@ function wbModelCapAliasGroups(cfg) {
   return out
 }
 
-/** Media models (image / video) from the same /v3/config payload. */
-
-
 /** Panel view of one catalogue row at `now`: live 新 / 限时 / 免费 badges and the tooltip note. */
 function wbModelOption(row, now) {
   if (!row || typeof row !== 'object') return null
@@ -583,6 +573,10 @@ function wbModelOption(row, now) {
     promoNote: promo ? [promo.label, promo.note].filter(Boolean).join('：') + (promo.hours ? '（' + promo.hours + '）' : '') : '',
     ...(Array.isArray(row.efforts) && row.efforts.length ? { efforts: row.efforts, defaultEffort: row.defaultEffort || '' } : {}),
     ...(row.images ? { images: true } : {}),
+    ...(typeof row.supportsImages === 'boolean' ? { supportsImages: row.supportsImages } : {}),
+    ...(typeof row.supportsToolCall === 'boolean' ? { supportsToolCall: row.supportsToolCall } : {}),
+    ...(typeof row.supportsReasoning === 'boolean' ? { supportsReasoning: row.supportsReasoning } : {}),
+    ...(row.maxOutputTokens ? { maxOutputTokens: row.maxOutputTokens } : {}),
     ...(row.custom ? { custom: true } : {}),
   }
 }
@@ -593,6 +587,11 @@ function wbProviderModelOf(row) {
   if (row.contextWindow > 0) out.contextWindow = row.contextWindow
   if (row.maxOutputTokens > 0) out.maxOutputTokens = row.maxOutputTokens
   if (row.reasoning) out.reasoning = true
+  // Kettu accepts a display name but has no image or function capability keys.
+  const labels = []
+  if (row.supportsImages) labels.push('图片')
+  if (row.supportsToolCall) labels.push('工具')
+  if (labels.length) out.name += ' · ' + labels.join(' / ')
   return out
 }
 
@@ -600,27 +599,76 @@ function wbProviderModelOf(row) {
 async function wbEnterpriseCustomModels(account) {
   const id = typeof account.enterpriseId === 'string' ? account.enterpriseId.trim() : ''
   if (!id) return []
-  const site = wbForwardSite(account)
+  const site = wbSite(account.site)
   try {
-    const env = await wbGet(account, '/console/enterprises/' + encodeURIComponent(id) + '/config/models', { base: site.endpoint, timeoutMs: 8000, noRetry: true })
+    const env = await wbGet(account, '/console/enterprises/' + encodeURIComponent(id) + '/config/models', { base: site.endpoint, timeoutMs: 8000, noRetry: true, optionalCatalog: true })
     // wbRequest already unwraps {code, msg, data}: a data array comes back as the array, a data object stays an object.
     const list = Array.isArray(env) ? env : env && Array.isArray(env.models) ? env.models : env && Array.isArray(env.list) ? env.list : []
-    return list.filter((d) => d && typeof d.id === 'string' && d.id.indexOf('custom:') === 0)
+    return list.filter((d) => d && typeof d.id === 'string' && d.id.trim().indexOf('custom:') === 0)
   } catch (e) {
+    if (e.signInGone || e.authChanged || e.renewalFailed) throw e
     return []
   }
 }
 
-/** Reads the signed-in account's /v3/config and returns { rows (chat), media (image/video), raw }. */
-async function wbModelCatalogAll(account) {
-  const site = wbForwardSite(account)
-  const cfg = await wbGet(account, '/v3/config', { base: site.endpoint })
-  let custom = null
-  if (account.enterpriseId) custom = await wbEnterpriseCustomModels(account)
-  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id, custom: custom })
+const wbCatalogReads = new Map()
+// A failed lookup is different from a login that hasn't been checked yet.
+// Remember only the expiry, never a rejected document or an empty model cache.
+const wbCatalogMissUntil = new Map()
+
+function wbModelCatalogAll(account) {
+  const key = wbLoginKey(account)
+  if (!wbCatalogReads.has(key)) {
+    const task = wbReadCatalog(account).finally(() => wbCatalogReads.delete(key))
+    wbCatalogReads.set(key, task)
+  }
+  return wbCatalogReads.get(key)
+}
+
+async function wbClearLoginCatalog(account, startedAt) {
+  const key = wbLoginKey(account)
+  if (wbMediaCatalogs.get(key)?.at <= startedAt) wbMediaCatalogs.delete(key)
+  await wbRouteAtomic(async state => {
+    const cached = state.catalogs[account.id]
+    if (cached?.at > startedAt || !wbSameLogin(account, await wbLoadAccount(account.id, true))) return
+    wbCatalogMissUntil.delete(key)
+    wbCatalogMissUntil.set(key, Date.now() + WB_CATALOG_TTL_MS)
+    if (wbCatalogMissUntil.size > 500) wbCatalogMissUntil.delete(wbCatalogMissUntil.keys().next().value)
+    if (!cached) return
+    delete state.catalogs[account.id]
+    await wbRoutePersist(state)
+  })
+}
+
+async function wbReadCatalog(account, chatCatalog = false) {
+  const site = wbSite(account.site)
+  const startedAt = Date.now()
+  wbChatCatalogChecks.delete(wbRouteData?.catalogs[account.id])
+  let cfg
+  try {
+    cfg = await wbGet(account, '/v3/config', { base: site.endpoint, noRetry: true, chatCatalog })
+  } catch (e) {
+    if (e.catalogAuthRefusal || e.signInGone || e.redirect || e.catalogFormat || e.restricted ||
+        (!e.network && !e.notSent && !e.authChanged && !(e.status >= 500))) {
+      await wbClearLoginCatalog(account, startedAt)
+    }
+    throw e
+  }
+  const rows = wbCatalogFromConfig(cfg, { lang: site.billingLanguage, siteId: site.id })
   const capAliases = wbModelCapAliasGroups(cfg)
-  await wbRouteCatalog(account, rows, capAliases)
-  return { rows: rows, media: wbMediaModelsFromConfig(cfg), raw: cfg, capAliases: capAliases }
+  const entry = rows.length && await wbRouteCatalog(account, rows, capAliases, cfg.policy, cfg.grant)
+  if (!rows.length) await wbClearLoginCatalog(account, startedAt)
+  else if (!entry) throw wbErr('WorkBuddy 登录已变化，请刷新模型目录', { authChanged: true })
+  const media = wbMediaModelsFromConfig(cfg)
+  const key = wbLoginKey(account)
+  if (rows.length) wbCatalogMissUntil.delete(key)
+  wbMediaCatalogs.delete(key)
+  wbMediaCatalogs.set(key, { at: Date.now(), media })
+  if (wbMediaCatalogs.size > 500) wbMediaCatalogs.delete(wbMediaCatalogs.keys().next().value)
+  const reason = media.length && cfg.reason === '聊天模型列表为空' ? '仅返回媒体模型，聊天模型列表为空' : cfg.reason
+  const catalogError = rows.length ? '' : reason + '（HTTP ' + cfg.httpStatus + (cfg.businessCode ? '，code ' + cfg.businessCode : '') + '）'
+  return { rows, media, capAliases, catalogError, policy: cfg.policy,
+    ...(entry && cfg.grant ? { check: { entry, grant: cfg.grant, at: startedAt, validUntil: cfg.validUntil } } : {}) }
 }
 
 async function wbModelCatalog(account) {

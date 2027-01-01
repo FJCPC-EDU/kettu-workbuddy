@@ -134,6 +134,7 @@ async function wbNoteSlot(slot, ok, results = []) {
   if (!slot) return
   const state = await wbLoadState()
   const entry = wbRememberSlotResults(state, slot, results)
+  if (ok && slot.deferred) return wbSaveState(state)
   if (ok) entry.slots[slot.at] = true
   else entry.attempts[slot.at] = (entry.attempts[slot.at] || 0) + 1
   await wbSaveState(state)
@@ -153,7 +154,7 @@ const wbRefreshBusy = new Map()
  *  read never overwrites the last valid balance; every attempt persists lastRefreshAt so the
  *  hourly scheduler does not repeat or drift across restarts. */
 function wbRefreshAccount(account, opts) {
-  const key = account && account.id
+  const key = account && wbLoginKey(account)
   if (key && wbRefreshBusy.has(key)) return wbRefreshBusy.get(key)
   const task = wbRefreshAccountOnce(account, opts || {}).finally(() => {
     if (key) wbRefreshBusy.delete(key)
@@ -165,10 +166,19 @@ function wbRefreshAccount(account, opts) {
 async function wbRefreshAccountOnce(account, opts) {
   const attemptAt = Date.now()
   const current = await wbLoadAccount(account.id)
-  if (current && current.expired) await wbMarkExpired(current, current.expiredReason)
-  if (!current || current.expired || wbIsKeyAccount(current)) return { ok: false, text: '账号不支持个人状态刷新或已不可用' }
+  if (wbIsKeyAccount(current)) return { ok: false, text: '历史密钥账号不支持个人状态刷新，请登录 WorkBuddy' }
+  if (!wbSameLogin(current, account) || !wbWorkBuddyGrant(current)) return { ok: false, text: '需要登录 WorkBuddy' }
+  if (wbAccountDisabled(current)) return { ok: false, text: '账号已停用' }
+  if (!wbCanAuthorize(current) && wbRenewalHold(current)) return { ok: false, text: wbRenewalHold(current) }
+  if (!wbCanAuthorize(current)) {
+    await wbMarkExpired(current, current.expiredReason || '登录已过期，请重新登录')
+    return { ok: false, text: '需要重新登录 WorkBuddy' }
+  }
   account = current
-  await wbUpdateAccount(account.id, (latest) => { latest.lastRefreshAt = attemptAt })
+  await wbUpdateAccount(account.id, latest => {
+    if (!wbSameLogin(account, latest)) return false
+    latest.lastRefreshAt = attemptAt
+  })
   const notes = []
   let ok = true
   try {
@@ -178,27 +188,29 @@ async function wbRefreshAccountOnce(account, opts) {
     ok = false
     notes.push('积分读取失败：' + (e.said || e.message || e))
     await wbNoteAccountError(account, e)
-    if (e.signInGone === true || wbSignInGone(e)) return { ok: false, text: notes.join('；') }
+    if (e.billingAuthRefusal || e.signInGone === true || e.renewalFailed || e.authChanged || e.redirect || wbSignInGone(e)) return { ok: false, text: notes.join('；') }
   }
-  try {
+  if (!account.enterpriseId && !wbTasksPaused(account)) try {
     const st = await wbCheckinStatus(account)
     if (st.checked) await wbUpdateAccount(account.id, (latest) => {
+      if (!wbSameLogin(account, latest) || latest.expired) return false
       const today = wbDay()
       const cur = latest.checkin
       if (!cur || cur.day !== today || cur.outcome === 'failed' || cur.outcome === 'inactive') {
         latest.checkin = { day: today, outcome: 'done', credit: st.credit, streak: st.streak, at: st.at, source: 'upstream' }
+        if (latest.checkinPendingDay === today) delete latest.checkinPendingDay
       } else return false
     })
   } catch (e) {
     // Status is informational; credits and streak still stand.
   }
-  try {
+  if (wbTaskEligible(account) && !wbTasksPaused(account)) try {
     const streak = await wbFetchStreak(account, opts.auto ? { noRetry: true } : undefined)
-    notes.push('连登 ' + streak.days + ' 天')
+    if (streak) notes.push('连登 ' + streak.days + ' 天')
   } catch (e) {
     // Streak is informational.
   }
-  if (ok) {
+  if (ok && wbSameLogin(account, await wbLoadAccount(account.id))) {
     try {
       await wbRouteRecover(account.id)
     } catch (e) {
@@ -210,8 +222,11 @@ async function wbRefreshAccountOnce(account, opts) {
 
 /** Refreshes one account after an action that may change its balance (check-in). */
 async function wbRefreshAfterAction(account) {
-  if (!account || account.expired || wbIsKeyAccount(account)) return null
+  if (!wbCanAuthorize(account)) return null
   try {
+    const latest = await wbLoadAccount(account.id, true)
+    if (!wbSameLogin(account, latest) || wbTasksPaused(latest) ||
+        (latest.checkin?.day === wbDay() && latest.checkin.outcome === 'failed')) return null
     return await wbRefreshAccount(account, { auto: true })
   } catch (e) {
     await wbNoteAccountError(account, e).catch(() => {})
@@ -225,7 +240,7 @@ async function wbRefreshAccountsList(accounts, opts) {
   let refreshed = 0
   let failed = 0
   for (const account of accounts || []) {
-    if (!account || account.expired || wbIsKeyAccount(account)) continue
+    if (!wbCanAuthorize(account)) continue
     if (options.stopWhenBusy && wbJobLocked) break
     try {
       const res = await wbRefreshAccount(account, options)
@@ -274,7 +289,7 @@ function wbAccountRefreshAt(account) {
 }
 
 function wbAccountRefreshDue(account, now) {
-  if (!account || account.expired || wbIsKeyAccount(account)) return false
+  if (!wbCanAuthorize(account)) return false
   const last = wbAccountRefreshAt(account)
   return !last || now - last >= WB_ACCOUNT_REFRESH_MS
 }
@@ -315,7 +330,7 @@ async function wbAutoRefreshAccounts(opts) {
   wbAutoRefreshAt = now
   const task = (async () => {
     try {
-      const accounts = (await wbListAccounts()).filter((a) => !a.expired && !wbIsKeyAccount(a))
+      const accounts = (await wbListAccounts()).filter(wbCanAuthorize)
       if (!accounts.length) return { refreshed: 0, failed: 0 }
       const result = await wbRefreshAccountsList(accounts, { auto: true, stopWhenBusy: true })
       if (result.refreshed || result.failed) await wbPushSnapshot()
@@ -328,6 +343,68 @@ async function wbAutoRefreshAccounts(opts) {
   return task
 }
 
+function wbTaskStop(e) {
+  return e.authChanged || e.stopped || !!e.taskPauseUntil || e.redirect || e.restricted || e.signInGone || [401, 403, 429].includes(e.status) || Number(e.code) === 12153
+}
+
+// Called inside the account lock. Persist the attempt before network I/O, including on restart.
+async function wbAutomaticTasks(account, day, slot) {
+  const key = 'tasks:v2:' + account.id
+  const row = await wbStoreGet(key, {}, true)
+  const now = Date.now()
+  if (day !== wbDay() || row.pauseUntil > now || row.restrictedDay === day || wbTasksPaused(account)) return []
+  const travelOnly = !slot && row.sweepAt && wbDay(row.sweepAt) === day && now - row.sweepAt < 900000
+  if (travelOnly) {
+    const travel = row.sections?.travel
+    const trip = travel?.items.find(i => i.type === 'travel')
+    const arrival = trip?.state === 'traveling' && trip.end > travel.at ? trip.end : Infinity
+    if (now < Math.min(arrival, (row.tripAt || row.sweepAt) + 300000) || now - row.tripAt < 60000) return []
+    if (trip?.limited && ['idle', 'finished'].includes(trip.state)) return []
+  } else row.sweepAt = now
+  row.tripAt = now
+  await wbTaskSave(account, row)
+  const notes = []
+  try {
+    if (!travelOnly) {
+      const result = wbTaskResult()
+      try {
+        await wbTaskRun(account, { type: 'tasks.sweep', scheduled: true }, result)
+        notes.push('接取 ' + result.accepted + '，领取 ' + result.claimed + '，待核对 ' + result.pending, ...result.errors)
+      } catch (e) {
+        if (wbTaskStop(e)) throw e
+        notes.push('成长跳过：' + wbTaskText(e.message, account))
+      }
+    }
+    notes.push(...await wbScheduledRewards(account, day, travelOnly))
+  } catch (e) {
+    if (wbTaskStop(e)) {
+      const latest = await wbStoreGet(key, {}, true)
+      latest.pauseUntil = latest.pauseUntil > Date.now() ? latest.pauseUntil : e.taskPauseUntil || Date.now() + WB_TASK_PAUSE_MS
+      if (e.restricted) latest.restrictedDay = day
+      await wbTaskSave(account, latest)
+      throw e
+    }
+    notes.push('奖励暂停：' + wbTaskText(e.message, account))
+  }
+  return notes
+}
+
+async function wbRewardTick(accounts, now) {
+  if (!wbTryJobLock()) return
+  try {
+    const day = wbDay(now), state = await wbLoadState()
+    for (const a of accounts) {
+      if (!wbTaskEligible(a) || wbTasksPaused(a) || state.restricted?.[a.id] === day) continue
+      try {
+        const notes = await wbWithTaskLock(a.id, () => wbAutomaticTasks(a, day, false))
+        if (notes.length) await wbRewardGap()
+      } catch (e) {
+        if (e.signInGone) await wbNoteAccountError(a, e)
+      }
+    }
+  } finally { wbReleaseJobLock() }
+}
+
 async function wbRunJobAccount(job, account, state) {
   // A restricted account stays paused for each scheduled check-in for the rest of
   // the Beijing day. Only a manual or single-account action from the panel/tools is allowed.
@@ -335,6 +412,17 @@ async function wbRunJobAccount(job, account, state) {
     return { ok: true, text: '账号今日被 WorkBuddy 限制，自动签到已暂停' }
   }
   if (job.kind === 'checkin') {
+    if (job.trigger === 'schedule') return wbWithTaskLock(account.id, async () => {
+      const settings = await wbReadSettings(), day = wbDay()
+      if (job.slot?.day !== day || !settings.checkinTimes.includes(job.slot.at) || wbAuthPaused(account)) return { ok: true, text: '自动任务已暂停' }
+      const previous = account.checkin
+      const rec = previous?.day === day && previous.outcome !== 'failed' ? previous : await wbCheckinLocked(account)
+      const notes = [wbCheckinLabel(rec)]
+      if (rec.outcome === 'failed' || rec.outcome === 'blocked') return { ok: false, partial: rec.outcome === 'blocked' || !!rec.authRefused, text: notes[0] }
+      if (wbTaskEligible(account)) notes.push(...await wbAutomaticTasks(account, day, true))
+      await wbRefreshAfterAction(account)
+      return { ok: true, text: notes.join(' · ') }
+    })
     const rec = await wbCheckin(account)
     // Keep the balance, streak and check-in card in sync right after a check-in.
     await wbRefreshAfterAction(account)
@@ -400,7 +488,7 @@ async function wbStartJobLocked(options) {
   const accounts = []
   for (const id of options.accountIds || []) {
     const acc = await wbLoadAccount(id)
-    if (acc && !acc.expired && !wbIsKeyAccount(acc)) accounts.push(acc)
+    if (wbCanAuthorize(acc) && (options.kind !== 'checkin' || !acc.enterpriseId)) accounts.push(acc)
   }
   if (!accounts.length) return { error: '没有可用的 WorkBuddy 账号' }
   const state = await wbLoadState()
@@ -426,7 +514,7 @@ async function wbStartJobLocked(options) {
         const fresh = await wbLoadAccount(account.id)
         let result
         try {
-          result = !fresh || fresh.expired || wbIsKeyAccount(fresh)
+          result = !wbSameLogin(account, fresh) || !wbCanAuthorize(fresh)
             ? { ok: false, partial: true, text: '账号已移除或不可用，未执行' }
             : await wbRunJobAccount(job, fresh, state)
         } catch (e) {
@@ -436,7 +524,7 @@ async function wbStartJobLocked(options) {
         }
         job.results.push({
           accountId: account.id,
-          accountName: (fresh || account).name || wbSite(account.site).nameZh,
+          accountName: wbDisplayName(fresh || account, accounts),
           siteShort: wbSite(account.site).short,
           ok: !!result.ok,
           partial: result.partial === true,
@@ -448,8 +536,8 @@ async function wbStartJobLocked(options) {
         wbRememberSlotResults(state, job.slot, [job.results[job.results.length - 1]])
         await wbSaveTaskCheckpoint(state, job)
         const more = job.progress.done < job.progress.total
-        const gapMs = more ? wbAccountGapMs(job.kind) : 0
-        job.message = more ? wbAccountGapText(job.kind, gapMs) : ''
+        const gapMs = !more ? 0 : job.trigger === 'schedule' ? wbRandomInt(300, 799) : wbAccountGapMs(job.kind)
+        job.message = more && gapMs >= 1000 ? wbAccountGapText(job.kind, gapMs) : ''
         await wbBroadcast({ type: 'job', job: wbPublicJob(job) })
         if (more) {
           try {
@@ -535,36 +623,31 @@ async function wbUpdateStatus(snapshot) {
   }
 }
 
-const WB_AUTO_RENEW_WINDOW_MS = 30 * 60 * 1000
+const WB_AUTO_RENEW_WINDOW_MS = 60 * 60 * 1000
 let wbAutoRenewBusy = null
 
-/** Quietly renews tokens nearing expiry for all non-expired accounts (including routing-disabled ones).
- *  Long-lived browser sign-ins (>= 20 days) are also renewed ahead: 10 days before the end, or once
- *  a day old; a failed ahead renewal backs off 1, 2, 4 … 30 minutes (magpie README "Signing in"). */
+/** Urgent 401s and expiring grants go first. All renewal triggers share the
+ *  durable hold and backoff in wbEnsureFresh, including long-lived grants. */
 async function wbAutoRenewNear(now) {
   if (wbAutoRenewBusy) return wbAutoRenewBusy
   const task = (async () => {
-    const accounts = (await wbListAccounts()).filter((a) => !a.expired)
+    const accounts = (await wbListAccounts()).filter(wbRefreshable).sort((a, b) =>
+      Number(!!b.authFailed401) - Number(!!a.authFailed401) || (a.expires || 0) - (b.expires || 0))
     let renewed = 0
     for (const account of accounts) {
-      if (wbIsKeyAccount(account) || !wbRefreshable(account)) continue
-      const near = wbTokenNear(account, now) || (!!account.expires && now >= account.expires - WB_AUTO_RENEW_WINDOW_MS)
+      if (wbAuthPaused(account, now) || account.aheadRetryAt > now) continue
+      // Short-lived browser grants must not enter the renewal window at issuance.
+      const windowMs = account.accessLifeMs > 0 ? Math.min(WB_AUTO_RENEW_WINDOW_MS, account.accessLifeMs / 2) : WB_AUTO_RENEW_WINDOW_MS
+      const near = account.authFailed401 || wbTokenNear(account, now) || (!!account.expires && now > account.expires - windowMs)
       const ahead = !near && wbAheadDue(account, now)
       if (!near && !ahead) continue
-      if (ahead && account.aheadRetryAt && now < account.aheadRetryAt) continue
       try {
-        await wbEnsureFresh(account, { force: near && !wbTokenNear(account, now) })
+        await wbEnsureFresh(account, { force: true, background: true })
         renewed++
         if (ahead) await wbLog('已提前续期 ' + (account.name || account.id) + ' 的登录', 'info', account)
       } catch (e) {
-        if (ahead && !wbSignInGone(e)) {
-          const fails = (Number(account.aheadFails) || 0) + 1
-          await wbUpdateAccount(account.id, (latest) => {
-            latest.aheadFails = fails
-            latest.aheadRetryAt = now + Math.min(30 * 60 * 1000, 60 * 1000 * Math.pow(2, Math.min(5, fails - 1)))
-          })
-          await wbLog('提前续期失败，稍后重试：' + wbScrubText(e.message || String(e), account), 'warn', account)
-        } else await wbNoteAccountError(account, e)
+        if (ahead && e.renewalFailed) await wbLog(wbScrubText(e.message, account), 'warn', account)
+        else await wbNoteAccountError(account, e)
       }
     }
     return renewed
@@ -581,8 +664,9 @@ async function wbTick() {
   await wbRetryJobCleanup()
   await Promise.all([wbCreditLedger.retry(), wbQuotaLedger.retry()])
   const now = Date.now()
+  let signedIn = false
   try {
-    await wbPollPendingLogins(now)
+    signedIn = await wbPollPendingLogins(now)
   } catch (e) {
     console.error('login poll: ' + (e && e.message))
   }
@@ -612,10 +696,12 @@ async function wbTick() {
     console.error('auto renew: ' + (e && e.message))
   }
   await wbNativeTick().catch(() => {})
+  // Completing an approval only reads state. Resume scheduled jobs on the next wake.
+  if (signedIn) return { signedIn: true }
   if (wbJobLocked) return { busy: true }
   const settings = await wbReadSettings()
-  const accounts = (await wbListAccounts()).filter((a) => !a.expired && !wbIsKeyAccount(a))
-  if (accounts.length && settings.autoCheckin) {
+  const accounts = (await wbListAccounts()).filter(wbCanAuthorize)
+  if (accounts.length) {
     const state = await wbLoadState()
     state.slots = state.slots || {}
     const day = wbDay(now)
@@ -624,25 +710,26 @@ async function wbTick() {
       return !!(entry && entry.day === day && entry.slots && entry.slots[at])
     }
     const slotTries = (kind, at) => (wbSlotEntry(state, { kind: kind, day: day }).attempts || {})[at] || 0
-    if (settings.autoCheckin) {
-      const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
-      if (due && !slotDone('checkin', due) && slotTries('checkin', due) < 3) {
-        // Today's settled records: done/claimed/inactive/ineligible or a security block (blocked is
-        // not 'failed'); only a "failed" attempt and accounts without a record are retried.
-        const settled = new Set((wbSlotEntry(state, { kind: 'checkin', day: day }).settled || {})[due] || [])
-        const pending = accounts.filter((a) => !settled.has(a.id) && !(a.checkin && a.checkin.day === day && a.checkin.outcome !== 'failed') && !(state.restricted && state.restricted[a.id] === day))
-        if (pending.length) {
-          const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due } })
-          return { started: started.job ? 'checkin' : started.error }
-        }
-        await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
+    const due = wbDueSlot(wbParseTimes(settings.checkinTime), now)
+    if (due && !slotDone('checkin', due) && slotTries('checkin', due) < 3) {
+      // Check-in settles daily. Domestic rewards settle separately in each scheduled slot.
+      const settled = new Set((wbSlotEntry(state, { kind: 'checkin', day: day }).settled || {})[due] || [])
+      let deferred = false
+      const pending = accounts.filter(a => {
+        if (a.enterpriseId || settled.has(a.id) || wbTasksPaused(a) || state.restricted?.[a.id] === day) return false
+        if (wbAuthPaused(a)) { deferred = true; return false }
+        if (a.checkin?.day !== day || a.checkin.outcome === 'failed') return true
+        return wbTaskEligible(a) && a.checkin.outcome !== 'blocked'
+      })
+      if (pending.length) {
+        const started = await wbStartJob({ kind: 'checkin', accountIds: pending.map((a) => a.id), trigger: 'schedule', slot: { kind: 'checkin', day: day, at: due, deferred } })
+        return { started: started.job ? 'checkin' : started.error }
       }
+      if (!deferred) await wbNoteSlot({ kind: 'checkin', day: day, at: due }, true)
     }
-
-  }
-  if (accounts.length) {
     try {
       const hourly = await wbHourlyRefresh(now, accounts)
+      await wbRewardTick(accounts, now)
       if (hourly && (hourly.refreshed || hourly.failed)) return { refreshed: hourly.refreshed, failed: hourly.failed }
     } catch (e) {
       console.error('account refresh: ' + (e && e.message))

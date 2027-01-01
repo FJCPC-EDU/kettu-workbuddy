@@ -9,20 +9,18 @@ import (
 //
 // Script -> Program:
 //   info       {id}                         host + OS + LAN IPv4 list
-//   probe      {id, host, port, timeoutMs}  TCP reachability probe (optional)
+//   probe      {id, host, port, timeoutMs}  loopback relay port check (optional)
 //   reverse    {id, listen, upstream, token}  start a local reverse proxy:
-//                                            listens on `listen` (127.0.0.1:port or 0.0.0.0:port),
+//                                            listens on `listen` (127.0.0.1:port or a private IPv4:port),
 //                                            forwards every request to `upstream` (the Kettu
 //                                            listener origin + secret path), adding the
 //                                            secret `X-WB-Relay-Secret: <token>` header and
 //                                            the original client address in X-Forwarded-For.
 //   reverseStop {id}
-//   importRead {id, path, maxBytes}         read a local file the user picked in the panel
-//                                            (read-only, UTF-8 or base64, bounded)
-//   scanAuto   {id, maxCandidates}          list bounded local WorkBuddy credential/export
-//                                            candidates (metadata only, read-only; no contents)
-//   exportWrite {id, name, data, maxBytes}  write an account export JSON file into the
-//                                            user's Downloads directory (bounded, UTF-8)
+//   workbuddyStatus {id}                    read-only WorkBuddy installation metadata
+//                                            (deviceTokenStatus is a legacy alias)
+//   backupExport {id, data}                 v2 profile document, never a path or filename
+//   backupImport {id}                       one file chosen in the native dialog
 //   ping       {id}
 //   shutdown   {}
 //
@@ -32,25 +30,23 @@ import (
 //   reverse    {event: "listening"|"stopped"|"error", listen, upstream?, port?, error?}
 //   log        {level, text}                diagnostics on stdout (also mirrored to stderr)
 //
-// Unknown message types are ignored on both sides.
+// Unknown requests with an ID receive a failed reply.
 
 // Request is the envelope the script sends.
 type Request struct {
-	Type          string          `json:"type"`
-	ID            string          `json:"id,omitempty"`
-	Key           string          `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
-	Host          string          `json:"host,omitempty"`
-	Port          int             `json:"port,omitempty"`
-	Listen        string          `json:"listen,omitempty"`
-	Upstream      string          `json:"upstream,omitempty"`
-	Token         string          `json:"token,omitempty"`
-	Path          string          `json:"path,omitempty"`
-	Name          string          `json:"name,omitempty"`
-	Data          string          `json:"data,omitempty"`
-	MaxBytes      int             `json:"maxBytes,omitempty"`
-	MaxCandidates int             `json:"maxCandidates,omitempty"`
-	TimeoutMs     int             `json:"timeoutMs,omitempty"`
-	Raw           json.RawMessage `json:"-"`
+	Type      string `json:"type"`
+	ID        string `json:"id,omitempty"`
+	Key       string `json:"key,omitempty"` // proxy slot key for reverse/reverseStop; never the request id
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Listen    string `json:"listen,omitempty"`
+	Upstream  string `json:"upstream,omitempty"`
+	Token     string `json:"token,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Data      string `json:"data,omitempty"`
+	MaxBytes  int    `json:"maxBytes,omitempty"`
+	TimeoutMs int    `json:"timeoutMs,omitempty"`
 }
 
 // Reply is a response to a Request ID.
@@ -100,39 +96,19 @@ type ReverseResult struct {
 	Port   int    `json:"port"`
 }
 
-// ImportResult is the result of an `importRead` request.
-type ImportResult struct {
-	Path      string `json:"path"`
-	Name      string `json:"name"`
-	Size      int    `json:"size"`
-	Text      string `json:"text,omitempty"`
-	Base64    string `json:"base64,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+// WorkBuddyInstall contains only display metadata. No local paths leave the detector.
+type WorkBuddyInstall struct {
+	Client  string `json:"client"`
+	Version string `json:"version"`
+	Layout  string `json:"layout"`
 }
 
-// ScanCandidate describes one local credential or export file found by `scanAuto`.
-// Only metadata is returned; callers read the chosen path with `importRead`.
-type ScanCandidate struct {
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"` // "credential" or "export"
-	Site  string `json:"site,omitempty"`
-	Size  int64  `json:"size"`
-	MTime int64  `json:"mtimeMs"`
-}
-
-// ScanResult is the result of a `scanAuto` request.
-type ScanResult struct {
-	Candidates []ScanCandidate `json:"candidates"`
-	Searched   int             `json:"searched"`
-	Skipped    int             `json:"skipped"`
-}
-
-// ExportWriteResult is the result of an `exportWrite` request.
-type ExportWriteResult struct {
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	Bytes int    `json:"bytes"`
+// Finding a signed installation confers no permission to sign in or issue proofs.
+type WorkBuddyStatus struct {
+	Found                []WorkBuddyInstall `json:"found"`
+	Count                int                `json:"count"`
+	NativeLoginSupported bool               `json:"nativeLoginSupported"`
+	DeviceTokenSupported bool               `json:"deviceTokenSupported"`
 }
 
 // ParseRequest decodes one line of JSON. A line that is not a JSON object is reported
@@ -150,11 +126,22 @@ func ParseRequest(line []byte) (Request, bool) {
 	if req.Type == "" {
 		return Request{}, false
 	}
+	// The generic envelope ignores unknown fields. File operations must reject
+	// them, including empty path overrides and duplicate / case-folded names.
+	if kind := CanonicalType(req.Type); kind == "backupexport" || kind == "backupimport" {
+		keys := []string{"type", "id"}
+		if kind == "backupexport" {
+			keys = append(keys, "data")
+		}
+		if fields, ok := ExactObject(line, keys...); !ok || len(fields) != len(keys) {
+			return Request{}, false
+		}
+	}
 	return req, true
 }
 
 // CanonicalType lowercases a request type for case-insensitive dispatch, keeping
-// compound names (reverseStop, importRead) intact.
+// compound names (reverseStop, workbuddyStatus) intact.
 func CanonicalType(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 
 // EncodeLine marshals a value as a single JSON line (no embedded newlines).

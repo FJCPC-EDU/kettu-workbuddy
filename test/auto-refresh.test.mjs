@@ -19,7 +19,7 @@ function statusFetch(options = {}) {
   const state = { creditCalls: [], creditError: null, total: 100, checkin: null, streak: 5, onCredits: null, openCalls: [] }
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path)) {
+    if (isCredits(path) && !init.headers['X-No-Enterprise-Id']) {
       state.creditCalls.push({ url, headers: (init && init.headers) || {} })
       if (state.onCredits) await state.onCredits()
       if (state.creditError) return state.creditError
@@ -48,7 +48,7 @@ test('hourly refresh runs once per account per hour, persists lastRefreshAt acro
   const plugin = loadPlugin({
     now: start,
     storage: storageWithAccounts([cn, expired, key]),
-    prefs: { autoCheckin: false, registerProviders: false },
+    prefs: { checkinTime: '23:59', registerProviders: false },
     fetch,
   })
   await plugin.settle()
@@ -107,7 +107,7 @@ test('hourly refresh handles several accounts sequentially and one failure never
   let calls = 0
   const fetch = async (url, init) => {
     const path = pathOf(url)
-    if (isCredits(path)) {
+    if (isCredits(path) && !init.headers['X-No-Enterprise-Id']) {
       calls++
       const isA = String(init.headers.Authorization).endsWith('access-a-token')
       if (isA) return apiError(500, { code: 5000, msg: 'upstream error' })
@@ -125,13 +125,20 @@ test('hourly refresh handles several accounts sequentially and one failure never
   const plugin = loadPlugin({
     now: start,
     storage: storageWithAccounts([a, b]),
-    prefs: { autoCheckin: false, registerProviders: false },
+    prefs: { checkinTime: '23:59', registerProviders: false },
     fetch,
   })
   await plugin.settle()
   await plugin.emit('background.wake', { name: 'default' })
-  // The failed account tries both resource hosts; the healthy account is still refreshed once.
-  assert.equal(calls, 3, 'both accounts were attempted')
+  // The failed account stays on its billing origin. The next account gets its own read.
+  assert.equal(calls, 2, 'both accounts were attempted once')
+  const meters = plugin.requests.filter(r => isCredits(pathOf(r.url)))
+  assert.deepEqual(meters.filter(r => !r.init.headers['X-No-Enterprise-Id']).map(r => [r.url, r.init.headers.Authorization]), [
+    ['https://www.codebuddy.cn/v2/billing/meter/get-user-resource', 'Bearer ' + a.access],
+    ['https://www.codebuddy.cn/v2/billing/meter/get-user-resource', 'Bearer ' + b.access],
+  ])
+  assert.ok(meters.filter(r => r.init.headers['X-No-Enterprise-Id']).every(r =>
+    r.url === 'https://www.codebuddy.cn/billing/meter/get-user-resource' && r.init.method === 'POST' && r.init.body === '{}'))
   assert.equal(maxInFlight, 1, 'refreshes are sequential, not a burst')
   assert.equal(plugin.store.get('account:wb_b').credits.total, 56, 'the other account still refreshed')
   assert.equal(plugin.store.get('account:wb_a').credits, undefined, 'the failed account has no fake zero balance')
@@ -338,7 +345,7 @@ test('a successful refresh recovers balance-exhausted and unknown quota blocks b
   assert.equal(opened.at(-1).init.headers['X-User-Id'], 'u-a')
 })
 
-test('account.toggle switch-on attempts route recovery and refreshes the account; identity switch also refreshes', async () => {
+test('account.toggle refreshes on enable and obsolete profile messages cannot change it', async () => {
   const start = Date.parse('2026-12-24T10:00:00+08:00')
   const account = makeAccount({ ...FAR, id: 'wb_a', uid: 'u-a', name: 'A号', credits: { total: 0, at: start - 9000 } })
   const routingState = { blocks: { 'wb_a|glm-5.3': { reason: 'model-quota', until: 0, at: start - 8000, balanceAt: 0, loginAt: 0 } } }
@@ -357,13 +364,10 @@ test('account.toggle switch-on attempts route recovery and refreshes the account
   assert.equal(plugin.store.get('account:wb_a').credits.total, 55)
   assert.equal(plugin.store.get('account:wb_a').lastRefreshAt, start)
 
-  // Identity switch refreshes the account state as well (here fetching a newer balance).
-  fetch.state.total = 77
-  plugin.clock.now = start + 61000
-  const switchSnap = await plugin.sendFromPanel({ type: 'account.identity', id: 'wb_a', identity: 'vscode' }, (m) => m.type === 'snapshot')
-  assert.equal(switchSnap.data.accounts[0].identity, 'vscode')
-  assert.equal(plugin.store.get('account:wb_a').credits.total, 77)
-  assert.equal(plugin.store.get('account:wb_a').lastRefreshAt, start + 61000)
+  const before = plugin.requests.length
+  await plugin.sendFromPanel({ type: 'account.identity', id: 'wb_a', identity: 'vscode' }, m => m.type === 'error')
+  assert.equal(plugin.store.get('account:wb_a').identity, undefined)
+  assert.equal(plugin.requests.length, before)
 })
 
 test('auto refresh requested while a job is running does not error and runs after the job', async () => {

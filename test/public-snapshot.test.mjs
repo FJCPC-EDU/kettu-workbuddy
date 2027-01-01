@@ -9,7 +9,7 @@ test('W19: old activity tools, panel actions, schedule and cached jobs stay unav
   const retired = { id: 'fixture-old-job', kind: 'tasks', state: 'running', results: [] }
   const p = loadPlugin({
     now,
-    prefs: { registerProviders: false, autoCheckin: false, autoTasks: true, taskTimes: '09:05' },
+    prefs: { registerProviders: false, autoCheckin: false, checkinTime: '23:59', autoTasks: true, taskTimes: '09:05' },
     storage: {
       ...storageWithAccounts([a]), job: retired,
       'task-checkpoint': { at: now, state: { salt: 'f'.repeat(32) }, job: retired },
@@ -30,9 +30,11 @@ test('W19: old activity tools, panel actions, schedule and cached jobs stay unav
   assert.equal(snap.data.settings.autoTasks, undefined)
   await p.emit('background.wake', {})
   assert.equal(p.store.get('job').id, retired.id, 'wake never starts a replacement activity job')
-  const reads = new Set(['/billing/meter/get-user-resource', '/v2/billing/meter/checkin-activity-status', '/activity/growth/streak', '/activity/growth/heatmap'])
+  const reads = new Set(['POST https://www.workbuddy.ai/v2/billing/meter/get-user-resource',
+    'POST https://www.workbuddy.ai/v2/billing/meter/checkin-activity-status',
+    'GET https://www.workbuddy.ai/activity/growth/streak', 'GET https://www.workbuddy.ai/activity/growth/heatmap'])
   assert.ok(p.requests.length > 0, 'the normal background refresh still runs')
-  assert.ok(p.requests.every((r) => reads.has(new URL(r.url).pathname)))
+  assert.ok(p.requests.every(r => reads.has(r.init.method + ' ' + r.url)))
 })
 
 test('an unactivated trial gets a cooldown, with no enrollment or trial claim', async () => {

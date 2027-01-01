@@ -1,15 +1,16 @@
 {
   "language": "zh-CN",
   "name": "WorkBuddy",
-  "description": "多账号、额度与用量、模型和媒体转发",
-  "category": "automation",
+  "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励",
+  "category": "integration",
   "tags": [
     "workbuddy",
-    "models",
+    "provider",
+    "multi-account",
+    "checkin",
     "relay",
     "media",
-    "usage",
-    "check-in"
+    "usage"
   ],
   "icon": "assets/icon.png",
   "screenshots": [
@@ -35,11 +36,11 @@
   "locales": {
     "en": {
       "name": "WorkBuddy",
-      "description": "WorkBuddy accounts, usage, model and media relay"
+      "description": "WorkBuddy routing, tools, images and automatic check-in"
     },
     "zh-CN": {
       "name": "WorkBuddy",
-      "description": "多账号、额度与用量、模型和媒体转发"
+      "description": "WorkBuddy 多账号路由、工具、图片与自动签到奖励"
     }
   },
   "homepage": "https://github.com/FJCPC-EDU",

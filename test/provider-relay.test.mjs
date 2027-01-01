@@ -48,6 +48,18 @@ test('fixed relay port: retries the pinned port instead of immediately falling b
   assert.equal(snap.data.providers.workbuddy.relayConflict, false)
 })
 
+test('a Kettu loopback refusal is reported as needsRelayOrigin with an actionable message', async () => {
+  const plugin = loadPlugin({
+    settings: { relay_origin: FIXED },
+    providerError: '127.0.0.1 is on this computer or a private network, which "network:*" leaves out. The user has to enter the address in one of the plugin settings of type "url", with the permission "network.custom".',
+  })
+  await plugin.settle()
+  const snap = await plugin.sendFromPanel({ type: 'hello' }, (m) => m.type === 'snapshot')
+  assert.equal(snap.data.providers.workbuddy.registered, false)
+  assert.equal(snap.data.providers.workbuddy.needsRelayOrigin, true)
+  assert.ok(snap.data.providers.workbuddy.lastError.startsWith('模型供应商转发地址未被 Kettu 允许：'), snap.data.providers.workbuddy.lastError)
+})
+
 test('busy relay port with native companion: probe + loopback reverse keeps the allowed origin', async () => {
   const state = { fixed: 0, random: 0, busy: true }
   const native = { reverse: [], running: false, starts: 0 }
@@ -160,7 +172,7 @@ test('when the pinned port frees later, the listener moves back and providers re
   assert.equal(snap.data.providers.workbuddy.relayConflict, false)
 })
 
-test('later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
+test('first bind and later checks honor the effective relay_origin setting (trailing slash or a legacy saved port)', async () => {
   let requested = 0
   const plugin = loadPlugin({
     settings: { relay_origin: 'http://127.0.0.1:65502/' },
@@ -170,7 +182,7 @@ test('later checks honor the effective relay_origin setting (trailing slash or a
     },
   })
   await plugin.waitFor(() => plugin.providers.has('cn'))
-  assert.equal(requested, 57675, 'the first bind uses the default origin')
+  assert.equal(requested, 65502, 'the first bind keeps the saved origin')
   await plugin.emit('background.wake', { name: 'default' })
   assert.equal(requested, 65502)
   assert.equal(plugin.providers.get('cn').baseUrl, 'http://127.0.0.1:65502/secret-relay-token/v1/cn')

@@ -1,9 +1,9 @@
 {
   "name": "kettu-workbuddy",
-  "version": "0.5.3",
+  "version": "0.5.26",
   "private": true,
   "type": "module",
-  "description": "Kettu plugin for WorkBuddy accounts, usage, and model and media relay",
+  "description": "WorkBuddy routing, tools, images and automatic check-in",
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:native": "node scripts/build-native.mjs",

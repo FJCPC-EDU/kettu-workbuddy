@@ -2,7 +2,9 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <title>WorkBuddy</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./ui-tokens.css" />
     <link rel="stylesheet" href="./panel.css" />
   </head>
   <body>
@@ -26,8 +28,9 @@
       <nav class="tabs" id="tabs" role="tablist">
         <button class="tab" type="button" role="tab" data-tab="accounts" id="tab-accounts"></button>
         <button class="tab" type="button" role="tab" data-tab="usage" id="tab-usage"></button>
-        <button class="tab" type="button" role="tab" data-tab="checkin" id="tab-checkin"></button>
+        <button class="tab" type="button" role="tab" data-tab="tasks" id="tab-tasks"></button>
         <button class="tab" type="button" role="tab" data-tab="provider" id="tab-provider"></button>
+        <button class="tab" type="button" role="tab" data-tab="routing" id="tab-routing"></button>
         <button class="tab" type="button" role="tab" data-tab="settings" id="tab-settings"></button>
         <button class="tab" type="button" role="tab" data-tab="log" id="tab-log"></button>
         <button class="tab" type="button" role="tab" data-tab="live" id="tab-live"></button>
@@ -38,8 +41,9 @@
       <main id="main">
         <section class="panel" id="panel-accounts" role="tabpanel"></section>
         <section class="panel" id="panel-usage" role="tabpanel" hidden></section>
-        <section class="panel" id="panel-checkin" role="tabpanel" hidden></section>
+        <section class="panel" id="panel-tasks" role="tabpanel" hidden></section>
         <section class="panel" id="panel-provider" role="tabpanel" hidden></section>
+        <section class="panel" id="panel-routing" role="tabpanel" hidden></section>
         <section class="panel" id="panel-settings" role="tabpanel" hidden></section>
         <section class="panel" id="panel-log" role="tabpanel" hidden></section>
         <section class="panel" id="panel-live" role="tabpanel" hidden></section>

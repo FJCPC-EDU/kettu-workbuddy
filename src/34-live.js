@@ -48,6 +48,7 @@ const wbCreditLedger = wbLedger(WB_CREDIT_DAILY_KEY, WB_LIVE_PERSIST_DELAY, asyn
     wbCreditArchive(old)
     Object.assign(data.days, old.days)
     data.videoCredits = old.videoCredits
+    data.spend = old.spend
   }
   wbCreditPrune(data, now)
   wbCreditDaily = data
@@ -80,20 +81,22 @@ function wbLiveNumber(value) {
 
 function wbLiveAccountChanged(account) {
   if (!wbLiveAccountsCache) return
-  const key = account.access || account.refresh || account.key
-  const match = wbLiveAccountsCache.find((a) => a.id === account.id && a.access === account.access && a.refresh === account.refresh && a.key === account.key)
+  const match = wbLiveAccountsCache.find(a => a.id === account.id && WB_LIVE_SECRETS.every(k => a[k] === account[k]))
   if (match) Object.assign(match, { name: account.name, uid: account.uid, site: account.site })
-  else if (key) {
-    wbLiveAccountsCache.unshift({ id: account.id, name: account.name, uid: account.uid, site: account.site, access: account.access, refresh: account.refresh, key: account.key })
+  else if (account.id) {
+    const entry = { id: account.id, name: wbDisplayName(account), uid: account.uid, site: account.site }
+    for (const key of WB_LIVE_SECRETS) entry[key] = account[key]
+    wbLiveAccountsCache.unshift(entry)
     wbLiveRedactionEpoch++
   }
 }
 
+const WB_LIVE_SECRETS = ['access', 'refresh', 'key', 'deviceToken', 'device_token']
 function wbLiveRedact(value, accounts) {
   let text = String(value || '')
   // Remove every known token before truncation, including another account's.
   for (const account of accounts) {
-    for (const key of ['access', 'refresh', 'key']) {
+    for (const key of WB_LIVE_SECRETS) {
       if (typeof account[key] === 'string' && account[key]) text = text.split(account[key]).join('[token]')
     }
   }
@@ -298,6 +301,7 @@ function wbCreditEmpty(day) {
     tokens: { total: 0, byModel: {}, byKind: {} },
     modelKind: {},
     accountLabels: {},
+    spend: {},
     metrics: wbCreditMetrics(),
     days: {},
     videoCredits: [],
@@ -307,6 +311,12 @@ function wbCreditEmpty(day) {
 function wbCreditNormalize(raw, day) {
   const out = wbCreditEmpty(day)
   if (!raw || typeof raw !== 'object' || raw.day !== day) return out
+  for (const [key, item] of Object.entries(raw.spend || {}).slice(-500)) {
+    if (key.startsWith('@') && key.length <= 101 && Number.isFinite(item?.at) && item.at > 0 &&
+        Number.isFinite(item.loginAt) && Number.isFinite(item.amount) && item.amount > 0) {
+      out.spend[key] = { at: item.at, loginAt: item.loginAt, amount: wbCreditRound(item.amount) }
+    }
+  }
   if (Array.isArray(raw.videoCredits)) out.videoCredits = [...new Set(raw.videoCredits.filter((id) => typeof id === 'string' && id.length && id.length <= 128))].slice(0, WB_MEDIA_MAX_TASKS)
   out.total = wbCreditRound(typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total > 0 ? raw.total : 0)
   out.estimated = wbCreditRound(typeof raw.estimated === 'number' && Number.isFinite(raw.estimated) && raw.estimated > 0 ? raw.estimated : 0)
@@ -365,7 +375,8 @@ function wbCreditAccountKey(row) {
 
 function wbCreditAccountLabel(key, accounts, names) {
   const current = key.startsWith('@') && (accounts || []).find((a) => a.id === key.slice(1))
-  return { id: key.startsWith('@') ? key.slice(1) : '', name: current ? current.name || current.uid || current.id : names[key] || key, site: current ? current.site : '' }
+  const name = current ? wbDisplayName(current) : names[key] || key
+  return { id: key.startsWith('@') ? key.slice(1) : '', name: wbScrubText(wbLiveRedact(name, accounts || []), current), site: current ? current.site : '' }
 }
 
 function wbCreditArchive(data) {
@@ -474,7 +485,7 @@ function wbCreditCurrent() {
 }
 
 function wbCreditPublic() {
-  const { metrics, videoCredits, ...credit } = wbCreditCurrent()
+  const { metrics, videoCredits, spend, ...credit } = wbCreditCurrent()
   return credit
 }
 
@@ -489,20 +500,33 @@ async function wbCreditTodayLight() {
     const saved = await wbStoreGet(WB_CREDIT_DAILY_KEY, null, true).catch(() => undefined)
     if (saved === undefined) return credit
     if (saved && typeof saved === 'object' && saved.day === day) {
-      const { videoCredits, ...norm } = wbCreditNormalize(saved, day)
+      const { videoCredits, spend, ...norm } = wbCreditNormalize(saved, day)
       return norm
     }
   }
   const rows = Array.isArray(wbLiveRows) ? wbLiveRows : await wbStoreGet('forward-live', [])
-  const { videoCredits, ...seed } = wbCreditSeed(Array.isArray(rows) ? rows : [], day)
+  const { videoCredits, spend, ...seed } = wbCreditSeed(Array.isArray(rows) ? rows : [], day)
   return seed
 }
 
-function wbCreditApply(data, safe, creditOnly) {
+// Keep confirmed charges since a particular meter reading independently of
+// the live list and midnight. Never subtract an estimated balance delta again.
+function wbCreditApply(data, safe, creditOnly, meter) {
   const day = wbDay(wbLiveEndedAt(safe))
+  if (meter && meter.at > 0 && safe.accountId && safe.state === 'done' && safe.creditSource === 'upstream' &&
+      safe.credits > 0 && wbLiveEndedAt(safe) > meter.at) {
+    const key = wbCreditAccountKey(safe)
+    const prev = data.spend[key]
+    if (!prev || prev.at <= meter.at) {
+      const base = prev?.at === meter.at && prev.loginAt === meter.loginAt ? prev.amount : 0
+      delete data.spend[key]
+      data.spend[key] = { ...meter, amount: wbCreditRound(base + safe.credits) }
+      if (Object.keys(data.spend).length > 500) delete data.spend[Object.keys(data.spend)[0]]
+    }
+  }
   if (data.day < day) {
     wbCreditArchive(data)
-    Object.assign(data, wbCreditEmpty(day), { days: data.days, videoCredits: data.videoCredits })
+    Object.assign(data, wbCreditEmpty(day), { days: data.days, videoCredits: data.videoCredits, spend: data.spend })
   }
   if (data.day === day) {
     wbCreditAccumulate(data, safe, creditOnly)
@@ -518,11 +542,13 @@ function wbCreditApply(data, safe, creditOnly) {
 function wbCreditRecord(row) {
   wbLiveEnqueue(async () => {
     const safe = wbLiveSafe(row, wbLiveAccountsCache)
-    await wbCreditLedger.add((data) => wbCreditApply(data, safe, false), true)
+    await wbCreditLedger.add((data) => wbCreditApply(data, safe, false, row.meter), true)
   })
 }
 
 async function wbCreditVideoOnce(task, completion) {
+  const account = await wbLoadAccount(task.accountId).catch(() => null)
+  const meter = wbCreditObservation(account)
   const safe = wbLiveSafe({ accountId: task.accountId, accountName: task.accountName || task.accountId,
     model: task.model, source: task.source, kind: 'video', state: 'done', creditSource: 'upstream',
     credits: completion.credit, endedAt: completion.completed_at * 1000 }, wbLiveAccountsCache)
@@ -532,7 +558,7 @@ async function wbCreditVideoOnce(task, completion) {
     // Prune only after the task table confirms the row no longer needs recovery.
     const recoverable = data.videoCredits.filter((id) => wbMediaDurableCompletions.has(id))
     if (recoverable.length >= WB_MEDIA_MAX_TASKS) return false
-    wbCreditApply(data, safe, true)
+    wbCreditApply(data, safe, true, meter)
     data.videoCredits = [...recoverable, task.id]
     marked = true
     return true
@@ -573,7 +599,7 @@ function wbUsageReport(credit, accounts) {
     return {
       model: id || '—',
       kind: kind,
-      media: kind !== 'chat',
+      media: !['chat', 'messages', 'responses'].includes(kind),
       credits: wbCreditRound((c.byModel || {})[id] || 0),
       estimated: wbCreditRound((c.estByModel || {})[id] || 0),
       calls: Math.max(0, (c.calls.byModel || {})[id] || 0),
@@ -820,10 +846,16 @@ async function wbLiveBroadcast() {
   await wbBroadcast({ type: 'live', rows: wbLivePageRows(wbLiveVisibleRows()), revision: wbLiveRevision, creditUsage: credit, usage: wbUsageReport(credit, wbLiveAccountsCache), liveLimit: wbLiveLimit() })
 }
 
+function wbCreditObservation(account) {
+  const at = account?.credits?.at, loginAt = account?.loginAt || 0
+  return Number.isFinite(at) && at > 0 && at >= loginAt ? { at, loginAt } : null
+}
+
 function wbLiveTrackAccount(row, account) {
   if (row.activeAccountId === account.id) return
   wbLiveUntrackAccount(row)
   row.activeAccountId = account.id
+  row.meter = wbCreditObservation(account)
   const active = wbLiveActiveAccounts.get(account.id) || new Set()
   if (active.size) {
     row.balanceAmbiguous = true
@@ -842,7 +874,8 @@ function wbLiveUntrackAccount(row) {
 
 function wbLiveBalanceDelta(row, account, latest) {
   const before = account.credits, after = latest && latest.credits
-  if (!row || row.balanceAmbiguous || !before || !after || after.at <= before.at || after.at < row.startedAt || before.source !== after.source || before.enterprise !== after.enterprise ||
+  if (!row || row.balanceAmbiguous || !wbSameLogin(account, latest) || !before || !after || !Number.isFinite(before.at) || !Number.isFinite(after.at) ||
+      after.at <= before.at || after.at < row.startedAt || before.source !== after.source || before.enterprise !== after.enterprise ||
       !Number.isFinite(before.total) || !Number.isFinite(after.total) || before.total < after.total || (wbLiveBalanceClaims.get(account.id) || 0) >= after.at) return undefined
   wbLiveBalanceClaims.set(account.id, after.at)
   return before.total - after.total
@@ -893,6 +926,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   const endedAt = Date.now()
   const durationMs = Math.max(0, endedAt - row.startedAt)
   const patch = Object.assign({ state: error || status >= 400 ? 'failed' : 'done', status: status, error: error || '', stage: stage, endedAt: endedAt, durationMs: durationMs, tEndMs: durationMs }, facts || {})
+  wbFinishChatSlot(row, patch)
   // Media handlers set credits on the row directly (control.live.credits); keep them in the patch too.
   const credits = typeof patch.credits === 'number' && Number.isFinite(patch.credits) ? patch.credits : typeof row.credits === 'number' && Number.isFinite(row.credits) ? row.credits : undefined
   if (credits !== undefined && patch.credits === undefined) patch.credits = credits
@@ -900,6 +934,7 @@ function wbLiveEnd(row, status, error, stage, account, facts) {
   if (!wbLiveDiagnostic(row)) {
     const final = Object.assign({}, row, patch)
     if (account) final.accountId = account.id
+    wbObserveChat(final)
     wbCreditRecord(final)
     if (patch.state === 'done') {
       const tokens = wbUsageTokenTotal(final.usage)

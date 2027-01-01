@@ -46,8 +46,7 @@ function wbMediaEnvelope(payload, what) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw wbMediaError('UPSTREAM', 'WorkBuddy 返回的不是 JSON 对象（' + what + '）', 502)
   const code = payload.code
   if (typeof code === 'number' && code !== 0) {
-    const msg = String(payload.msg || payload.message || 'unknown error')
-    throw wbMediaError('UPSTREAM', what + '失败（code ' + code + '）: ' + msg + (payload.request_id ? '（request_id ' + payload.request_id + '）' : ''), 502)
+    throw wbMediaError('UPSTREAM', what + '失败（code ' + code + '）', 502)
   }
   return payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : {}
 }
@@ -315,7 +314,7 @@ function wbBuildVideoBody(modelId, request, params) {
   if (!modelId) throw wbMediaError('INVALID_ARGS', 'model 必填', 400)
   const req = request || {}
   const p = params || {}
-  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: false }
+  const body = { prompt: req.prompt || '', model: modelId, seconds: p.seconds, negative_prompt: req.negative_prompt || '', watermark: req.watermark === true }
   const image = req.image || req.input_reference
   if (typeof image === 'string' && image) body.image_url = image
   if (typeof req.last_image === 'string' && req.last_image) body.last_image_url = req.last_image
@@ -346,12 +345,10 @@ function wbParseVideoTask(payload) {
   const out = { status: status, videos: videos }
   if (typeof usage.credit === 'number' && Number.isFinite(usage.credit)) out.credit = usage.credit
   const rawErr = data.error
-  if (rawErr && typeof rawErr === 'object') {
-    const message = rawErr.message || rawErr.msg || rawErr.error_message || rawErr.detail || JSON.stringify(rawErr).slice(0, 300)
-    out.error = String(message)
-    if (rawErr.code !== undefined) out.errorCode = String(rawErr.code)
-  } else if (typeof rawErr === 'string' && rawErr) out.error = rawErr
-  else if (typeof data.error_message === 'string' && data.error_message) out.error = data.error_message
+  if (rawErr || data.error_message) {
+    out.error = 'WorkBuddy 视频任务失败'
+    if (/^\d{1,10}$/.test(String(rawErr?.code || ''))) out.errorCode = String(rawErr.code)
+  }
   return out
 }
 
@@ -386,15 +383,10 @@ function wbPublicMediaTask(task) {
 
 /** Classifies a non-2xx media response into {code, status, message}; phase 'submit' maps 4xx to rejected (no credit spent). */
 function wbMediaFailure(status, text, phase) {
-  let message = String(text || '').trim()
-  try {
-    const parsed = JSON.parse(message)
-    if (parsed && typeof parsed === 'object') {
-      const msg = parsed.msg || parsed.message || (parsed.error && parsed.error.message) || ''
-      if (msg) message = (parsed.code !== undefined && parsed.code !== null && parsed.code !== 0 ? 'code ' + parsed.code + ': ' : '') + msg
-    }
-  } catch (e) {}
-  message = wbScrubText(message.slice(0, 400))
+  // Preserve actionable categories and numeric service codes, not upstream text.
+  const env = wbJsonParse(text || '').value || {}
+  const code = wbResponseCode(env)
+  const message = wbVerificationError(env) || (/^\d{1,10}$/.test(code) ? 'code ' + code : '请检查服务状态')
   if (status === 401 || status === 403) return { code: 'AUTH', status: status, message: '凭据被上游拒绝（HTTP ' + status + '）：' + message }
   if (status === 402) return { code: 'NO_CREDIT', status: status, message: '积分不足（HTTP 402）：' + message }
   if (status === 429) return { code: 'RATE_LIMIT', status: 429, message: '触发上游限流（HTTP 429）：' + message }
@@ -440,6 +432,9 @@ function wbSpokenParts(text) {
 function wbSpeechAsk(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'send {"model", "input"} as JSON, as OpenAI\'s /v1/audio/speech takes it' }
   if (typeof body.input !== 'string' || !body.input.trim()) return { error: 'input is the text to read aloud, and it is empty' }
+  if (body.stream_format != null && (typeof body.stream_format !== 'string' || !['', 'audio'].includes(body.stream_format.trim().toLowerCase()))) {
+    return { error: 'Unsupported stream_format. Only audio is supported.' }
+  }
   const requested = body.response_format
   const format = requested === undefined ? 'wav' : typeof requested === 'string' ? requested.toLowerCase() : ''
   if (!WB_SPEECH_FORMATS.includes(format)) return { error: 'Unsupported response_format; use wav (default) or pcm' }
@@ -454,7 +449,7 @@ function wbSpokenPcm(sse) {
     if (!type) return null
     const t = type, d = data
     type = ''; data = ''
-    if (t === 'error') return { error: d || "WorkBuddy couldn't read it aloud" }
+    if (t === 'error') return { error: /invalid voice/i.test(d) ? 'invalid voice' : 'speech generation failed' }
     if (t === 'audio' && d) {
       const clean = d.replace(/\s+/g, '')
       const bytes = wbBase64ToBytes(clean)
@@ -559,15 +554,6 @@ function wbTtsAnswer(pcm, format) {
   return wbWavHeader(pcm.length, WB_TTS_SAMPLE_RATE).concat(pcm)
 }
 
-function wbTtsHeaders(account, site) {
-  const h = { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: 'Bearer ' + (account.access || ''), 'User-Agent': 'node', 'Accept-Language': '*', 'Sec-Fetch-Mode': 'cors' }
-  if (account.source === 'key') h['X-API-Key'] = account.key || account.access
-  if (account.uid) h['X-User-Id'] = account.uid
-  Object.assign(h, wbEnterpriseHeaders(account))
-  if (account.source !== 'key' && account.domain) h['X-Domain'] = account.domain
-  return h
-}
-
 const WB_AUDIO_REQUEST_CODES = { 10000: true, 15053: true }
 function wbIsAudioRequestError(code, message) {
   const n = Number(code)
@@ -629,7 +615,7 @@ function wbParseAsrResponse(payload) {
   if ((code !== undefined && code !== null && Number(code) !== 0) || typeof payload.text !== 'string') {
     const message = String(payload.msg || payload.message || 'ASR recognition failed')
     const status = String(code) === '15052' ? 413 : wbIsAudioRequestError(code, message) ? 400 : 502
-    return { error: message + (code ? ' (code ' + code + ')' : ''), status: status }
+    return { error: 'ASR recognition failed' + (/^\d{1,10}$/.test(code) ? ' (code ' + code + ')' : ''), status }
   }
   return { text: payload.text }
 }
@@ -662,8 +648,8 @@ function wbParseEmbeddingResponse(raw, want, requestedModel) {
   if (code !== undefined && code !== null && Number(code) !== 0) {
     const msg = String(raw.msg || raw.message || '')
     if (Number(code) === 11351) throw wbMediaError('MODEL_NOT_FOUND', '上游没有这个嵌入模型；目前唯一实测可用的是 ' + WB_EMBEDDING_MODEL, 404)
-    if (/11140|restricted|banned|suspended|abnormal/i.test(msg + ' ' + code)) throw wbMediaError('RESTRICTED', '上游账号级限制：' + (msg || 'code ' + code), 403)
-    throw wbMediaError('UPSTREAM', '上游嵌入失败：' + (msg || 'code ' + code), 502)
+    if (/11140|restricted|banned|suspended|abnormal/i.test(msg + ' ' + code)) throw wbMediaError('RESTRICTED', '上游账号受限', 403)
+    throw wbMediaError('UPSTREAM', '上游嵌入失败' + (/^\d{1,10}$/.test(code) ? ' (code ' + code + ')' : ''), 502)
   }
   const data = raw.data
   if (!Array.isArray(data)) throw wbMediaError('UPSTREAM', '上游响应缺 data 数组', 502)

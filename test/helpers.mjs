@@ -140,6 +140,7 @@ export function loadPlugin(options = {}) {
           if (options.close) return await options.close(args[0])
           return null
         case 'providers.register':
+          if (options.providerError) throw new Error(options.providerError)
           providerMap.set(args[0].id, clone(args[0]))
           return { provider: 'pv:' + args[0].id }
         case 'providers.update': {
@@ -272,6 +273,9 @@ export function loadPlugin(options = {}) {
   run(kettu, sandboxConsole, fastTimeout, clearTimeout, module, module.exports, FakeDate, options.hooks || null)
 
   const emit = async (name, event) => {
+    // ListenerRequest.from is required by Kettu. Simulate a direct client by
+    // default, leaving explicitly unknown and remote addresses intact.
+    if (name === 'network.request') event = { from: '127.0.0.1', ...event }
     const out = []
     for (const fn of handlers.get(name) || []) out.push(await fn(event))
     return out

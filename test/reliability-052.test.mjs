@@ -9,7 +9,7 @@ const hour = 3600000
 const model = 'deepseek-v4.1-flash'
 const cn = makeAccount({ id: 'fixture-cn', uid: 'uid-fixture-cn', name: 'Same Name', access: 'fixture-access-only-cn', refresh: 'fixture-refresh-only-cn', expires: now + 60 * hour })
 const intl = makeAccount({ ...cn, id: 'fixture-intl', uid: 'uid-fixture-intl', site: 'workbuddy-ai', access: 'fixture-access-only-intl', refresh: 'fixture-refresh-only-intl' })
-const prefs = { autoCheckin: false, notify: false, registerProviders: false }
+const prefs = { checkinTime: '23:59', notify: false, registerProviders: false }
 const controls = '\nexports.test = { wbLiveStart, wbLiveEnd, wbLiveUpdate, wbLivePublic, wbCreditLedger, wbQuotaLedger, wbQuotaUsageRecord, wbRouteAtomic, wbStartJob, wbNoteSlot, wbSlotEntry, wbLoadState, wbRemoveAccount, wbRefreshAccount, wbLiveBalanceDelta };'
 const boot = async ({ storage = {}, accounts = [cn], ...opts } = {}) => {
   const p = loadPlugin({ now, prefs, storage: { ...storageWithAccounts(accounts), ...storage }, instrument: (code) => code + controls, ...opts })

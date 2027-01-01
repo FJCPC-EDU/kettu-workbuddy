@@ -1,5 +1,5 @@
 // kettu-workbuddy — non-chat relay endpoints on the same loopback listener:
-//   Anthropic  POST /v1/messages (+ /v1/cn/messages) — China build Claude models only
+//   Anthropic  POST /v1/messages (+ /v1/cn/messages) — domestic models only
 //   Responses  POST /v1/responses — text and function-call bridge onto the chat pipeline
 //   Images     POST /v1/images/generations, /v1/images/edits
 //   Videos     POST /v1/videos[/generations], GET /v1/videos/{id}, POST /v1/videos/{id}/cancel
@@ -20,9 +20,15 @@ const wbVideoSubmissions = new Map()
 const wbMediaTrackingPending = new Set()
 let wbMediaWrite = Promise.resolve()
 
-function wbAnthropicError(status, message, type) {
+function wbAnthropicError(status, message, type, extra) {
   const t = type || (status === 401 ? 'authentication_error' : status === 429 ? 'rate_limit_error' : status >= 500 ? 'api_error' : 'invalid_request_error')
-  return { status: status, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'error', error: { type: t, message: String(message || 'WorkBuddy error') } }) }
+  return { status: status, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'error', error: { type: t, message: String(message || 'WorkBuddy error'), ...extra } }) }
+}
+
+function wbMessagesError(answer) {
+  const { message, code, retry_after, reset_at } = wbJsonParse(answer.body).value?.error || {}
+  const result = wbAnthropicError(answer.status, message, undefined, { code, retry_after, reset_at })
+  return { ...answer, body: result.body }
 }
 
 function wbMediaJson(status, payload, extraHeaders) {
@@ -34,24 +40,26 @@ function wbMediaErrAnswer(f, extra) {
   return wbErrorResponse(h.status, h.error.message, Object.assign({ type: h.error.type, code: h.error.code }, extra || {}))
 }
 
-/** Chat-style identity headers for media/speech/embedding calls (same shape as the CLI chat request). */
+/** Media requests use the same WorkBuddy login as chat. */
 async function wbRelayHeaders(site, account, model, kind) {
   const salt = (await wbLoadState()).salt || ''
   const hex = await wbRandomHex(32)
-  const ids = { message: hex, turn: hex, conv: await wbDevice(account.id, String(salt) + ':relay:' + (kind || 'media'), 32) }
-  const headers = await wbForwardChatHeaders(site, account, ids, model || '')
+  const ids = { message: hex, turn: hex, conv: await wbRelayConversationId(account.id, String(salt) + ':relay:' + (kind || 'media'), 32) }
+  const headers = await wbForwardChatHeaders(site, account, ids, model || '', kind || 'media')
   if (kind === 'speech') {
-    return Object.assign({}, headers, { Accept: 'text/event-stream', 'User-Agent': 'node' })
+    return Object.assign({}, headers, { Accept: 'text/event-stream' })
   }
   if (kind === 'embedding') {
     return Object.assign({}, headers, { Accept: 'application/json' })
   }
-  if (wbIsKeyAccount(account)) headers['X-API-Key'] = String(account.key || account.access || '')
   return headers
 }
 
 /** Reassemble binary reads before encoding; each host read can have its own padding. */
 async function wbRelayImageBase64(url) {
+  // Only a known WorkBuddy service may supply generated image bytes. Other
+  // hosting origins keep their returned URL, with no extra network permission.
+  if (!WB_SITE_IDS.some(id => typeof url === 'string' && url.startsWith(wbSite(id).endpoint + '/'))) return ''
   const maxEncoded = 1024 * 1024
   const res = await kettu.call('network.open', url, { method: 'GET', timeoutMs: 30000 })
   const parts = []
@@ -119,7 +127,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
   } catch (e) {
     await closeUpload()
     wbForwardCheck(control)
-    throw wbErr('网络请求失败：' + (e && e.message ? e.message : String(e)), { network: true })
+    throw wbErr('WorkBuddy 网络请求失败', { network: true })
   } finally {
     if (control) control.closeUpload = null
   }
@@ -146,6 +154,7 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
     try {
       for (;;) {
         const part = await kettu.call('network.read', responseHandle, binaryRead ? { encoding: 'base64' } : undefined)
+          .catch(() => { throw wbErr('WorkBuddy 响应读取失败', { network: true }) })
         if (part?.done) responseHandle = null // The host closes the handle on the last part.
         wbForwardCheck(control)
         const data = part && part.data ? String(part.data) : ''
@@ -167,31 +176,32 @@ async function wbRelayPostJson(url, headers, payload, timeoutMs, beforeDispatch,
 
 /** Sends a JSON POST with one 401 invalid_token renewal retry. Returns {status, headers, text, account}. */
 async function wbRelayAuthed(account, kind, buildRequest, dispatch) {
-  const requestIdentity = wbIdentityOf(account)
   let a = account
   let renewed = false
   for (;;) {
-    try {
-      a = Object.assign({}, await wbEnsureFresh(a), { identity: requestIdentity })
-    } catch (e) {
-      throw wbErr('登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id), { status: 401, signInGone: true })
-    }
-    const site = wbForwardSite(a)
+    a = await wbEnsureFresh(a)
+    const site = wbSite(a.site)
     const req = await buildRequest(a, site)
     const headers = await wbRelayHeaders(site, a, req.model || '', kind)
     if (req.multipart) headers['Content-Type'] = req.multipart
     const sendPayload = req.raw ? req.raw : req.payload
     const res = await wbRelayPostJson(req.url, headers, sendPayload, req.timeoutMs, dispatch && dispatch.before, req.control)
     wbForwardCheck(req.control)
-    if (res.status === 401 && !renewed && a.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
+    if (res.status >= 400 && res.status < 500 && wbRevokedResponse(res.headers, res.text)) {
+      await wbMarkExpired(a, '登录已被 WorkBuddy 撤销')
+      return { ...res, account: a, signInGone: true }
+    }
+    if (res.status === 401 && !renewed && wbRefreshable(a) && wbCanRenewChallenge(res.headers, res.text)) {
       if (dispatch) await dispatch.refused()
       renewed = true
       try {
-        a = await wbEnsureFresh(a, { force: true })
+        const fresh = await wbEnsureFresh(a, { force: true })
+        if (!wbRecoveredAccess(a, fresh)) return Object.assign({}, res, { account: a })
+        a = fresh
         continue
       } catch (e) {
         await wbNoteAccountError(a, e)
-        return Object.assign({}, res, { account: a, signInGone: true })
+        return { ...res, account: a, signInGone: wbSignInGone(e) }
       }
     }
     return Object.assign({}, res, { account: a })
@@ -203,56 +213,34 @@ function wbRelayStatusError(res, kind, phase) {
   const f = wbMediaFailure(res.status, env && (env.msg || env.message) ? JSON.stringify(env) : res.text || '', phase || kind)
   return f
 }
-
-/**
- * Shared multi-account loop for non-chat relay calls.
- * run(account, site, target) returns { answer } or { refusal, answer } where refusal comes from wbRouteRefusal.
- * Account-level restrictions (403 / restricted) never rotate to another account.
- */
+// Local selection is final before a potentially billable media submission.
 async function wbRelayLoop(event, routeBody, control, opts) {
-  const tried = new Set()
-  let lastAnswer = null
   const targetModel = opts.liveModel || opts.blockModel || opts.scopeModel
-  for (let n = 0; n < 8; n++) {
-    const target = await wbRouteSelect(routeBody || {}, event.path || '', tried, '', { ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel })
-    wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
-    if (!target.account) {
-      if (!lastAnswer) lastAnswer = wbErrorResponse(target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503, target.error)
-      wbForwardCountFailure(control.live)
-      return lastAnswer
-    }
-    const a = target.account
-    tried.add(a.id)
-    wbLiveUpdate(control.live, { model: opts.liveModel || target.model || opts.scopeModel, requestedModel: opts.liveModel || target.model || opts.scopeModel, accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    const got = await opts.run(a, target)
-    if (!got.refusal) return got.answer
-    const refusal = got.refusal
-    lastAnswer = got.answer
-    if (refusal.scope !== 'request' && refusal.reason !== 'restricted') await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
-    // Never rotate after an account-level restriction; explicit safe refusals may try the next account.
-    if (refusal.reason === 'restricted' || !refusal.safe) return got.answer
-    if (got.noRotate) return got.answer
+  const target = await wbRouteSelect(routeBody || {}, event.path || '', new Set(), '', {
+    ignoreCatalog: true, scopeModel: opts.scopeModel, blockModel: targetModel, mediaTag: opts.mediaTag })
+  wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: opts.liveModel || opts.blockModel || target.model || opts.scopeModel, ...(target.account ? { stage: 'route' } : {}) })
+  if (!target.account) {
+    wbForwardCountFailure(control.live)
+    return wbRouteUnavailable(target)
   }
-  wbForwardCountFailure(control.live)
-  return lastAnswer || wbErrorResponse(503, 'Routing attempt limit reached')
+  const a = target.account
+  wbLiveUpdate(control.live, { model: opts.liveModel || target.model || opts.scopeModel, requestedModel: opts.liveModel || target.model || opts.scopeModel, accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
+  const { answer, refusal } = await opts.run(a, target)
+  if (refusal && refusal.scope !== 'request' && !refusal.revoked) {
+    await wbRouteBlock(a, target.model || opts.blockModel || opts.scopeModel, refusal, opts.blockKind)
+    if (refusal.until > Date.now()) answer.headers['retry-after'] = String(Math.ceil((refusal.until - Date.now()) / 1000))
+  }
+  return answer
 }
 
 // ---- Anthropic Messages ------------------------------------------------------
 
 /** /v1/messages: native pass-through to <endpoint>/v1/messages for the China build's Claude models. */
-async function wbRelayMessages(event, method, control) {
-  if (method !== 'POST') return wbAnthropicError(405, 'Use POST for /v1/messages')
-  let text
-  try {
-    text = await wbListenerBody(event)
-  } catch (e) {
-    return wbAnthropicError(e.status || 400, e.message || String(e))
-  }
-  const parsed = wbJsonParse(text)
-  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbAnthropicError(400, 'Invalid JSON body')
-  const body = parsed.value
+async function wbRelayMessages(event, body, control) {
+  if (event.path.includes('/intl/')) return wbAnthropicError(400, 'WorkBuddy AI requires /v1/chat/completions')
   const streaming = body.stream === true
-  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
+  if (!Array.isArray(body.messages) || !body.messages.length) return wbAnthropicError(400, 'messages must be a non-empty list')
+  wbLiveUpdate(control.live, { kind: 'messages', requestedModel: String(body.model || ''), messages: Array.isArray(body.messages) ? body.messages.length : 0, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: streaming, maxTokens: Number(body.max_tokens) || 0 })
   let picked
   try { picked = await wbForwardPick(body, event.path || '') } catch (e) { return wbAnthropicError(400, e.message) }
   if (!picked.model) return wbAnthropicError(400, 'model is required')
@@ -261,9 +249,24 @@ async function wbRelayMessages(event, method, control) {
     return wbAnthropicError(400, 'WorkBuddy AI does not serve Anthropic /v1/messages; send this model as a chat completions request (/v1/chat/completions)')
   }
   if (!/^claude-/i.test(picked.model)) {
-    return wbAnthropicError(400, 'WorkBuddy serves ' + picked.model + ' on chat completions only, not on /v1/messages: send it to /v1/chat/completions instead')
+    // Select the adapter by model before dispatch. A native refusal is final.
+    try {
+      const chat = wbMessagesToChat(body)
+      chat.model = 'workbuddy:' + picked.model
+      control.messages = true
+      const result = await wbForwardChat(event, chat, control)
+      if (result.status < 400) return result
+      return wbMessagesError(result)
+    } catch (e) {
+      return wbAnthropicError(e.status || 502, e.status === 400 ? e.message : 'WorkBuddy 请求失败')
+    }
   }
   const chat = JSON.parse(JSON.stringify(body))
+  delete chat.conversation_id
+  delete chat.extra_vars
+  let route
+  try { route = await wbChatRoute(body, control.live, true) }
+  catch (e) { return wbAnthropicError(e.status || 503, e.status === 400 ? e.message : '无法确认 WorkBuddy 会话') }
   chat.model = picked.model
   chat.stream = true
   const dropUnsigned = () => {
@@ -281,100 +284,68 @@ async function wbRelayMessages(event, method, control) {
   wbForwardStats.started++
   wbForwardStats.lastAt = Date.now()
   wbForwardStats.lastModel = picked.model
-  const tried = new Set()
-  let lastAnswer = null
-  for (let n = 0; n < 8; n++) {
-    wbForwardCheck(control)
-    const target = await wbRouteSelect({ model: 'workbuddy:' + picked.model }, event.path || '', tried, '', { ignoreCatalog: false })
-    wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: picked.model, ...(target.account ? { stage: 'route' } : {}) })
-    if (!target.account) {
-      const st = target.trace.skips.some((a) => ['rate-limit', 'trial-not-activated', 'balance-exhausted', 'balance-empty', 'balance-reserve', 'model-quota', 'model-quota-reserve'].includes(a.reason)) ? 429 : 503
-      wbForwardCountFailure(control.live)
-      return lastAnswer || wbAnthropicError(st, target.error)
-    }
+  route.control = control
+  route.keyId = control.keyId
+  route.nativeMessages = true
+  wbForwardCheck(control)
+  const target = await wbRouteSelect({ ...body, model: 'workbuddy:' + picked.model }, event.path || '', new Set(), route.turn, route)
+  wbForwardCheck(control)
+  wbLiveUpdate(control.live, { routing: target.trace, site: target.siteId, model: target.model, ...(target.account ? { stage: 'route' } : {}) })
+  if (target.account) {
+    chat.model = target.model
     const a = target.account
-    tried.add(a.id)
     wbLiveUpdate(control.live, { accountName: a.name || a.id, uidTail: String(a.uid || '').slice(-6) }, a)
-    const requestIdentity = wbIdentityOf(a)
-    const site = wbForwardSite(a)
+    const site = wbSite(a.site)
+    if (target.requireListed || target.backup || target.unlisted || !wbRouteModels(wbRouteData, a, Date.now())) {
+      const { denied } = await wbRouteChatCatalog(target, route, body)
+      if (denied) {
+        wbForwardCountFailure(control.live)
+        return wbAnthropicError(denied.status, wbRelayAnswerError(denied))
+      }
+      wbForwardCheck(control)
+    }
     const start = Date.now()
     let account = a
     let res = null
-    let headers = {}
-    let sentBody = JSON.stringify(chat)
-    let renewed = false
-    for (;;) {
-      try {
-        account = Object.assign({}, await wbEnsureFresh(account), { identity: requestIdentity })
-      } catch (e) {
-        await wbNoteAccountError(account, e)
-        wbForwardCountFailure(control.live)
-        return wbAnthropicError(401, '登录已过期或无法续期，请在 WorkBuddy 面板重新登录：' + (account.name || account.id))
-      }
-      wbForwardCheck(control)
-      const ids = await wbAttendChat({}, chat, '', wbScopeOf(account), (await wbLoadState()).salt || '')
-      headers = await wbForwardChatHeaders(site, account, ids, chat.model)
-      try {
-        wbLiveUpdate(control.live, { stage: 'open' }, account)
-        res = await wbForwardOpen(site.endpoint + '/v1/messages', headers, sentBody, control)
-      } catch (e) {
-        if (control.cancelled) return wbAnthropicError(504, 'WorkBuddy 响应头等待超时')
-        wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
-        wbForwardCountFailure(control.live)
-        return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
-      }
-      if (res.status === 401 && !renewed && account.refresh && /invalid_token/i.test(wbRouteHeader(res.headers, 'www-authenticate'))) {
-        renewed = true
-        try { await wbForwardReadAll(res.handle, 256 * 1024).catch(() => '') } catch (e) {}
-        try { account = Object.assign({}, await wbEnsureFresh(account, { force: true }), { identity: requestIdentity }); continue } catch (e) { break }
-      }
-      break
+    try {
+      account = await wbEnsureFresh(account)
+    } catch (e) {
+      await wbNoteAccountError(account, e)
+      wbForwardCountFailure(control.live)
+      return wbAnthropicError(e.status || 502, wbScrubText(e.message, account))
+    }
+    wbForwardCheck(control)
+    const ids = await wbChatIds(account, route)
+    const headers = await wbForwardChatHeaders(site, account, ids, chat.model)
+    const sentBody = JSON.stringify(chat)
+    try { await wbClaimChat(control.live, account) }
+    catch (e) { return wbAnthropicError(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
+    try {
+      wbLiveUpdate(control.live, { stage: 'open' }, account)
+      res = await wbForwardOpen(site.endpoint + '/v1/messages', headers, sentBody, control)
+    } catch (e) {
+      if (control.cancelled) return wbAnthropicError(504, 'WorkBuddy 响应头等待超时')
+      wbForwardStats.lastError = wbScrubText('open: ' + (e.message || String(e)), account)
+      wbForwardCountFailure(control.live)
+      return wbAnthropicError(502, 'WorkBuddy 连接失败：' + wbScrubText(e.message, account))
     }
     if (res.status < 400) {
       wbLiveUpdate(control.live, { stage: 'response', status: res.status }, account)
-      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: picked.model }, account, control.live)
+      const choice = chat.tool_choice || {}
+      const names = new Set((chat.tools || []).map(t => t.name))
+      const ids = new Set(chat.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool_use').map(b => b.id) : []))
+      return wbRelayStreamRespond(event, { streaming, upstreamHandle: res.handle, model: target.model, choice, names, ids }, account, control.live)
     }
-    let errText = ''
-    try { errText = res.handle ? await wbForwardReadAll(res.handle, 256 * 1024) : '' } catch (e) { errText = '' }
-    // 11159: a thinking signature WorkBuddy doesn't accept — drop all thinking once and retry once.
-    if (res.status === 400 && WB_BAD_SIGNATURE.test(errText)) {
-      let dropped = 0
-      for (const m of Array.isArray(chat.messages) ? chat.messages : []) {
-        if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue
-        const kept = m.content.filter((p) => !(p && p.type === 'thinking'))
-        if (kept.length === m.content.length) continue
-        dropped++
-        m.content = kept.length ? kept : [{ type: 'text', text: '' }]
-      }
-      if (dropped) {
-        try {
-          const again = await wbForwardOpen(site.endpoint + '/v1/messages', headers, JSON.stringify(chat), control)
-          if (again.status < 400) {
-            wbLiveUpdate(control.live, { stage: 'response', status: again.status }, account)
-            return wbRelayStreamRespond(event, { streaming, upstreamHandle: again.handle, model: picked.model }, account, control.live)
-          }
-          errText = again.handle ? await wbForwardReadAll(again.handle, 256 * 1024).catch(() => '') : ''
-          res = again
-        } catch (e) {}
-      }
-    }
-    const refusal = wbRouteRefusal(res.status, res.headers || {}, errText)
-    const answer = wbAnthropicError(res.status, wbRelayErrorMessage(res.status, errText, account), res.status === 429 ? 'rate_limit_error' : res.status >= 500 ? 'api_error' : res.status === 401 ? 'authentication_error' : 'invalid_request_error')
+    const { refusal, answer: rejected } = await wbChatRefusalAnswer(account, a, res, control)
+    const answer = wbMessagesError(rejected)
     const attemptsRow = { account: a.name || a.id, status: res.status, durationMs: Date.now() - start, reason: refusal ? refusal.reason : 'stopped', until: refusal ? refusal.until : 0 }
     wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [attemptsRow] }) }, account)
-    lastAnswer = answer
-    if (!refusal || refusal.reason === 'restricted' || !refusal.safe) { wbForwardCountFailure(control.live); return answer }
-    await wbRouteBlock(account, picked.model, refusal)
+    if (refusal) await wbChatRefused(account, target.model, refusal, answer)
+    wbForwardCountFailure(control.live)
+    return answer
   }
   wbForwardCountFailure(control.live)
-  return lastAnswer || wbAnthropicError(503, 'Routing attempt limit reached')
-}
-
-function wbRelayErrorMessage(status, text, account) {
-  const parsed = wbJsonParse(text || '')
-  const env = parsed.ok && parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-  const err = env.error && typeof env.error === 'object' ? env.error : env
-  return wbScrubText(String(err.message || err.msg || env.msg || env.message || '') || 'HTTP ' + status, account)
+  return wbRouteUnavailable(target, true)
 }
 
 /** Incremental Anthropic SSE join state (for stream:false). */
@@ -400,7 +371,14 @@ function wbAnthropicJoinEvent(st, ev) {
     else if (ev.delta.type === 'signature_delta') b.signature = (b.signature || '') + (ev.delta.signature || '')
     else if (ev.delta.type === 'input_json_delta') b.partial_json = (b.partial_json || '') + (ev.delta.partial_json || '')
   } else if (ev.type === 'content_block_stop' && st.blocks[ev.index] && st.blocks[ev.index].type === 'tool_use') {
-    try { st.blocks[ev.index].input = JSON.parse(st.blocks[ev.index].partial_json || '{}'); delete st.blocks[ev.index].partial_json } catch (e) { st.blocks[ev.index].input = {}; delete st.blocks[ev.index].partial_json }
+    const block = st.blocks[ev.index]
+    if (block.partial_json !== undefined) {
+      if (!wbMessagesObject(block.input) || Object.keys(block.input).length) throw wbErr('WorkBuddy 工具参数冲突')
+      if (!wbFunctionArgs(block.partial_json)) throw wbErr('WorkBuddy 工具参数不完整')
+      block.input = JSON.parse(block.partial_json)
+      delete block.partial_json
+    }
+    if (!wbMessagesObject(block.input)) throw wbErr('WorkBuddy 工具参数无效')
   } else if (ev.type === 'message_delta') {
     if (ev.delta && ev.delta.stop_reason) {
       st.stopReason = ev.delta.stop_reason
@@ -409,7 +387,8 @@ function wbAnthropicJoinEvent(st, ev) {
     if (ev.usage) {
       // These are cumulative snapshots; omitted counters keep their earlier values.
       for (const key of ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']) {
-        if (typeof ev.usage[key] === 'number') st.usage[key] = ev.usage[key]
+        const n = ev.usage[key]
+        if (Number.isSafeInteger(n) && n >= 0) st.usage[key] = Math.max(wbLiveNumber(st.usage[key]) || 0, n)
       }
     }
   }
@@ -437,12 +416,12 @@ function wbRelayStreamRespond(event, opts, account, live) {
   const streaming = opts.streaming
   const pump = async () => {
     const join = wbAnthropicJoinState(opts.model)
-    const blocks = new Set()
+    const blocks = new Map(), seen = new Set(), tools = new Set()
     let started = false, stopped = false, rest = '', tail = '', size = 0, disconnected = false, failure = ''
     let readDone = false
     try {
       for (;;) {
-        const part = await kettu.call('network.read', opts.upstreamHandle)
+        const part = await wbReadChatPart(opts.upstreamHandle)
         if (!part) throw wbErr('WorkBuddy 返回无效的读取结果')
         readDone = part.done === true
         const data = part.data || ''
@@ -456,33 +435,61 @@ function wbRelayStreamRespond(event, opts, account, live) {
           const frame = text.slice(from, boundary.lastIndex)
           from = boundary.lastIndex
           const payload = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
+          const kind = /^event:(.*)$/m.exec(frame)?.[1].trim()
+          if (kind === 'error') wbStreamError(join, wbJsonParse(payload).value || {})
           if (payload) {
             const ev = wbJsonParse(payload).value
+            if (wbStreamFailed(ev)) wbStreamError(join, ev)
             if (!ev || typeof ev.type !== 'string') throw wbErr('WorkBuddy 返回无效的流事件')
-            if (ev.type === 'error' || ev.error) throw wbErr('WorkBuddy 返回流内错误')
+            if (kind && kind !== ev.type) throw wbErr('WorkBuddy 消息类型不匹配')
+            wbStreamCredits(join, ev)
             if (ev.type !== 'ping') {
               if (stopped || (!started && ev.type !== 'message_start')) throw wbErr('WorkBuddy 返回无效的消息顺序')
               if (ev.type === 'message_start') {
-                if (started || !ev.message) throw wbErr('WorkBuddy 返回无效的消息开头')
+                if (started || !wbMessagesObject(ev.message) || ev.message.content?.length ||
+                    (ev.message.role && ev.message.role !== 'assistant')) throw wbErr('WorkBuddy 返回无效的消息开头')
+                wbStreamCredits(join, ev.message)
                 started = true
               } else if (ev.type.startsWith('content_block_')) {
-                if (!Number.isInteger(ev.index) || ev.index < 0 || ev.index >= 10000) throw wbErr('WorkBuddy 返回无效的内容索引')
+                if (join.stopReason || !Number.isInteger(ev.index) || ev.index < 0 || ev.index >= 10000) throw wbErr('WorkBuddy 返回无效的内容索引')
                 if (ev.type === 'content_block_start') {
-                  if (blocks.has(ev.index) || !ev.content_block) throw wbErr('WorkBuddy 返回无效的内容开头')
-                  blocks.add(ev.index)
+                  if (seen.has(ev.index) || !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(ev.content_block?.type)) throw wbErr('WorkBuddy 返回无效的内容开头')
+                  seen.add(ev.index)
+                  const block = ev.content_block
+                  blocks.set(ev.index, block.type)
+                  if (block.type === 'tool_use') {
+                    const choice = opts.choice
+                    if (!opts.names.has(block.name) || !wbCredential(block.id) || opts.ids.has(block.id) ||
+                        choice.type === 'none' || (choice.type === 'tool' && block.name !== choice.name) ||
+                        (choice.disable_parallel_tool_use && tools.size)) throw wbErr('WorkBuddy 工具调用不匹配')
+                    opts.ids.add(block.id)
+                    tools.add(ev.index)
+                  }
                 } else if (!blocks.has(ev.index)) throw wbErr('WorkBuddy 内容不完整')
                 else if (ev.type === 'content_block_stop') blocks.delete(ev.index)
+                else {
+                  const kind = blocks.get(ev.index), delta = ev.delta
+                  if (ev.type !== 'content_block_delta' || !(kind === 'tool_use' && delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string' ||
+                      kind === 'text' && (delta?.type === 'text_delta' && typeof delta.text === 'string' || delta?.type === 'citations_delta') ||
+                      kind === 'thinking' && ['thinking_delta', 'signature_delta'].includes(delta?.type))) throw wbErr('WorkBuddy 返回无效的内容片段')
+                }
+              } else if (ev.type === 'message_delta') {
+                const reason = ev.delta?.stop_reason
+                if (reason != null && (join.stopReason || blocks.size ||
+                    !['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'pause_turn', 'refusal', 'model_context_window_exceeded'].includes(reason))) throw wbErr('WorkBuddy 消息异常结束')
               } else if (ev.type === 'message_stop') {
-                if (blocks.size || !join.stopReason) throw wbErr('WorkBuddy 消息不完整')
+                if (blocks.size || !join.stopReason || (join.stopReason === 'tool_use') !== (tools.size > 0) ||
+                    (!tools.size && ['tool', 'any'].includes(opts.choice.type))) throw wbErr('WorkBuddy 消息不完整')
                 stopped = true
-              }
-              if (!streaming || ev.type === 'message_start' || ev.type === 'message_delta') wbAnthropicJoinEvent(join, ev)
+              } else throw wbErr('WorkBuddy 返回无效的消息事件')
+              if (!streaming || tools.has(ev.index) || ev.type === 'message_start' || ev.type === 'message_delta') wbAnthropicJoinEvent(join, ev)
             }
           }
           if (!streaming) continue
-          if (stopped) {
+          // Hold tool blocks until their IDs, names, arguments and terminator are complete.
+          if (join.stopReason || tools.size) {
             tail += frame
-            if (tail.length > 1024 * 1024) throw wbErr('WorkBuddy 流尾过大')
+            if (tail.length > WB_FORWARD_MAX_UPSTREAM) throw wbErr('WorkBuddy 流尾过大')
           } else send += frame
         }
         rest = text.slice(from)
@@ -497,20 +504,22 @@ function wbRelayStreamRespond(event, opts, account, live) {
       if (result.writeError) { disconnected = true; throw result.writeError }
       if (result.finishError && !wbForwardHandleGone(result.finishError.message)) { disconnected = true; throw result.finishError }
     } catch (e) {
-      failure = wbScrubText('relay: ' + (e.message || String(e)), account)
+      failure = disconnected ? 'relay: Response delivery failed' : wbScrubText('relay: ' + (e.message || String(e)), account)
       if (!readDone && opts.upstreamHandle) await kettu.call('network.close', opts.upstreamHandle).catch(() => {})
       if (!disconnected) {
-        const error = wbAnthropicError(502, failure).body
+        const error = wbAnthropicError(e.streamCode === '429' || e.streamCode === '6004' ? 429 : 502, failure, undefined, { code: e.streamCode }).body
         await wbForwardWriteTailThenFinish(event.id, streaming ? 'event: error\ndata: ' + error + '\n\n' : error)
       }
     } finally {
       const usage = wbAnthropicLocalUsage(join.usage)
-      wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage })
+      await wbStreamRefusal(join.refusal, account, opts.model, live)
+      const charge = join.credits == null ? {} : { credits: join.credits, creditSource: 'upstream' }
+      wbLiveEnd(live, 200, failure, failure ? 'response' : 'complete', account, { outputChars: size, usage, ...charge })
       if (failure) { wbForwardCountFailure(live); wbForwardStats.lastError = failure }
       else { wbForwardStats.finished++; wbForwardStats.lastError = '' }
     }
   }
-  pump().catch(() => console.error('relay response cleanup failed'))
+  setTimeout(() => pump().catch(() => console.error('relay response cleanup failed')), 0)
   return { status: 200, headers: { 'content-type': streaming ? 'text/event-stream' : 'application/json', 'cache-control': 'no-cache' }, more: true }
 }
 
@@ -604,6 +613,9 @@ async function wbRelayImage(event, method, control, kind) {
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbErrorResponse(400, 'Invalid JSON body')
   const body = parsed.value
   if (body.n !== undefined && body.n !== null && Number(body.n) !== 1) return wbErrorResponse(400, '本网关一次生成一张图（n 只能为 1）')
+  if (body.quality != null && (typeof body.quality !== 'string' || !/^[\w.-]{0,64}$/.test(body.quality.trim()))) {
+    return wbErrorResponse(400, 'Invalid image quality')
+  }
   const wantB64 = body.response_format === 'b64_json'
   wbLiveUpdate(control.live, { kind: 'image', requestedModel: String(body.model || ''), stream: false })
   let picked
@@ -613,19 +625,12 @@ async function wbRelayImage(event, method, control, kind) {
   const tag = kind === 'edit' ? 'image-to-image' : 'text-to-image'
   let modelRow = null
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
-    // No cached catalogue yet: try to read it from the first usable account before refusing.
-    try {
-      const acc = (await wbListAccounts()).find((a) => !a.expired && a.site === (picked.siteId || 'workbuddy') && wbCatalogCapable(a))
-      if (acc) {
-        const full = await wbModelCatalogAll(acc).catch(() => null)
-        if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) }
-      }
-    } catch (err2) {}
-    if (!modelRow) return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
+    return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
   }
   let upstreamBody
   try {
     upstreamBody = kind === 'edit' ? wbBuildEditBody(modelRow.id, body.prompt, body.size, body.image !== undefined ? body.image : body.images) : wbBuildImageBody(modelRow.id, body.prompt, body.size)
+    if (body.quality?.trim()) upstreamBody.quality = body.quality.trim()
   } catch (e) {
     return wbErrorResponse(e.status || 400, e.message)
   }
@@ -635,9 +640,10 @@ async function wbRelayImage(event, method, control, kind) {
     scopeModel: 'media:image',
     blockModel: modelRow.id,
     blockKind: 'image',
+    mediaTag: tag,
     liveModel: modelRow.id,
     run: async (account, target) => {
-      const site = wbForwardSite(account)
+      const site = wbSite(account.site)
       try {
         const res = await wbRelayAuthed(account, 'image', async (a, st) => ({
           url: st.endpoint + (kind === 'edit' ? '/v2/images/edits' : '/v2/images/generations'),
@@ -649,10 +655,9 @@ async function wbRelayImage(event, method, control, kind) {
         if (res.status >= 400) {
           const f = wbRelayStatusError(res, 'image', 'image')
           const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '')
-          const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'account', safe: true, until: 0 } : null)
+          const mapped = refusal || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : f.code === 'AUTH' && res.status === 401 ? { reason: 'authentication', scope: 'request', safe: false, until: 0 } : null)
           wbLiveUpdate(control.live, { routing: Object.assign({}, target.trace, { attempts: [{ account: account.name || account.id, status: res.status, durationMs: Date.now() - startedAt, reason: mapped ? mapped.reason : 'stopped' }] }) }, account)
           if (mapped && mapped.reason === 'authentication' && res.account && res.account.signInGone) await wbNoteAccountError(res.account, wbErr('登录已过期', { status: 401, signInGone: true }))
-          if (mapped && mapped.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, mapped, 'image')
           return { refusal: mapped || { reason: 'upstream', scope: 'request', safe: false }, answer: wbMediaErrAnswer(f) }
         }
         const env = wbJsonParse(res.text || '')
@@ -674,29 +679,31 @@ async function wbRelayImage(event, method, control, kind) {
   return answer
 }
 
-// ---- catalog cache per build (for media/video endpoints) ---------------------
+// A site-wide list may discover a model. Only the login whose config listed
+// that capability can submit a job. Never use the provider union as a grant.
+const wbMediaCatalogs = new Map()
 
-const wbRelayCatalogMem = {}
+function wbMediaLoginModel(account, model, tag) {
+  const cached = wbMediaCatalogs.get(wbLoginKey(account))
+  return cached && Date.now() - cached.at < WB_CATALOG_TTL_MS && cached.media.find(m => m.id === model && m.tags.includes(tag))
+}
 
 async function wbRelaySiteMediaModels(siteId) {
   const wanted = siteId === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'
-  if (wbRelayCatalogMem[wanted] && Date.now() - wbRelayCatalogMem[wanted].at < WB_CATALOG_TTL_MS) return wbRelayCatalogMem[wanted].media
-  const state = (await wbStoreGet(WB_PROVIDER_STATE_KEY, {})) || {}
-  const rec = state[wanted]
-  if (rec && rec.catalog && Array.isArray(rec.catalog.media) && rec.catalog.at && Date.now() - rec.catalog.at < WB_CATALOG_TTL_MS) {
-    wbRelayCatalogMem[wanted] = { at: rec.catalog.at, media: rec.catalog.media }
-    return rec.catalog.media
+  const [{ routing }, accounts] = await Promise.all([wbLoadPrefs(true), wbListAccounts(true)])
+  const rows = new Map()
+  for (const account of accounts) {
+    if (account.site !== wanted || !wbCanAuthorize(account) || wbAuthPaused(account) || !wbRouteAccountEnabled(routing, account.id) ||
+        (routing.mode === 'manual' && routing.manual[wanted] !== account.id)) continue
+    const cached = wbMediaCatalogs.get(wbLoginKey(account))
+    const full = cached && Date.now() - cached.at < WB_CATALOG_TTL_MS ? cached : await wbModelCatalogAll(account).catch(() => null)
+    for (const m of full?.media || []) {
+      const prior = rows.get(m.id)
+      if (!prior) rows.set(m.id, m)
+      else rows.set(m.id, { ...prior, tags: [...new Set(prior.tags.concat(m.tags))], kinds: [...new Set(prior.kinds.concat(m.kinds))] })
+    }
   }
-  const accounts = (await wbListAccounts()).filter((a) => a.site === wanted && !a.expired && wbCatalogCapable(a))
-  for (const acc of accounts) {
-    try {
-      const full = await wbModelCatalogAll(acc)
-      wbRelayCatalogMem[wanted] = { at: Date.now(), media: full.media }
-      return full.media
-    } catch (e) {}
-  }
-  if (rec && rec.catalog && Array.isArray(rec.catalog.media)) return rec.catalog.media
-  return null
+  return [...rows.values()]
 }
 
 // ---- Videos (async task table persisted in plugin storage) -------------------
@@ -829,10 +836,10 @@ async function wbMediaPollTaskOnce(task, now) {
   while (wbMediaCancellations.has(task.id)) await wbMediaCancellations.get(task.id)
   if (!wbMediaTaskPending(task)) return task
   // A renewed sign-in keeps the same local account ID. Do not lose or re-route the ticket.
-  if (account?.expired && task.upstreamId) return task
+  if (account && !wbCanAuthorize(account) && task.upstreamId) return task
   task.lastPollAt = now
   if (account === undefined) return task // Storage failed; the account may still exist.
-  if (!account || account.expired) {
+  if (!wbCanAuthorize(account)) {
     task.status = 'lost'
     task.error = '提交任务的账号已不可用，无法继续轮询（上游可能已扣费）'
     task.completed_at = Math.floor(now / 1000)
@@ -907,6 +914,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   const parsed = wbJsonParse(text)
   if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return wbErrorResponse(400, 'Invalid JSON body')
   const body = parsed.value
+  if (body.watermark != null && typeof body.watermark !== 'boolean') return wbErrorResponse(400, 'watermark must be a boolean')
   wbLiveUpdate(control.live, { kind: 'video', requestedModel: String(body.model || ''), stream: false })
   let picked
   try { picked = await wbRelayPickMedia(body, event.path || '') } catch (e) { return wbErrorResponse(e.status || 502, e.message) }
@@ -916,11 +924,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   let cached = await wbRelaySiteMediaModels(picked.siteId).catch(() => null)
   let modelRow = null
   try { modelRow = wbPickMediaModel(cached || [], picked.model, tag) } catch (e) {
-    try {
-      const acc = (await wbListAccounts()).find((a) => !a.expired && a.site === (picked.siteId || 'workbuddy') && wbCatalogCapable(a))
-      if (acc) { const full = await wbModelCatalogAll(acc).catch(() => null); if (full) { cached = full.media; modelRow = wbPickMediaModel(cached, picked.model, tag) } }
-    } catch (err2) {}
-    if (!modelRow) return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
+    return wbMediaErrAnswer({ code: 'NO_MEDIA_MODEL', status: 400, message: e.message })
   }
   let params, upstreamBody
   try {
@@ -994,7 +998,7 @@ async function wbRelayVideoSubmit(event, method, control) {
       if (i >= 0) tasks.splice(i, 1)
       return wbErrorResponse(503, '无法保存视频恢复记录；未向上游提交')
     }
-    return await wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder)
+    return await wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder, tag)
   })()
   wbVideoSubmissions.set(fingerprint, submit)
   try { return await submit } finally {
@@ -1003,7 +1007,7 @@ async function wbRelayVideoSubmit(event, method, control) {
   }
 }
 
-async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder) {
+async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamBody, placeholder, tag) {
   // Only a transport handoff can make this attempt uncertain. Persist the boundary
   // before crossing it, so a reload before renewal/validation finishes is safe.
   let ambiguous = false
@@ -1026,6 +1030,7 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
       scopeModel: 'media:video',
       blockModel: modelRow.id,
       blockKind: 'video',
+      mediaTag: tag,
       liveModel: modelRow.id,
       run: async (account, target) => {
         try {
@@ -1042,9 +1047,8 @@ async function wbSubmitReservedVideo(event, control, picked, modelRow, upstreamB
             const f = wbRelayStatusError(res, 'video', refused ? 'submit' : 'response')
             if (refused) await dispatch.refused()
             const refusal = wbRouteRefusal(res.status, res.headers || {}, res.text || '') || (f.code === 'NO_CREDIT' ? { reason: 'balance-exhausted', scope: 'account', safe: true, until: 0 } : f.code === 'RATE_LIMIT' ? { reason: 'rate-limit', scope: 'account', safe: true, until: Date.now() + 60000 } : null)
-            if (refusal && refusal.scope !== 'request') await wbRouteBlock(res.account || account, modelRow.id, refusal, 'video')
             const status = f.code === 'REJECTED' ? 400 : f.status && f.status >= 400 && f.status < 600 ? f.status : 502
-            return { refusal: !ambiguous && refusal && refusal.reason !== 'restricted' ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
+            return { refusal: !ambiguous ? refusal : null, answer: wbErrorResponse(status, f.message, { code: f.code }) }
           }
           const env = wbJsonParse(res.text || '')
           let sub
@@ -1317,9 +1321,7 @@ async function wbRelayEmbeddings(event, method, control) {
 
 // ---- media models listing ----------------------------------------------------
 
-function wbRelayMediaModelsPublic(siteId) {
-  const site = wbSite(siteId)
-  const media = (wbRelayCatalogMem[siteId] && wbRelayCatalogMem[siteId].media) || []
+function wbRelayMediaModelsPublic(siteId, media) {
   const data = []
   for (const m of media) data.push({ id: siteId + ':' + m.id, object: 'media_model', owned_by: 'workbuddy', model: m.id, name: m.name, kinds: m.kinds, tags: m.tags, ...(m.videoGeneration ? { videoGeneration: m.videoGeneration } : {}) })
   for (const s of wbSpeechCatalogRows(siteId)) data.push({ id: siteId + ':' + s.id, object: 'media_model', owned_by: 'workbuddy', model: s.id, name: s.title, kinds: [s.kind], tags: s.tags, api: s.api })
@@ -1331,36 +1333,20 @@ function wbRelayMediaModelsPublic(siteId) {
  *  once after WB_RELAY_DEADLINE_MS and writes its final body when ready, so network.request stays inside
  *  Kettu's 30 s deadline. A fast answer keeps its real HTTP status. */
 async function wbRelayDispatch(event, path, method, control) {
-  const known = /^\/v1\/((?:cn\/|intl\/)?messages(\/|$)|responses\/?$|images\/(generations|edits)\/?$|videos(\/|$)|media\/(tasks|models)\/?$|audio\/(speech|transcriptions|translations)\/?$|embeddings\/?$)/.test(path)
+  const known = /^\/v1\/(images\/(generations|edits)\/?$|videos(\/|$)|media\/(tasks|models)\/?$|audio\/(speech|transcriptions|translations)\/?$|embeddings\/?$)/.test(path)
   if (!known) return null
   const live = control && control.live ? control.live : null
   let timer
   let settled = false
-  const messages = /^\/v1\/(?:cn\/|intl\/)?messages(?:\/|$)/.test(path)
-  const responses = /^\/v1\/responses\/?$/.test(path)
-  if (responses) {
-    if (method !== 'POST') return wbErrorResponse(405, 'Use POST for /v1/responses')
-    try {
-      const parsed = wbJsonParse(await wbListenerBody(event))
-      if (!parsed.ok || !parsed.value || Array.isArray(parsed.value)) return wbErrorResponse(400, 'Invalid JSON body')
-      control.responses = wbResponsesToChat(parsed.value)
-      wbLiveUpdate(live, { kind: 'responses', requestedModel: control.responses.model, messages: control.responses.messages.length, stream: control.responses.stream })
-    } catch (e) { return wbErrorResponse(e.status || 400, e.message || String(e)) }
-  }
-  const run = async () => {
-    if (!responses) return await wbRelayDispatchInner(event, path, method, control)
-    try { return await wbForwardChat(event, control.responses, control) }
-    catch (e) { return wbErrorResponse(e.status || 502, wbScrubText(e.message || String(e))) }
-  }
+  const run = () => wbRelayDispatchInner(event, path, method, control)
   const speech = method === 'POST' && /^\/v1\/audio\/speech\/?$/.test(path)
   const transcribe = method === 'POST' && /^\/v1\/audio\/transcriptions\/?$/.test(path)
   const responseHeaders = () => control.speechHeaders || control.transcribeHeaders ||
-    (responses && control.responses.stream ? WB_RESPONSES_SSE : { 'content-type': 'application/json' })
+    { 'content-type': 'application/json' }
   const plainTranscription = () => control.transcribeHeaders?.['content-type'].startsWith('text/plain')
   const formatError = (answer) => {
     if (!answer || answer.more || answer.status < 400) return answer
     const headers = responseHeaders()
-    if (responses && control.responses.stream) return { ...answer, headers, body: wbResponsesFailure(answer) }
     if (transcribe && plainTranscription()) return { ...answer, headers, body: wbRelayAnswerError(answer) }
     return answer
   }
@@ -1369,11 +1355,6 @@ async function wbRelayDispatch(event, path, method, control) {
     timer = setTimeout(() => {
       if (settled) return
       settled = true
-      if (messages) {
-        control.cancelled = true
-        if (control.handle) kettu.call('network.close', control.handle).catch(() => {})
-        return resolve(wbAnthropicError(504, 'WorkBuddy 响应头等待超时'))
-      }
       if ((speech && !control.speechHeaders) || (transcribe && !control.transcribeHeaders)) {
         control.cancelled = true
         return resolve(wbErrorResponse(504, 'Audio request body timed out'))
@@ -1393,7 +1374,7 @@ async function wbRelayDispatch(event, path, method, control) {
           : wbRelayLate(event, answer, live)).catch(() => console.error('relay response cleanup failed'))
       }, 0)
       resolve({ status: 200, headers, more: true, __deferred: true })
-    }, messages ? WB_FORWARD_DEADLINE : WB_RELAY_DEADLINE_MS)
+    }, WB_RELAY_DEADLINE_MS)
   })
   try {
     const answer = await Promise.race([job, deadline])
@@ -1416,11 +1397,6 @@ const WB_RELAY_DEADLINE_MS = 20000
 const WB_RELAY_INLINE_MAX_BYTES = 1024 * 1024
 
 async function wbRelayDispatchInner(event, path, method, control) {
-  if (path === '/v1/messages' || path === '/v1/messages/' || path === '/v1/cn/messages' || path === '/v1/cn/messages/' || path === '/v1/intl/messages' || path === '/v1/intl/messages/') {
-    if (path.indexOf('/intl/') >= 0) return wbAnthropicError(400, 'WorkBuddy AI does not serve Anthropic /v1/messages; send the model to /v1/chat/completions')
-    return wbRelayMessages(event, method, control)
-  }
-  if (path === '/v1/messages/count_tokens' || path === '/v1/messages/count_tokens/') return wbAnthropicError(404, 'WorkBuddy does not serve /v1/messages/count_tokens')
   if (path === '/v1/images/generations' || path === '/v1/images/generations/') return wbRelayImage(event, method, control, 'generate')
   if (path === '/v1/images/edits' || path === '/v1/images/edits/') return wbRelayImage(event, method, control, 'edit')
   if (path === '/v1/videos' || path === '/v1/videos/' || path === '/v1/videos/generations' || path === '/v1/videos/generations/') return wbRelayVideoSubmit(event, method, control)
@@ -1436,7 +1412,10 @@ async function wbRelayDispatchInner(event, path, method, control) {
     const wanted = (event.query && event.query.site) || ''
     const sites = wanted ? [wanted === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy'] : ['workbuddy', 'workbuddy-ai']
     const data = []
-    for (const s of sites) { await wbRelaySiteMediaModels(s).catch(() => {}); for (const row of wbRelayMediaModelsPublic(s)) data.push(row) }
+    for (const s of sites) {
+      const media = await wbRelaySiteMediaModels(s).catch(() => [])
+      for (const row of wbRelayMediaModelsPublic(s, media)) data.push(row)
+    }
     return wbMediaJson(200, { object: 'list', data: data })
   }
   if (path === '/v1/audio/speech' || path === '/v1/audio/speech/') return wbRelaySpeech(event, method, control)

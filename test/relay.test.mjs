@@ -33,37 +33,22 @@ async function boot(opts = {}) {
 
 const writeText = (p) => p.writes.map((w) => w.data).join('')
 
-// ---- API key accounts ---------------------------------------------------------
-
-test('API key accounts send X-API-Key + Bearer, are never renewed, and hide the key from the panel', async () => {
-  const p = await boot({ accounts: [], fetch: catalogFetch(), prefs: { registerProviders: false } })
-  const added = await p.sendFromPanel({ type: 'key.add', site: 'workbuddy', key: 'ck_live_secret_key_12345678' }, (m) => m.type === 'snapshot')
-  assert.equal(added.data.accounts.length, 1)
-  const acc = added.data.accounts[0]
-  assert.equal(acc.isKey, true)
-  assert.equal(acc.name.includes('12345678'), false, 'full key must not appear in the account name')
-  assert.equal(JSON.stringify(p.posted).includes('ck_live_secret_key_12345678'), false, 'full key never reaches the panel')
-  const stored = p.store.get('account:' + acc.id)
-  assert.equal(stored.source, 'key')
-  assert.equal(stored.uid, 'anonymous_12345678')
-  // A short or invalid key is refused.
-  const bad = await p.sendFromPanel({ type: 'key.add', site: 'workbuddy', key: 'short' }, (m) => m.type === 'error')
-  assert.ok(bad.message.includes('API Key'))
-})
-
-test('a refused API key is reported, not marked expired as an OAuth sign-in', async () => {
-  const p = await boot({ accounts: [], prefs: { registerProviders: false }, fetch: async (url) => {
-    const path = pathOf(url)
-    if (path === '/v3/config') return apiResponse({ agents: [{ name: 'cli', models: ['glm-5.3'] }], models: [{ id: 'glm-5.3', name: 'GLM-5.3' }] })
-    if (path === '/v2/chat/completions') return { status: 401, headers: {}, body: JSON.stringify({ code: 10005, msg: 'invalid api key' }) }
-    return apiResponse({})
-  } })
-  await p.sendFromPanel({ type: 'key.add', site: 'workbuddy', key: 'ck_another_key_abcdefgh' }, (m) => m.type === 'snapshot')
-  const id = p.store.get('account-index')[0]
-  const [answer] = await p.emit('network.request', { id: 'k1', method: 'POST', path: '/v1/chat/completions', body: JSON.stringify({ model: 'glm-5.3', messages: [{ role: 'user', content: 'hi' }] }) })
-  assert.equal(answer.status, 401)
-  const refreshes = p.requests.filter((r) => r.url.includes('/auth/token/refresh'))
-  assert.equal(refreshes.length, 0, 'a key is never renewed')
+test('historical key accounts are preserved but never authorize chat, media or model reads', async () => {
+  const a = makeAccount({ source: 'key', kind: 'key', key: 'fixture-key-archived', access: 'fixture-key-archived', refresh: '' })
+  const p = await boot({ accounts: [a] })
+  const snap = await p.sendFromPanel({ type: 'hello' }, m => m.type === 'snapshot')
+  assert.equal(snap.data.accounts[0].isKey, true)
+  assert.equal(snap.data.accounts[0].needsLogin, true)
+  assert.equal(snap.data.providers.workbuddy.placeholder, 'login')
+  const [models] = await p.emit('network.request', { id: 'list', method: 'GET', path: '/v1/models' })
+  assert.deepEqual(JSON.parse(models.body).data, [])
+  for (const [path, body] of [['chat/completions', { model: 'glm-5.3', messages: [{ role: 'user', content: 'hi' }] }], ['embeddings', { input: 'hello' }]]) {
+    const [answer] = await p.emit('network.request', { id: 'key', method: 'POST', path: '/v1/' + path, body: JSON.stringify(body) })
+    assert.ok(answer.status >= 400)
+  }
+  assert.equal(p.requests.length, 0)
+  assert.deepEqual(p.store.get('account:' + a.id), a)
+  assert.doesNotMatch(JSON.stringify(p.posted), /fixture-key-archived/)
 })
 
 // ---- sign-in expiry classification ------------------------------------------
@@ -135,9 +120,9 @@ test('/v1/images/generations maps OpenAI arguments to the WorkBuddy body and res
   assert.equal(live.credits, 5.71)
 })
 
-for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read']) test(`image URL conversion handles ${outcome} without losing the result`, async () => {
+for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read', 'external origin']) test(`image URL conversion handles ${outcome} without losing the result`, async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGMQXQUAANcAwOtnkRgAAAAASUVORK5CYII=', 'base64')
-  const url = 'https://images.example/fixture.png'
+  const url = outcome === 'external origin' ? 'https://images.example/fixture.png' : 'https://copilot.tencent.com/fixture.png'
   const chunks = outcome === 'over budget' ? [Buffer.alloc(400000), Buffer.alloc(400000)].map((b) => b.toString('base64'))
     : [png.subarray(0, 10).toString('base64'), outcome === 'invalid' ? 'not-base64!' : png.subarray(10).toString('base64')]
   let reads = 0
@@ -156,7 +141,8 @@ for (const outcome of ['padded PNG', 'invalid', 'over budget', 'broken read']) t
   const [response] = await p.emit('network.request', { id: 'fixture-png', method: 'POST', path: '/v1/images/generations', body: JSON.stringify({ model: 'hunyuan-image-alpha', prompt: 'Fixture PNG', response_format: 'b64_json' }) })
   assert.equal(response.status, 200, response.body)
   const body = JSON.parse(response.body)
-  assert.equal(reads, 2)
+  assert.equal(reads, outcome === 'external origin' ? 0 : 2)
+  if (outcome === 'external origin') assert.ok(!p.requests.some(r => r.url === url))
   if (outcome === 'padded PNG') {
     assert.deepEqual(Buffer.from(body.data[0].b64_json, 'base64'), png)
     assert.equal(body.data[0].url, undefined)
@@ -546,38 +532,56 @@ test('/v1/messages forwards the body as-is to /v1/messages for China Claude mode
   assert.equal(writeText(p), native)
 })
 
-test('/v1/messages refuses non-Claude models and the international build with a chat hint', async () => {
-  const p = await boot({ accounts: [makeAccount({ site: 'workbuddy' })], prefs: { registerProviders: false } })
+test('/v1/messages translates domestic Chat models and refuses the unsupported international build', async () => {
+  let url
+  const p = await boot({ accounts: [makeAccount()], prefs: { registerProviders: false },
+    open: async target => { url = target; return { status: 200, handle: 'message' } },
+    read: async () => ({ data: 'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', done: true }) })
   const [glm] = await p.emit('network.request', { id: 'm1', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'glm-5.3', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) })
-  assert.equal(glm.status, 400)
-  assert.ok(JSON.parse(glm.body).error.message.includes('/v1/chat/completions'))
+  assert.equal(glm.status, 200)
+  assert.equal(url, 'https://copilot.tencent.com/v2/chat/completions')
+  await p.waitFor(() => p.finishes.some(f => f.handle === 'm1'))
+  const message = JSON.parse(p.writes.filter(w => w.handle === 'm1').map(w => w.data).join(''))
+  assert.deepEqual(message.content, [{ type: 'text', text: 'hi' }])
+  assert.equal(message.stop_reason, 'end_turn')
   const q = await boot({ accounts: [makeAccount({ site: 'workbuddy-ai', id: 'wb_ai' })], prefs: { registerProviders: false } })
   const [intl] = await q.emit('network.request', { id: 'm2', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'workbuddy-ai:claude-opus-5.5', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) })
   assert.equal(intl.status, 400)
   assert.ok(intl.body.includes('/v1/chat/completions'))
   const [ct] = await p.emit('network.request', { id: 'm3', method: 'POST', path: '/v1/messages/count_tokens', body: '{}' })
-  assert.equal(ct.status, 404)
+  assert.equal(ct.status, 400)
+  assert.equal(JSON.parse(ct.body).error.type, 'invalid_request_error')
+  const [count] = await p.emit('network.request', { method: 'POST', path: '/v1/messages/count_tokens',
+    body: JSON.stringify({ model: 'glm-5.3', messages: [{ role: 'user', content: '你好' }] }) })
+  assert.equal(count.status, 200)
+  assert.equal(count.headers['x-workbuddy-estimated'], 'true')
+  assert.ok(JSON.parse(count.body).input_tokens > 0)
 })
 
-for (const retry of [false, true]) for (const stream of [undefined, false, true]) test(`Messages downstream mode ${stream} survives upstream SSE (retry=${retry})`, async () => {
+for (const refused of [false, true]) for (const stream of [undefined, false, true]) test(`Messages downstream mode ${stream} handles SSE and stops on refusal (refused=${refused})`, async () => {
   const native = 'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_9","type":"message","role":"assistant","model":"claude-opus-5.5","usage":{"input_tokens":3}}}\n\nevent: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}\n\nevent: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
   const sent = []
   const p = await boot({
     prefs: { registerProviders: false },
     open: async (_, init) => {
       sent.push(JSON.parse(init.body))
-      return retry && sent.length === 1 ? { status: 400, handle: 'fixture-signature-error' }
+      return refused && sent.length === 1 ? { status: 400, handle: 'fixture-signature-error' }
         : { status: 200, handle: 'up-m', headers: { 'content-type': 'text/event-stream' } }
     },
     read: async (h) => ({ data: h === 'fixture-signature-error' ? '{"error":{"message":"thinking_signature_invalid"}}' : native, done: true }),
   })
   const messages = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'thinking', thinking: 'Fixture', signature: 'fixture-signed' }] }, { role: 'user', content: 'continue' }]
   const [answer] = await p.emit('network.request', { id: 'm-agg', method: 'POST', path: '/v1/messages', body: JSON.stringify({ model: 'claude-opus-5.5', max_tokens: 64, stream, messages }) })
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].stream, true)
+  if (refused) {
+    assert.equal(answer.status, 400)
+    assert.deepEqual(sent[0].messages, messages)
+    assert.equal(p.finishes.length, 0)
+    return
+  }
   assert.equal(answer.status, 200)
   assert.equal(answer.headers['content-type'], stream === true ? 'text/event-stream' : 'application/json')
-  assert.equal(sent.length, retry ? 2 : 1)
-  assert.ok(sent.every((payload) => payload.stream === true), 'both upstream attempts must use SSE')
-  if (retry) assert.equal(sent[1].messages[1].content[0].type, 'text')
   await p.waitFor(() => p.finishes.some((f) => f.handle === 'm-agg'))
   if (stream === true) assert.equal(writeText(p), native)
   else {

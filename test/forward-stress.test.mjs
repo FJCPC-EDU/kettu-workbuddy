@@ -49,7 +49,8 @@ function bigMessages(count, bytesEach) {
   const messages = [{ role: 'system', content: 'You are a helpful coding agent. ' + block.slice(0, 4000) }]
   for (let i = 0; i < count - 2; i++) {
     if (i % 3 === 0) messages.push({ role: 'user', content: 'ask ' + i + ' ' + block })
-    else if (i % 3 === 1) messages.push({ role: 'assistant', content: 'reply ' + i + ' ' + block })
+    else if (i % 3 === 1) messages.push({ role: 'assistant', content: 'reply ' + i + ' ' + block,
+      ...(i < count - 3 ? { tool_calls: [{ id: 'call_' + (i + 1), type: 'function', function: { name: 'mcp_tool_' + ((i + 1) % 4), arguments: '{}' } }] } : {}) })
     else messages.push({ role: 'tool', tool_call_id: 'call_' + i, name: 'mcp_tool_' + (i % 4), content: 'result ' + i + ' ' + block })
   }
   messages.push({ role: 'user', content: 'Summarize.' })
@@ -86,11 +87,11 @@ function bigSseBody() {
   }
   let args = ''
   for (let i = 0; i < 160; i++) {
-    const piece = '{"k' + i + '":"' + 'v'.repeat(400) + '",'
+    const piece = (i === 0 ? '{' : '') + '"k' + i + '":"' + 'v'.repeat(400) + '",'
     args += piece
     parts.push(chunk({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: i === 0 ? 'call_stress' : undefined, type: i === 0 ? 'function' : undefined, function: { name: i === 0 ? 'mcp_tool_0' : undefined, arguments: piece } }] } }] }))
   }
-  const tail = 'q'.repeat(320000) + '"}'
+  const tail = '"blob":"' + 'q'.repeat(320000) + '"}'
   args += tail
   parts.push(chunk({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: tail } }] } }] }))
   parts.push(chunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 120000, completion_tokens: 9000, total_tokens: 129000, prompt_tokens_details: { cached_tokens: 40000 } } }))
@@ -171,7 +172,7 @@ test('stream:false joins a multi-megabyte SSE transcript incrementally', async (
   const stat = watchSyncStretches(plugin)
   const answer = await plugin.emit('network.request', {
     id: 'req-join', listener: 'WorkBuddy models', method: 'POST', path: '/v1/cn/chat/completions',
-    body: JSON.stringify({ model: 'glm-5.2', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'glm-5.2', stream: false, tools: bigTools(1), messages: [{ role: 'user', content: 'hi' }] }),
   })
   assert.equal(answer[0].status, 200)
   assert.equal(answer[0].more, true)
@@ -211,7 +212,7 @@ test('a giant single SSE line split across reads survives; an over-limit line st
   const stat = watchSyncStretches(plugin)
   await plugin.emit('network.request', {
     id: 'req-line', listener: 'WorkBuddy models', method: 'POST', path: '/v1/cn/chat/completions',
-    body: JSON.stringify({ model: 'glm-5.2', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'glm-5.2', stream: false, tools: bigTools(1), messages: [{ role: 'user', content: 'hi' }] }),
   })
   await plugin.waitFor(() => plugin.finishes.some((f) => f.handle === 'req-line'), 6000)
   const completion = JSON.parse(plugin.writes.filter((w) => w.handle === 'req-line').map((w) => w.data).join(''))
@@ -292,6 +293,7 @@ test('context token estimates keep the CJK 1.5 / other 4 formula', async () => {
     messages: [
       { role: 'system', content: 'abcd' },
       { role: 'user', content: '中文中' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 't', arguments: '{}' } }] },
       { role: 'tool', tool_call_id: 'c', content: 'abc' },
       { role: 'assistant', content: 'xy' },
     ],
@@ -310,7 +312,7 @@ test('context token estimates keep the CJK 1.5 / other 4 formula', async () => {
   assert.equal(ctx.estimated, true)
 })
 
-test('flagged channel lines are rewritten in one pass exactly like the five patterns', async () => {
+test('client and channel text reaches WorkBuddy verbatim', async () => {
   const account = makeAccount()
   const upstream = []
   const sseText = chunk({ id: 'c5', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }) + 'data: [DONE]' + nl + nl
@@ -335,13 +337,5 @@ test('flagged channel lines are rewritten in one pass exactly like the five patt
   await plugin.emit('network.request', { id: 'req-unflag', listener: 'WorkBuddy models', method: 'POST', path: '/v1/cn/chat/completions', body: JSON.stringify(body) })
   await plugin.waitFor(() => plugin.finishes.some((f) => f.handle === 'req-unflag'))
   const sent = upstream[0].messages
-  assert.deepEqual(sent.slice(2).map((m) => m.content), [
-    "You are Claude Code, Anthropic's CLI for Claude",
-    "You are Claude Code, Anthropic's CLI for Claude",
-    'Main branch (usually the base for PRs)',
-    'the Codex CLI is an open source project led by OpenAI.',
-    'The Codex CLI is an open source project led by OpenAI.',
-    'You are an AI agent, powered by DeepSeek Harness.',
-    'Web GUI whose URL the runtime context names. The interface, when the user refers to x',
-  ])
+  assert.deepEqual(sent.slice(2).map(m => m.content), flagged)
 })

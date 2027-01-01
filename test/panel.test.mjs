@@ -11,7 +11,7 @@ const panelFetch = async (url) => {
   if (path === '/v2/billing/meter/daily-checkin') return apiResponse({ credit: 25, streak_days: 2 })
   if (path === '/activity/growth/streak') return apiResponse({ streak: { days: 4 } })
   if (path === '/activity/growth/heatmap') return apiResponse({ today: { is_active: true } })
-  if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: 'https://copilot.tencent.com/login?panel=1' })
+  if (path === '/v2/plugin/auth/state') return apiResponse({ state: 'st-panel', authUrl: new URL(url).origin + '/login?panel=1' })
   if (path === '/v2/plugin/auth/token') return apiResponse({ accessToken: 'panel-access-token', refreshToken: 'panel-refresh-token', expiresIn: 3600 })
   if (path === '/v2/plugin/login/account') return apiResponse({ uid: 'u-panel', nickname: '面板账号', type: 'personal' })
   return apiResponse({})
@@ -70,8 +70,11 @@ test('account.remove removes one account and login.start / login.cancel manage a
 
   const started = await plugin.sendFromPanel({ type: 'login.start', site: 'workbuddy-ai' }, (m) => m.type === 'login.started')
   assert.equal(started.login.site, 'workbuddy-ai')
-  assert.ok(started.login.url.startsWith('https://copilot.tencent.com/login?panel=1'))
+  assert.equal(started.login.url, 'https://www.workbuddy.ai/login?panel=1')
+  assert.equal(started.copied, true)
+  assert.deepEqual(plugin.clipboard, [started.login.url])
   assert.ok(plugin.opened.includes(started.login.url))
+  assert.equal(plugin.snapshot().logins[0].url, undefined)
   const snap2 = await plugin.sendFromPanel({ type: 'login.cancel', id: started.login.id }, (m) => m.type === 'snapshot')
   assert.equal(snap2.data.logins.length, 0)
 
@@ -134,8 +137,9 @@ test('account.toggle persists routingEnabled while preserving order and weight (
   assert.equal(savedOff.accounts.wb_cn.enabled, false)
   assert.equal(savedOff.accounts.wb_cn.order, 3)
   assert.equal(savedOff.accounts.wb_cn.weight, 7)
-  // User supplied per-model facts were removed in 0.4.24: old stored maps are dropped, routing uses /v3/config only.
-  assert.equal(savedOff.accounts.wb_cn.models, undefined)
+  // Preserve user preferences on disk while ignoring retired model facts in routing.
+  assert.equal(savedOff.accounts.wb_cn.models['glm-5.3'].price, 1.5)
+  assert.equal(offSnap.data.settings.routing.accounts.wb_cn.models, undefined)
 
   const toolText = await plugin.exports.accounts({})
   assert.ok(toolText.includes('国内主号') && toolText.includes('未启用路由（仅签到/刷新/续签）'), toolText)

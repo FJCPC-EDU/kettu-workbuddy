@@ -78,7 +78,7 @@ test('Responses announces indexed items before an SDK-style accumulator consumes
   const transcript = packet({ tool_calls: [call(0, 'call_late_args', option.name)] })
     + packet({ content: 'Looking up fixtures.' })
     + packet({ tool_calls: [call(0, undefined, undefined, '{"n":1}')] })
-    + packet({ tool_calls: [call(1, 'call_empty_args', option.name)] }, 'tool_calls') + 'data: [DONE]\n\n'
+    + packet({ tool_calls: [call(1, 'call_empty_args', option.name, '{}')] }, 'tool_calls') + 'data: [DONE]\n\n'
   const p = await boot({ open: async () => ({ status: 200, handle: 'fixture-indexed-upstream' }), read: async () => ({ data: transcript, done: true }) })
   assert.equal((await send(p, id, { stream: true })).status, 200)
   const output = []
@@ -104,7 +104,7 @@ test('Responses announces indexed items before an SDK-style accumulator consumes
   }
   assert.equal(output.length, 3)
   assert.equal(completed.output_text, 'Looking up fixtures.')
-  assert.deepEqual(output.filter((item) => item.type === 'function_call').map((item) => [item.call_id, item.arguments]), [['call_late_args', '{"n":1}'], ['call_empty_args', '']])
+  assert.deepEqual(output.filter((item) => item.type === 'function_call').map((item) => [item.call_id, item.arguments]), [['call_late_args', '{"n":1}'], ['call_empty_args', '{}']])
   assert.deepEqual(output, completed.output)
 })
 
@@ -153,15 +153,15 @@ for (const stream of [true, false]) {
     ])
   })
 
-  test(`Responses rejects named and unsupported tool_choice before upstream, stream=${stream}`, async () => {
+  test(`Responses rejects undeclared and unsupported tool_choice before upstream, stream=${stream}`, async () => {
     const p = await boot({ open: async () => { assert.fail('unsupported choice must not reach upstream') } })
     for (const [i, tool_choice] of [
-      { type: 'function', name: option.name }, { type: 'function', function: { name: option.name } },
+      { type: 'function', name: 'missing_function' }, { type: 'function', function: { name: option.name } },
       { type: 'allowed_tools', mode: 'required', tools: [option] }, 'sometimes',
     ].entries()) {
       const answer = await send(p, 'fixture-choice-invalid-' + i, { stream, tool_choice })
       assert.equal(answer.status, 400)
-      assert.match(JSON.parse(answer.body).error.message, i < 2 ? /named function tool_choice is not supported/i : /unsupported responses tool_choice/i)
+      assert.match(answer.body, /tool_choice/)
     }
     assert.equal(p.requests.filter((r) => r.open).length, 0)
   })
@@ -176,8 +176,12 @@ for (const stream of [true, false]) {
           ? { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' }, handle: 'fixture-refusal' }
           : { status: 200, handle: 'fixture-retry' }
       },
-      read: async (h) => ({ data: h === 'fixture-refusal' ? 'invalid_token' : packet({ content: 'Fixture result' }, 'stop') + 'data: [DONE]\n\n', done: true }),
+      read: async (h) => ({ data: h === 'fixture-refusal' ? 'invalid_token' : packet({ content: 'Fixture result',
+        ...(tool_choice === 'required' ? { tool_calls: [call(0, 'required_call', option.name, '{}')] } : {}),
+      }, tool_choice === 'required' ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n', done: true }),
     })
+    assert.equal((await send(p, 'fixture-refusal', { stream, tool_choice })).status, 401)
+    assert.equal(payloads.length, 1, 'an unauthorized response must not replay the prompt')
     const id = 'fixture-choice-retry'
     const answer = await send(p, id, { stream, tool_choice })
     assert.equal(answer.status, 200)

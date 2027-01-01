@@ -267,7 +267,7 @@ func (p *Proxy) handler(upstream *url.URL, transport *http.Transport) http.Handl
 		// path segment. The proxy re-adds it, so the user-facing URL has no random
 		// segment:
 		//   - /workbuddy/v1/...  becomes  /<secret>/workbuddy/v1/...   (the fixed path)
-		//   - /health, /u/..., /v1/..., /mcp  likewise get the prefix
+		//   - public health checks and legacy keyed /u/... routes also get the prefix
 		//   - a path that already starts with /<secret>/ passes through unchanged
 		//     (the legacy listener URLs keep working through the proxy too).
 		path := r.URL.Path
@@ -276,6 +276,17 @@ func (p *Proxy) handler(upstream *url.URL, transport *http.Transport) http.Handl
 		}
 		secretPrefix := "/" + p.opts.Token
 		if path != secretPrefix && !strings.HasPrefix(path, secretPrefix+"/") {
+			// Never add the listener secret to an unauthenticated raw model
+			// request. Only health and paths with their own key check can
+			// omit the original listener prefix.
+			if path != "/health" && path != "/v1/health" && !strings.HasPrefix(path, "/workbuddy/") && !strings.HasPrefix(path, "/u/") {
+				if strings.HasPrefix(path, "/v1/") {
+					writePlain(w, http.StatusUnauthorized, "Listener address or access key required.")
+				} else {
+					writePlain(w, http.StatusNotFound, "Not found.")
+				}
+				return
+			}
 			path = secretPrefix + path
 		}
 		target := upstream.Path + path
