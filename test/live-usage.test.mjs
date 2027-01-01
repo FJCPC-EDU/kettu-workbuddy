@@ -87,7 +87,7 @@ test('usage.poll returns a scrubbed live summary: credits, tokens, breakdowns an
   })
   await plugin.settle()
   const msg = await plugin.sendFromPanel({ type: 'usage.poll' }, (m) => m.type === 'usage')
-  assert.equal(msg.version, '0.5.25')
+  assert.equal(msg.version, '0.5.26')
   assert.equal(msg.day, day)
   // Accounts: one expired, one available but routing off.
   assert.equal(msg.accounts.length, 3)

@@ -3865,6 +3865,13 @@ main {
   padding-bottom: var(--s-5);
 }
 
+.access-scope {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 8em;
+  max-width: 100%;
+}
+
 .access-block {
   padding: var(--s-6) 0;
   border-top: 1px solid var(--border-subtle, var(--wb-border));

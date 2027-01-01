@@ -10,11 +10,13 @@ const WB_ACCESS_KEY_RE = /^[A-Za-z0-9._-]+$/
 const WB_ACCESS_KEY_PREFIX = 'wk-'
 // Fixed route segment after Kettu's own listener secret.
 const WB_ACCESS_PREFIX = '/workbuddy'
+const WB_ACCESS_SCOPES = ['all', 'chat', 'media']
 
 // Only loopback clients may use the relay, including on authenticated legacy paths.
 const WB_RELAY_ENDPOINTS = [
   { id: 'chat', method: 'POST', path: '/v1/chat/completions', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
   { id: 'models', method: 'GET', path: '/v1/models', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
+  { id: 'codexModels', method: 'GET', path: '/v1/codex/models', zh: 'Codex 聊天模型目录', en: 'Codex chat model catalogue' },
   { id: 'responses', method: 'POST', path: '/v1/responses', zh: 'Responses 桥接', en: 'Responses bridge' },
   { id: 'messages', method: 'POST', path: '/v1/messages', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
   { id: 'countTokens', method: 'POST', path: '/v1/messages/count_tokens', zh: '本地估算输入 Token', en: 'Local input token estimate' },
@@ -61,7 +63,8 @@ function wbAccessLanIpClean(raw) {
 /** Normalises the LAN access preference block of prefs. */
 function wbAccessPrefs(src) {
   const raw = src && typeof src === 'object' ? src : {}
-  return { lan: raw.lan === true, key: wbAccessKeyClean(raw.key), lanIp: wbAccessLanIpClean(raw.lanIp) }
+  return { lan: raw.lan === true, key: wbAccessKeyClean(raw.key), lanIp: wbAccessLanIpClean(raw.lanIp),
+    scope: raw.scope === undefined ? 'all' : WB_ACCESS_SCOPES.includes(raw.scope) ? raw.scope : 'chat' }
 }
 
 /**
@@ -214,6 +217,7 @@ function wbAccessSummary(settings) {
     running: !!String(wbForwardUrl || ''),
     enabled: lan,
     hasKey: !!key,
+    scope: wbAccessPrefs(acc).scope,
     keyTail: key ? key.slice(-4) : '',
     port: port,
     loopbackOrigin: 'http://127.0.0.1:' + port,

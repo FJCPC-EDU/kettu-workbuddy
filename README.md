@@ -1,4 +1,4 @@
-# WorkBuddy · kettu-workbuddy 0.5.25
+# WorkBuddy · kettu-workbuddy 0.5.26
 
 在 Kettu 中使用 WorkBuddy 国内版和 WorkBuddy AI。**每个账号在浏览器完成一次 WorkBuddy 官方授权，模型和任务共用该授权。** 插件按账号续期，不需要再绑定其他产品、填写客户端标识或导入登录文件。这是社区插件，未获腾讯官方背书。
 
@@ -63,10 +63,13 @@
 | --- | --- |
 | `GET /health` | 监听状态和版本，不表示账号具备调用资格 |
 | `GET /v1/models` | 聊天目录和可选的媒体、语音与嵌入模型 |
+| `GET /v1/codex/models` | Codex 原生聊天目录，亦支持 `/v1/cn/codex/models` 与 `/v1/intl/codex/models` |
 | `POST /v1/chat/completions` | 完整消息、内联图片、函数声明和调用结果 |
 | `POST /v1/responses` | 完整 `input`、`instructions`、`input_image`、`function_call` 与 `function_call_output` |
 | `POST /v1/messages` | 国内模型。Claude 使用原生接口，其他国内聊天模型通过聊天接口转换常用的文字、图片和工具块 |
 | `/v1/images/*`、`/v1/videos`、`/v1/media/*`、`/v1/audio/*`、`/v1/embeddings`、`/mcp` | 按模型能力和账号权限处理显式媒体请求。视频取消只停止本地跟踪，无法撤回上游费用 |
+
+在 **设置** 的本机密钥区域选择全部、仅聊天或仅媒体。旧设置默认全部。范围同时过滤模型目录并限制本机密钥接口，覆盖旧版 `/u` 地址。媒体包括图片、视频、语音、嵌入和媒体 MCP。Kettu 自身随机路径供应商入口独立。将带鉴权的完整 `/workbuddy/v1/codex/models` 地址用于 Codex 的 `model_catalog_url`，目录只返回已授权且已勾选的聊天模型。范围调整不撤回已提交请求。详见 [四仓库调研与功能边界](docs/upstream-0.5.26.md)。
 
 聊天请求最多 4 MiB UTF-8，默认 JSON，显式 `stream: true` 启用 SSE。提供完整历史和稳定的 `conversation_id`，工具由调用方执行，逐一回传匹配的调用 ID 和结果。图片理解支持内联 PNG、JPEG、GIF、WebP。模型可用性取决于上游真实目录和授权。生成图片要求转为 Base64 时只会从声明的模型服务域下载，其他来源保留结果 URL。
 

@@ -552,6 +552,11 @@ async function wbHandleUiMessage(message, frame) {
   if (type === 'access.save') {
     const patch = {}
     let changed = false
+    if (msg.scope !== undefined) {
+      if (!WB_ACCESS_SCOPES.includes(msg.scope)) return await reply({ type: 'error', message: '访问范围须为全部、聊天或媒体' })
+      patch.scope = msg.scope
+      changed = true
+    }
     if (msg.lan !== undefined) {
       patch.lan = msg.lan === true
       changed = true

@@ -3428,6 +3428,19 @@ function renderAccessSection(snap) {
       el('button', { class: 'btn small primary', type: 'button', on: { click: saveKey } }, el('span', { text: t('accessKeySave') })),
       el('button', { class: 'btn small ghost', type: 'button', on: { click: () => { if (state.accessBusy) return; state.accessBusy = true; post({ type: 'access.regenerate' }) } } }, icon('refresh', 13), el('span', { text: t('accessKeyRegenerate') })),
     ))
+  const scopeSelect = el('select', { class: 'input access-scope', 'aria-label': zh ? '本机密钥访问范围' : 'Local key access scope', disabled: state.accessBusy },
+    ...[['all', zh ? '全部' : 'All'], ['chat', zh ? '仅聊天' : 'Chat only'], ['media', zh ? '仅媒体' : 'Media only']].map(([value, text]) =>
+      el('option', { value, text, selected: value === (summary.scope || 'all') })))
+  scopeSelect.addEventListener('change', () => {
+    if (state.accessBusy) return
+    state.accessBusy = true
+    scopeSelect.disabled = true
+    post({ type: 'access.save', scope: scopeSelect.value })
+  })
+  keyCard.append(el('div', { class: 'pref-row' },
+    el('div', { class: 'pref-text' },
+      el('div', { class: 'pref-title', text: zh ? '本机密钥访问范围' : 'Local key access scope' }),
+      el('div', { class: 'pref-desc', text: zh ? '保存后限制本机密钥的目录与接口。媒体包括图片、视频、语音、嵌入和媒体 MCP。' : 'Limits catalogues and endpoints for the local key. Media includes images, video, speech, embeddings and media MCP.' })), scopeSelect))
   kids.push(keyCard)
   // This computer's LAN IPv4: auto-detected by the native companion (Tier 3), switchable per adapter,
   // with a manual override kept for compatibility and for hosts without the companion.

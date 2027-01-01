@@ -58,7 +58,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.25',
+  version: '0.5.26',
   workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
@@ -503,6 +503,7 @@ function installPreview(snapshot, themes) {
         snapshot.workbuddyStatus.checkedAt = Date.now()
         snap(type)
       } else if (['access.get', 'access.save', 'access.regenerate', 'access.detect'].includes(type)) {
+        if (type === 'access.save' && ['all', 'chat', 'media'].includes(message.scope)) snapshot.access.scope = message.scope
         if (type === 'access.save' && typeof message.lan === 'boolean') snapshot.access.enabled = message.lan
         if (type === 'access.save' && typeof message.lanIp === 'string') {
           snapshot.access.lanIp = message.lanIp || snapshot.access.lanIps[0]
@@ -514,6 +515,7 @@ function installPreview(snapshot, themes) {
         const eps = (r) => [
           { id: 'chat', method: 'POST', path: '/workbuddy/v1/chat/completions', url: r ? r + '/workbuddy/v1/chat/completions' : '', zh: '聊天（OpenAI 兼容）', en: 'Chat (OpenAI compatible)' },
           { id: 'models', method: 'GET', path: '/workbuddy/v1/models', url: r ? r + '/workbuddy/v1/models' : '', zh: '模型列表（聊天 + 媒体 / 语音 / 嵌入）', en: 'Model list (chat + media / speech / embedding)' },
+          { id: 'codexModels', method: 'GET', path: '/workbuddy/v1/codex/models', url: r ? r + '/workbuddy/v1/codex/models' : '', zh: 'Codex 聊天模型目录', en: 'Codex chat model catalogue' },
           { id: 'responses', method: 'POST', path: '/workbuddy/v1/responses', url: r ? r + '/workbuddy/v1/responses' : '', zh: 'Responses 桥接', en: 'Responses bridge' },
           { id: 'messages', method: 'POST', path: '/workbuddy/v1/messages', url: r ? r + '/workbuddy/v1/messages' : '', zh: 'Messages（国内版 Claude 原生）', en: 'Messages (China Claude native)' },
           { id: 'images', method: 'POST', path: '/workbuddy/v1/images/generations', url: r ? r + '/workbuddy/v1/images/generations' : '', zh: '图片生成', en: 'Image generation' },

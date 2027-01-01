@@ -37,6 +37,27 @@ async function mount(fixture, frame = 'alpha', locale = 'zh-CN') {
   return { get, host, clock, drain, tab: name => { get('tab-' + name).click(); return get('panel-' + name) } }
 }
 
+test('settings scope persists through real panel messages without clearing an access-key draft', async () => {
+  const fixture = await panelFixture({ now })
+  const view = await mount(fixture)
+  const panel = view.tab('settings')
+  await view.drain()
+  const draft = panel.querySelector('.access-key-input')
+  set(draft, 'wk-unsaved-synthetic-key')
+  const scope = panel.querySelector('.access-scope')
+  set(scope, 'media', 'change')
+  assert.equal(scope.disabled, true)
+  const before = fixture.plugin.requests.length
+  await view.drain()
+  assert.equal(fixture.plugin.store.get('prefs').access.scope, 'media')
+  assert.equal(panel.querySelector('.access-key-input').value, 'wk-unsaved-synthetic-key')
+  assert.equal(panel.querySelector('.access-scope').disabled, false)
+  assert.equal(fixture.plugin.requests.length, before)
+  const restored = await panelFixture({ now, storage: Object.fromEntries(fixture.plugin.store) })
+  const english = await mount(restored, 'again', 'en')
+  assert.match(text(english.tab('settings')), /Local key access scope.*Media only/)
+})
+
 test('one dispatcher routes native backup and restore asynchronously, not to the sidebar or a forged frame', async () => {
   const { plugin, slots } = await panelFixture({ now })
   let release

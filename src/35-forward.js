@@ -1731,9 +1731,9 @@ function wbMediaKindOf(row) {
  *   (workbuddy-tts, workbuddy-transcribe, bge-m3), each tagged with `type` + `capabilities`.
  *   With it off, only chat models are listed (the old behaviour).
  */
-async function wbForwardModels(siteOnly) {
+async function wbForwardModels(siteOnly, scope = 'all') {
   const settings = await wbReadSettings()
-  const withMedia = !(settings.media && settings.media.models === false)
+  const withMedia = scope !== 'chat' && (scope === 'media' || !(settings.media && settings.media.models === false))
   const sites = siteOnly === 'workbuddy' || siteOnly === 'workbuddy-ai' ? [siteOnly] : WB_SITE_IDS
   const route = settings.routing
   const accounts = (await wbListAccounts()).filter(a => wbCanAuthorize(a) && wbRouteAccountEnabled(route, a.id) &&
@@ -1760,13 +1760,13 @@ async function wbForwardModels(siteOnly) {
     for (const account of catalogAccounts) {
       try {
         const full = await wbModelCatalogAll(account)
-        wbMergeModelRows(models, full.rows.filter(row => wbRouteAllowsModel(settings, account, row.id)))
-        addMedia(full.media)
+        if (scope !== 'media') wbMergeModelRows(models, full.rows.filter(row => wbRouteAllowsModel(settings, account, row.id)))
+        if (withMedia) addMedia(full.media)
       } catch (e) {
         // No static fallback: a failed catalogue read lists no models for this build.
       }
     }
-    for (const m of models.values()) {
+    for (const m of scope === 'media' ? [] : models.values()) {
       const row = wbModelListRow(prefix + m.id, m.name, 'chat', m)
       if (m.supportsImages) row.capabilities.push('images')
       if (m.supportsToolCall) row.capabilities.push('tools')
@@ -1784,6 +1784,20 @@ async function wbForwardModels(siteOnly) {
   return { object: 'list', data: out }
 }
 
+// Codex uses its own catalogue shape. Project the same authorized chat rows.
+function wbCodexModels(listed) {
+  return { models: listed.data.filter(row => row.type === 'chat').map((row, priority) => ({
+    slug: row.id, display_name: row.display_name || row.id,
+    supported_reasoning_levels: [], shell_type: 'shell_command', visibility: 'list',
+    supported_in_api: true, priority, support_verbosity: false,
+    truncation_policy: { mode: 'tokens', limit: 10000 }, experimental_supported_tools: [],
+    input_modalities: row.capabilities.includes('images') ? ['text', 'image'] : ['text'],
+    base_instructions: 'Help the user with their coding tasks.',
+    supports_reasoning_summaries: false, supports_parallel_tool_calls: false,
+    ...(row.context_window > 0 ? { context_window: row.context_window } : {}),
+  })) }
+}
+
 async function wbForwardRequest(event) {
   const method = String(event.method || 'GET').toUpperCase()
   if (method === 'OPTIONS') return { status: 204, headers: { 'access-control-allow-origin': 'null' } }
@@ -1799,6 +1813,12 @@ async function wbForwardRequest(event) {
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(health) }
   }
   if (path !== '/v1/not-found' && !wbAccessLocal(event)) return wbErrorResponse(403, 'WorkBuddy requests require a local connection')
+  const scope = access.keyId === 'local' ? (await wbLoadPrefs(true)).access.scope : 'all'
+  const chatPath = /^\/v1\/(?:cn\/|intl\/)?(?:chat\/completions|responses|messages(?:\/count_tokens)?)\/?$/.test(path)
+  const mediaPath = /^\/v1\/(?:images\/|videos(?:\/|$)|media\/|audio\/|embeddings\/?$)|^\/mcp\/?$/.test(path)
+  if ((scope === 'media' && chatPath) || (scope === 'chat' && mediaPath)) {
+    return wbErrorResponse(403, 'This endpoint is outside the local access key scope', { code: 'access_scope_denied' })
+  }
   if (path === '/mcp' || path === '/mcp/') return await wbMcpRequest(reqEvent)
   if (/^\/v1\/(?:cn\/|intl\/)?messages\/count_tokens\/?$/.test(path)) return wbMessagesCount(reqEvent)
   const balance = /^\/v1\/(?:((?:cn|intl))\/)?balance-summary\/?$/.exec(path)
@@ -1808,12 +1828,16 @@ async function wbForwardRequest(event) {
       return wbMediaJson(200, await wbBalanceSummary(wbReadRealm(reqEvent, balance[1])), { 'cache-control': 'no-store' })
     } catch (e) { return wbErrorResponse(e.status || 503, e.status === 400 ? e.message : 'Credit snapshot unavailable') }
   }
-  const modelSite = /^\/v1\/(cn|intl)\/models\/?$/.exec(path)
-  if (path === '/v1/models' || path === '/v1/models/' || modelSite) {
+  const modelSite = /^\/v1\/(cn|intl)\/(?:codex\/)?models\/?$/.exec(path)
+  const codexModels = /^\/v1\/(?:cn\/|intl\/)?codex\/models\/?$/.test(path)
+  if (path === '/v1/models' || path === '/v1/models/' || modelSite || codexModels) {
     if (method !== 'GET') return wbErrorResponse(405, modelSite ? 'Use GET for /v1/' + modelSite[1] + '/models' : 'Use GET for /v1/models')
     try {
       const realm = wbReadRealm(reqEvent, modelSite?.[1])
-      const listed = await wbForwardModels(realm === 'cn' ? 'workbuddy' : realm === 'intl' ? 'workbuddy-ai' : '')
+      const site = realm === 'cn' ? 'workbuddy' : realm === 'intl' ? 'workbuddy-ai' : ''
+      if (codexModels && scope === 'media') return wbMediaJson(200, { models: [] })
+      const listed = await wbForwardModels(site, codexModels ? 'chat' : scope)
+      if (codexModels) return wbMediaJson(200, wbCodexModels(listed))
       if (realm) listed.realm = realm
       return wbMediaJson(200, listed)
     } catch (e) {
