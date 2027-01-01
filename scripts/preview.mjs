@@ -58,7 +58,7 @@ const demoUsage = {
   ],
 }
 const snapshot = {
-  version: '0.5.27',
+  version: '0.5.28',
   workbuddyStatus: { found: [{ client: 'workbuddy', version: '5.13.2', layout: 'versioned' }], count: 1, nativeLoginSupported: false, deviceTokenSupported: false, checkedAt: now, error: '' },
   now,
   busy: false,
