@@ -98,7 +98,7 @@ for (const [reason, previous, name] of [
     assert.equal(s.relay.origin, origin)
     assert.doesNotMatch(JSON.stringify(s), /fixture-path|CodeBuddy/)
     storage = Object.fromEntries(p.store)
-    assert.equal(storage['boot-version'], '0.5.26')
+    assert.equal(storage['boot-version'], '0.5.27')
   }
 })
 
