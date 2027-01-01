@@ -561,9 +561,11 @@ test('only a new WorkBuddy browser grant restores a revoked account', async () =
 test('a repeated config challenge pauses its login; a later chat challenge is never replayed', async () => {
   let opens = 0, renewals = 0
   let refused = true
+  const hooks = {}
   const p = await boot('smart', {
+    hooks, instrument: code => code + '\n__wbTestHooks.catalog = wbModelCatalogAll',
     fetch: async url => {
-      if (url.endsWith('/v3/config')) return refused ? challenge : apiResponse({})
+      if (url.endsWith('/v3/config')) return refused ? challenge : apiResponse({ agents: [{ name: 'cli', models: ['model'] }] })
       if (url.endsWith('/auth/token/refresh')) {
         renewals++
         return apiResponse({ accessToken: 'new-access-token-' + renewals, refreshToken: 'rotated-refresh-token', expiresIn: 3600 })
@@ -578,14 +580,14 @@ test('a repeated config challenge pauses its login; a later chat challenge is ne
   assert.equal(p.store.get('account:a0').authFailed401, true)
   refused = false
   p.clock.now += 3600000
+  assert.equal((await send(p, 'still-unverified')).status, 503)
+  assert.equal(opens, 0)
+  await hooks.catalog(p.store.get('account:a0'))
   assert.equal((await send(p, 'renew')).status, 401)
-  assert.deepEqual([opens, renewals], [1, 2])
-  assert.equal((await send(p, 'paused')).status, 503)
-  assert.equal(opens, 1)
-  p.clock.now += 300001
+  assert.deepEqual([opens, renewals], [1, 3])
   assert.equal((await send(p, 'next')).status, 200)
   assert.equal(opens, 2)
-  assert.equal(renewals, 2)
+  assert.equal(renewals, 3)
   assert.equal(p.store.get('account:a0').refresh, 'rotated-refresh-token')
 })
 

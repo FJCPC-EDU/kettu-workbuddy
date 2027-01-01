@@ -13,7 +13,7 @@ async function boot({ accounts = [a], config = good, renew = fresh, prefs = {} }
   const hooks = {}, reads = [], rotations = []
   const p = loadPlugin({ now, hooks, storage: storageWithAccounts(accounts),
     prefs: { registerProviders: false, autoCheckin: false, ...prefs },
-    instrument: code => code + '\nObject.assign(__wbTestHooks, {catalog: wbModelCatalogAll, renew: wbEnsureFresh, settings: wbReadSettings, sync: wbSyncProviders})',
+    instrument: code => code + '\nObject.assign(__wbTestHooks, {catalog: wbModelCatalogAll, renew: wbEnsureFresh, settings: wbReadSettings, sync: wbSyncProviders, saveCheck: wbSaveAuthCheck, status: wbBuildStatusView})',
     fetch: async (url, init) => {
       if (url.endsWith('/token/refresh')) { rotations.push(init); return renew(init) }
       if (url.endsWith('/v3/config')) { reads.push(init); return config(init) }
@@ -146,4 +146,74 @@ test('a network error records only a safe category and leaves the valid grant av
   assert.equal(view.authState, 'ready')
   assert.equal(view.needsLogin, false)
   assert.doesNotMatch(JSON.stringify(view), /fixture-private-response-value/)
+})
+
+test('saved plain catalogue 401 excludes one login immediately, survives transport errors and recovers only on a new successful read', async () => {
+  const denied = { ...a, catalogCheck: { kind: 'unauthorized', at: now - 1000, httpStatus: 401, code: 0 } }
+  let fail = true
+  const { p, hooks, account, snap } = await boot({ accounts: [denied, b], config: () => {
+    if (fail) throw new Error('fixture network failure')
+    return good()
+  } })
+  const before = structuredClone(p.store.get('prefs'))
+  let view = await snap()
+  assert.equal(view.accounts[0].chatAuthorized, false)
+  assert.equal(view.accounts[1].chatAuthorized, true)
+  assert.equal(view.accounts[0].needsLogin, false)
+  assert.match(await p.exports.status(), /可用 1 个/)
+  await assert.rejects(hooks.catalog(account()))
+  assert.equal((await snap()).accounts[0].chatAuthorized, false, 'network errors never erase a confirmed denial')
+  const [blocked] = await p.emit('network.request', { id: 'denied-login', method: 'POST', path: '/v1/cn/chat/completions',
+    body: JSON.stringify({ model: 'fixture-model', messages: [{ role: 'user', content: 'fixture' }] }) })
+  assert.equal(blocked.status, 200, 'a healthy unrelated login remains routable')
+  assert.deepEqual(p.requests.filter(r => r.open).map(r => r.init.headers['X-User-Id']), [b.uid])
+  assert.equal(p.requests.some(r => r.open && r.init.headers['X-User-Id'] === a.uid), false)
+  fail = false
+  p.clock.now += 1000
+  await hooks.catalog(account())
+  assert.equal((await snap()).accounts[0].chatAuthorized, true)
+  assert.match(await p.exports.status(), /可用 2 个/)
+  assert.deepEqual(p.store.get('prefs'), before)
+})
+
+test('three enabled logins with one saved plain 401 count two available, with site and manual switches independent', async () => {
+  const denied = { ...a, catalogCheck: { kind: 'unauthorized', at: now - 1000, httpStatus: 401, code: 0 } }
+  const intl = { ...b, id: 'international', site: 'workbuddy-ai', uid: 'fixture-international' }
+  const { p, hooks, snap } = await boot({ accounts: [denied, b, intl] })
+  let snapshot = await snap()
+  let fields = Object.fromEntries(hooks.status(snapshot, 'zh-CN').fields.map(x => [x.label, x.value]))
+  assert.equal(fields['可用账号'], '2')
+  assert.equal(fields['已启用路由账号'], '3')
+  assert.deepEqual(snapshot.accounts.map(x => x.chatAvailable), [false, true, true])
+  const before = structuredClone(p.store.get('prefs'))
+  p.store.set('prefs', { ...before, routing: { ...before.routing, accounts: { [b.id]: { enabled: false } } } })
+  snapshot = await snap()
+  fields = Object.fromEntries(hooks.status(snapshot, 'en').fields.map(x => [x.label, x.value]))
+  assert.equal(fields['Usable accounts'], '1')
+  assert.equal(snapshot.accounts[1].chatAuthorized, true, 'manual off never falsifies login status')
+  assert.equal(snapshot.accounts[1].chatAvailable, false)
+  assert.equal(snapshot.accounts[2].chatAvailable, true)
+})
+
+test('a late success cannot wash out a newer same-grant 401, and a late denial cannot touch a new login', async () => {
+  const { p, hooks, account, snap } = await boot()
+  await hooks.saveCheck(a, 'catalog', 'unauthorized', 401, 0, now + 2000)
+  await hooks.saveCheck(a, 'catalog', 'ok', 200, 0, now + 1000)
+  assert.equal((await snap()).accounts[0].chatAuthorized, false)
+  p.store.set('account:' + a.id, { ...account(), loginAt: now + 3000, access: 'fixture-relogin', catalogCheck: undefined, catalogAuthFailure: undefined })
+  await hooks.saveCheck(a, 'catalog', 'unauthorized', 401, 0, now + 4000)
+  assert.equal((await snap()).accounts[0].chatAuthorized, true)
+})
+
+test('an already running successful read cannot restore a login after a newer catalogue denial', async () => {
+  let release
+  const { p, hooks, account, snap } = await boot({ config: () => new Promise(r => { release = r }) })
+  const pending = hooks.catalog(a)
+  await p.waitFor(() => release)
+  p.clock.now += 1000
+  await hooks.saveCheck(a, 'catalog', 'unauthorized', 401, 0)
+  release(good())
+  await assert.rejects(pending)
+  assert.equal((await snap()).accounts[0].chatAuthorized, false)
+  assert.equal(account().catalogCheck.kind, 'unauthorized')
 })

@@ -228,6 +228,11 @@ function wbPublicAuthCheck(check) {
     code: Number.isSafeInteger(check.code) ? check.code : 0 }
 }
 
+function wbPublicChatAvailable(a) {
+  return a.chatAvailable !== undefined ? a.chatAvailable === true :
+    !a.disabled && !a.expired && !a.needsLogin && !a.authPaused && a.chatAuthorized !== false && a.routingEnabled !== false && !a.isKey
+}
+
 function wbPublicAccount(a, accounts = [a]) {
   const clean = text => wbScrubText(wbLiveRedact(text, accounts), a)
   const fields = (src, keys) => {
@@ -242,7 +247,7 @@ function wbPublicAccount(a, accounts = [a]) {
   }
   const expired = !wbAccessValid(a)
   const needsLogin = !wbCanAuthorize(a)
-  const catalogRefused = ['unauthorized', 'verification', 'denied'].includes(a.catalogCheck?.kind)
+  const catalogRefused = wbCatalogAuthBlocked(a)
   const authState = wbAccountDisabled(a) ? 'disabled' : needsLogin ? 'needs-login' : wbAuthPaused(a) ? 'paused' :
     expired ? 'renewing' : catalogRefused ? 'catalog-refused' : 'ready'
   const credits = fields(a.credits, ['total', 'limit', 'used', 'soonest', 'resets', 'enterprise', 'source', 'at'])
@@ -274,6 +279,8 @@ function wbPublicAccount(a, accounts = [a]) {
     expired,
     needsLogin,
     authState,
+    chatAuthorized: wbChatCanAuthorize(a) && !wbAuthPaused(a),
+    catalogAuthFailure: wbPublicAuthCheck(a.catalogAuthFailure || (catalogRefused ? a.catalogCheck : null)),
     catalogCheck: wbPublicAuthCheck(a.catalogCheck),
     refreshCheck: wbPublicAuthCheck(a.refreshCheck),
     expiredReason: wbAccountDisabled(a) ? '账号已停用' : !expired ? '' : !needsLogin ? '等待 WorkBuddy 续期' :

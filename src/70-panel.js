@@ -72,7 +72,8 @@ async function wbSidebarUsage() {
   const accounts = rawAccounts.map(a => {
     const row = wbPublicAccount(a, rawAccounts)
     return { id: row.id, name: row.name, needsLogin: row.needsLogin, site: row.site, siteShort: row.siteShort, intl: row.intl,
-      expired: row.expired, disabled: row.disabled, authPaused: row.authPaused, authState: row.authState, routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }
+      expired: row.expired, disabled: row.disabled, authPaused: row.authPaused, authState: row.authState, chatAuthorized: row.chatAuthorized,
+      chatAvailable: wbAccountChatAvailable(a, prefs.routing), routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id) }
   })
   const credit = wbCreditCurrent()
   const stats = credit.metrics
@@ -160,6 +161,7 @@ async function wbBuildSnapshot(preview) {
     const opt = settings.routing && settings.routing.accounts ? settings.routing.accounts[a.id] : null
     return Object.assign(wbPublicAccount(a, rawAccounts), {
       routingEnabled: wbRouteAccountEnabled(settings.routing, a.id),
+      chatAvailable: wbAccountChatAvailable(a, settings.routing, blocksByAccount[a.id] || []),
       routingBlocks: blocksByAccount[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
       routingAutoDisabledReason: opt && opt.autoDisabled === true && opt.enabled === false ? String(opt.autoDisabledReason || '') : '',

@@ -207,7 +207,7 @@ function installPreview(snapshot, themes) {
   if (params.get('renewing') === '1') Object.assign(snapshot.accounts[2], { needsLogin: false, hasRefresh: true, routingAutoDisabled: false, expiredReason: '等待 WorkBuddy 续期' })
   if (params.get('auth') === 'revoked') Object.assign(snapshot.accounts[0], { expired: true, needsLogin: true, authState: 'needs-login',
     expiredReason: '登录已被 WorkBuddy 撤销，请重新登录', catalogCheck: { kind: 'revoked', at: snapshot.now, httpStatus: 401, code: 12153 } })
-  if (params.get('auth') === 'refused') Object.assign(snapshot.accounts[0], { authState: 'catalog-refused',
+  if (params.get('auth') === 'refused') Object.assign(snapshot.accounts[0], { authState: 'catalog-refused', chatAuthorized: false, chatAvailable: false,
     catalogCheck: { kind: 'unauthorized', at: snapshot.now, httpStatus: 401, code: 0 } })
   const catalogues = structuredClone(snapshot.providers)
   const demoKey = 'preview-only-demo'
@@ -298,7 +298,7 @@ function installPreview(snapshot, themes) {
     const day = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
     const credit = snapshot.creditUsage && snapshot.creditUsage.day === day ? snapshot.creditUsage : { day, total: 0, estimated: 0, count: 0, byAccount: {} };
     const rows = snapshot.live || [];
-    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, routingEnabled: a.routingEnabled !== false }));
+    const accounts = (snapshot.accounts || []).map((a) => ({ id: a.id, name: a.name, site: a.site, siteShort: a.siteShort, intl: a.intl, expired: a.expired, chatAuthorized: a.chatAuthorized, chatAvailable: a.chatAvailable, routingEnabled: a.routingEnabled !== false }));
     const live = { running: 0, done: 0, failed: 0, successRate: null, avgDurationMs: null, tokens: { prompt: 0, completion: 0, cached: 0, total: 0 } };
     const byModel = {}, byAccount = {};
     const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, calls: 0, ok: 0, credits: 0, tokens: 0 }));
@@ -492,7 +492,7 @@ function installPreview(snapshot, themes) {
           if (!original) snapshot.accounts.push(account)
           const opt = snapshot.settings.routing.accounts[account.id]
           if (opt?.autoDisabled) { opt.enabled = true; delete opt.autoDisabled }
-          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false, authState: 'ready', catalogCheck: null, refreshCheck: null,
+          Object.assign(account, { expired: false, needsLogin: false, expiredReason: '', lastError: '', routingAutoDisabled: false, authState: 'ready', chatAuthorized: true, chatAvailable: account.routingEnabled !== false, catalogAuthFailure: null, catalogCheck: null, refreshCheck: null,
             routingEnabled: opt?.enabled !== false, expiresAt: Date.now() + 86400000 * 20 })
           updateAccounts()
           emit({ type: 'login.done', id, account, refresh: '' })

@@ -124,6 +124,7 @@ test('browser approval upgrades the matching site and UID in place while keeping
   const previous = { ...legacy, custom: { note: 'unchanged' }, checkin: { day: '2026-12-29', outcome: 'done' },
     refresh: 'ignored-old', device_token: 'ignored-old', authPauseUntil: now + 300000, identity: 'cli',
     catalogCheck: { kind: 'revoked', at: now - 1000, httpStatus: 401, code: 12153 },
+    catalogAuthFailure: { kind: 'unauthorized', at: now - 1000, httpStatus: 401, code: 0 },
     refreshCheck: { kind: 'unusable', at: now - 1000, httpStatus: 400, code: 12153 } }
   const other = makeAccount({ id: 'intl', uid: previous.uid, site: 'workbuddy-ai', expires: now + 3600000 })
   const route = { enabled: false, order: 3, weight: 7, custom: 'keep' }
@@ -145,6 +146,7 @@ test('browser approval upgrades the matching site and UID in place while keeping
   assert.deepEqual(record.checkin, previous.checkin)
   assert.deepEqual(record.custom, previous.custom)
   assert.equal(record.refreshCheck, undefined)
+  assert.equal(record.catalogAuthFailure, undefined)
   assert.notEqual(record.catalogCheck?.kind, 'revoked')
   for (const key of ['identity', 'device_token', 'authPauseUntil']) assert.equal(record[key], undefined)
   assert.deepEqual(p.store.get('account-index'), [previous.id, other.id])

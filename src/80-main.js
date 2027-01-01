@@ -6,7 +6,7 @@
 
 function wbAccountAuthLabel(a) {
   return a.disabled ? '账号已停用' : a.needsLogin ? '待登录' : a.authPaused ? '授权暂时受限' :
-    a.expired ? '等待续期' : a.authState === 'catalog-refused' ? '目录鉴权待核实' : ''
+    a.expired ? '等待续期' : a.authState === 'catalog-refused' ? '目录鉴权失败，暂不可用' : ''
 }
 
 function wbOverviewData(snap) {
@@ -104,7 +104,7 @@ function wbBuildStatusView(snap, locale) {
   const running = !!forward.running
   const relayOrigin = (snap.relay && snap.relay.origin) || ('http://127.0.0.1:' + WB_RELAY_DEFAULT_PORT)
   const accounts = Array.isArray(snap.accounts) ? snap.accounts : []
-  const usable = accounts.filter((a) => !a.expired && !wbIsKeyAccount(a)).length
+  const usable = accounts.filter(wbPublicChatAvailable).length
   const checked = accounts.filter((a) => a.checkin && a.checkin.day === today && (a.checkin.outcome === 'claimed' || a.checkin.outcome === 'done')).length
   let credits = 0
   let knownCredits = false
@@ -113,7 +113,7 @@ function wbBuildStatusView(snap, locale) {
     credits += Number(a.credits.total)
     knownCredits = true
   }
-  const routingOn = accounts.filter((a) => !a.expired && a.routingEnabled !== false).length
+  const routingOn = accounts.filter(a => a.routingEnabled !== false && !a.disabled).length
   const cooldownLines = []
   for (const a of accounts) {
     const text = wbStatusCooldownText(a, now, en)
@@ -414,6 +414,7 @@ exports.accounts = async () => {
     const opt = prefs.routing && prefs.routing.accounts ? prefs.routing.accounts[a.id] : null
     return Object.assign(wbPublicAccount(a, rawAccounts), {
       routingEnabled: wbRouteAccountEnabled(prefs.routing, a.id),
+      chatAvailable: wbAccountChatAvailable(a, prefs.routing, blockMap[a.id] || []),
       routingBlocks: blockMap[a.id] || [],
       routingAutoDisabled: !!(opt && opt.autoDisabled === true && opt.enabled === false),
     })
@@ -458,7 +459,7 @@ exports.checkin = async (args) => {
 exports.status = async () => {
   const snap = await wbBuildSnapshot()
   const lines = []
-  lines.push('WorkBuddy 账号：' + snap.accounts.length + ' 个，可用 ' + snap.accounts.filter((a) => !a.expired).length + ' 个')
+  lines.push('WorkBuddy 账号：' + snap.accounts.length + ' 个，可用 ' + snap.accounts.filter(wbPublicChatAvailable).length + ' 个')
   if (snap.job) lines.push('最近任务：' + (snap.job.message || snap.job.state) + '（' + snap.job.progress.done + '/' + snap.job.progress.total + '，' + snap.job.state + '）')
   else lines.push('最近任务：无')
   lines.push(

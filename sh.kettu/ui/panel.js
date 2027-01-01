@@ -935,8 +935,9 @@ function manuallyDisabled(a) {
 }
 
 function participatesInRouting(a) {
+  if (typeof a.chatAvailable === 'boolean') return a.chatAvailable
   const routing = state.snap.settings?.routing
-  return hasCurrentAccess(a) && !a.authPaused && accountRoutingEnabled(a) && !accountBalanceReserved(a) &&
+  return hasCurrentAccess(a) && a.chatAuthorized !== false && a.authState !== 'catalog-refused' && !a.authPaused && accountRoutingEnabled(a) && !accountBalanceReserved(a) &&
     !a.routingBlocks?.some(block => !block.model && !block.kind) &&
     (routing?.mode !== 'manual' || routing.manual?.[a.site] === a.id)
 }
@@ -1468,7 +1469,7 @@ function accountActions(a) {
       render()
     } },
   }, icon('refresh', 14), el('span', { text: refreshing ? '…' : t('refreshAccount') })))
-  if (!a.isKey && !a.disabled && needsLogin(a) && !loginBusy()) row.append(loginButton(a))
+  if (!a.isKey && !a.disabled && (needsLogin(a) || a.authState === 'catalog-refused') && !loginBusy()) row.append(loginButton(a))
   if (a.loginWarmupUntil > state.snap.now) row.append(el('button', {
     class: 'btn small end-warmup', type: 'button', text: localText('结束预热', 'End warm-up'),
     on: { click: () => post({ type: 'account.endWarmup', id: a.id, until: a.loginWarmupUntil }) },
@@ -1513,7 +1514,7 @@ function renderAccountCard(a) {
   else if (needsLogin(a)) badges.push(el('span', { class: 'badge danger', text: t(a.isKey ? 'expired' : 'loginRequired') }))
   else if (a.authPaused) badges.push(el('span', { class: 'badge warning', text: t('authPaused') }))
   else if (a.expired) badges.push(el('span', { class: 'badge warning', text: t('awaitingRenewal') }))
-  else if (a.authState === 'catalog-refused') badges.push(el('span', { class: 'badge warning', text: localText('目录鉴权待核实', 'Catalogue authorization unverified') }))
+  else if (a.authState === 'catalog-refused') badges.push(el('span', { class: 'badge warning', text: localText('目录鉴权失败 · 暂不可用', 'Catalogue authorization failed · Unavailable') }))
   else if (!a.isKey) badges.push(el('span', { class: 'badge success', text: t('signedIn') }))
   if (!a.disabled && !hasCurrentAccess(a) && manuallyDisabled(a)) badges.push(el('span', { class: 'badge warning', text: t('routingOffBtn') }))
   const reserved = accountBalanceReserved(a)
@@ -1539,7 +1540,7 @@ function renderAccountCard(a) {
     meta.push(el('span', { class: checked ? 'ok' : '', text: checkinText(a) }))
     if (tasksPaused(a)) meta.push(el('span', { text: taskPauseText(a) }))
   }
-  if (hasCurrentAccess(a) && a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
+  if (hasCurrentAccess(a) && a.chatAuthorized !== false && a.expiresAt) meta.push(el('span', { text: t('tokenValidUntil', { time: fmtDate(a.expiresAt) }) }))
 
   return el('article', { class: 'card account-card' + (manuallyDisabled(a) ? ' routing-disabled' : '') },
     el('div', { class: 'account-head' }, el('span', { class: 'account-name', text: a.name }), routingToggle(a),
@@ -1547,7 +1548,8 @@ function renderAccountCard(a) {
     meta.length ? el('div', { class: 'account-meta' }, meta) : null,
     dailySlicePackages(a.credits),
     a.expiredReason && a.expired ? el('div', { class: 'hint', text: displayText(a.expiredReason) }) : null,
-    a.catalogCheck ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogCheck) }) : null,
+    a.catalogAuthFailure ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogAuthFailure) + localText(' · 请重新登录或在模型页重新验证', ' · Sign in again or recheck on Models') }) :
+      a.catalogCheck ? el('div', { class: 'hint account-auth-check', text: catalogueCheckText(a.catalogCheck) }) : null,
     ...(a.routingBlocks || []).filter(b => b && (!b.model || !a.modelLimits?.some(r => r.blocked && r.model === b.model)))
       .map(b => el('div', { class: 'hint routing-block', text: [b.model, routeReason(b.reason),
         b.until && localText('恢复时间 ', 'Resumes ') + fmtTime(b.until)].filter(Boolean).join(' · ') })),
@@ -1713,7 +1715,7 @@ function renderAccounts(panel) {
   kids[0].append(accountBackup())
   const accounts = snap.accounts
   const signedIn = accounts.filter(hasCurrentAccess)
-  const routingActive = signedIn.filter(participatesInRouting).length
+  const routingActive = accounts.filter(participatesInRouting).length
   const disabled = signedIn.filter(manuallyDisabled).length
   const personal = accounts.filter(personalAccount)
   const checked = personal.filter(accountCheckedToday).length
@@ -2457,7 +2459,7 @@ function clearRoutingError() {
 }
 
 function validRoutingMode({ mode, manual }) {
-  return mode !== 'manual' || state.snap.accounts.some(a => manual[a.site] === a.id && hasCurrentAccess(a) && accountRoutingEnabled(a))
+  return mode !== 'manual' || state.snap.accounts.some(a => manual[a.site] === a.id && hasCurrentAccess(a) && a.chatAuthorized !== false && accountRoutingEnabled(a))
 }
 
 function readRouting() {
@@ -2808,7 +2810,7 @@ function renderRouting(actions) {
   card.append(modes, el('p', { class: 'hint', text: manual ? t('routeManualNote') : (ROUTE_LABELS[mode] || ROUTE_LABELS.smart)[zh ? 2 : 3] }))
   const sites = el('div', { class: 'route-groups' })
   const selected = site => draft.manual[site] ?? current.manual?.[site] ?? ''
-  const selectable = a => hasCurrentAccess(a) && accountRoutingEnabled(a)
+  const selectable = a => hasCurrentAccess(a) && a.chatAuthorized !== false && accountRoutingEnabled(a)
   for (const site of ['workbuddy', 'workbuddy-ai']) {
     const accounts = snap.accounts.filter(a => a.site === site)
     if (!accounts.length) continue

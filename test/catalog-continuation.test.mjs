@@ -190,7 +190,7 @@ test('legacy and malformed owners cannot transfer a conversation or retry to a r
   }
 })
 
-for (const change of ['deadline', 'login', 'credential', 'revoked', 'model', 'tier']) test('submission checks ' + change +
+for (const change of ['deadline', 'login', 'credential', 'revoked', 'catalog401', 'model', 'tier']) test('submission checks ' + change +
   ' after the last asynchronous grant check', async () => {
   const { p, sent, send, reads } = await boot()
   await send()
@@ -199,7 +199,8 @@ for (const change of ['deadline', 'login', 'credential', 'revoked', 'model', 'ti
   let grants = 0
   p.kettu.call = async (name, ...args) => {
     if (name === 'crypto.sha256' && args[0].data.includes(a.access) && ++grants === 2) {
-      const updates = { login: { uid: b.uid }, credential: { credentialRevision: 5 }, revoked: { expired: true }, tier: { tier: { paid: false } } }
+      const updates = { login: { uid: b.uid }, credential: { credentialRevision: 5 }, revoked: { expired: true },
+        catalog401: { catalogCheck: { kind: 'unauthorized', at: now + 29999, httpStatus: 401, code: 0 } }, tier: { tier: { paid: false } } }
       if (change === 'deadline') p.clock.now++
       else if (change === 'model') p.store.set('prefs', { ...p.store.get('prefs'), models: { workbuddy: [] } })
       else p.store.set('account:' + a.id, { ...p.store.get('account:' + a.id), ...updates[change] })
@@ -252,11 +253,26 @@ test('model expiry and explicit permission changes override a recent successful 
     const two = await send(true)
     assert.ok(two.status >= 400, mode)
     assert.equal(sent.length, 1, mode)
-    if (mode === 'catalogue 401') assert.equal(two.status, 401)
+    if (mode === 'catalogue 401') assert.equal(two.row.routing.attempts.length, 0, 'failed authorization never becomes a chat attempt')
     assert.equal(rotations.length, 0)
     assert.equal(reads.length >= 3, mode !== 'manual disable')
     assert.equal(p.store.get('credit-daily').calls.total, 1)
   }
+})
+
+test('a completed conversation cannot reuse its 30-second check after a plain catalogue 401, including restart', async () => {
+  let reject = false
+  const { p, send, sync, sent, rotations, reads } = await boot({ config: () => reject ? apiError(401, {}) : ok() })
+  await send()
+  p.clock.now += 1000
+  reject = true
+  await sync()
+  const n = reads.length
+  assert.ok((await send(true)).status >= 400)
+  assert.deepEqual([sent.length, rotations.length, reads.length], [1, 0, n])
+  const after = await boot({ storage: Object.fromEntries(p.store), config: () => apiError(401, {}) })
+  assert.ok((await after.send(true)).status >= 400)
+  assert.equal(after.sent.length, 0)
 })
 
 test('the continuation window is fixed at the original read and never applies to another conversation or restart', async () => {

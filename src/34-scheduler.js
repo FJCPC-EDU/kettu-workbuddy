@@ -238,6 +238,7 @@ function wbChatCatalogRecent(check, now) {
 
 async function wbRouteChatCatalog(target, route, body) {
   const a = target.account, slot = wbChatActive.get(route.live)
+  if (wbCatalogAuthBlocked(await wbLoadAccount(a.id, true))) return { rows: [], denied: wbErrorResponse(401, '目录鉴权失败，请重新登录或重新验证') }
   const required = a.site === 'workbuddy' && target.requireListed
   const key = wbLoginKey(a)
   const pending = required && wbCatalogReads.get(key)
@@ -246,7 +247,7 @@ async function wbRouteChatCatalog(target, route, body) {
   const now = Date.now()
   if (recent && slot && route.continuation && recent.session === route.conversation && wbChatSessions.has(route.conversation) &&
       target.model === recent.row.id && !target.backup && !target.unlisted && wbChatCatalogRecent(recent, now) &&
-      wbAccessValid(a) && !wbTokenNear(a, now) && !wbAuthPaused(a) && !wbRenewalHold(a) &&
+      wbAccessValid(a) && !wbCatalogAuthBlocked(a) && !wbTokenNear(a, now) && !wbAuthPaused(a) && !wbRenewalHold(a) &&
       !wbRefreshing.has(key) && recent.grant === await wbChatCatalogGrant(a)) {
     // Consume it before dispatch. Only another complete delivery may keep
     // it, with its original timestamp, never a sliding lifetime.

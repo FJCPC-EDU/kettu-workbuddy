@@ -98,7 +98,7 @@ async function wbClaimChat(live, account) {
     // No further awaits between reading the current grant and preferences and committing the turn.
     const [latest, prefs] = await Promise.all([wbLoadAccount(account.id, true), wbLoadPrefs(true)])
     const p = prefs.routing, now = Date.now()
-    if (wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) ||
+    if (wbChatActive.get(live) !== slot || !wbSameCredentials(account, latest) || !wbAccessValid(latest) || wbCatalogAuthBlocked(latest) ||
         wbAuthPaused(latest) || !wbRouteAccountEnabled(p, latest.id) || (p.mode === 'manual' && p.manual[latest.site] !== latest.id) ||
         !wbRouteAllowsModel(prefs, latest, slot.model) || wbRouteBlocked(d, latest, slot.model, now) ||
         (Number.isFinite(latest.credits?.total) && latest.credits.total < WB_BALANCE_RESERVE)) reject()
@@ -205,7 +205,7 @@ async function wbRouteCatalog(account, models, aliasGroups, policy, grant) {
   const owner = await wbCatalogOwner(account)
   return wbRouteAtomic(async (d) => {
     const latest = await wbLoadAccount(account.id, true)
-    if (!wbSameLogin(account, latest) || !wbAccessValid(latest) || (grant && grant !== await wbChatCatalogGrant(latest))) return false
+    if (!wbSameLogin(account, latest) || !wbAccessValid(latest) || wbCatalogAuthBlocked(latest) || (grant && grant !== await wbChatCatalogGrant(latest))) return false
     let changed = false
     if (list.length) {
       d.catalogs[account.id] = { at: Date.now(), site: account.site, loginAt: account.loginAt || 0, models: list.slice(0, 200).map((m) => ({ id: String(m.id).slice(0, 150), contextWindow: m.contextWindow || 0, rate: m.rate, supportsImages: m.supportsImages, supportsToolCall: m.supportsToolCall, promos: (m.promos || []).slice(0, 12).map((p) => ({ factor: p.factor, discounted: p.discounted, schedule: p.schedule })) })) }
@@ -1013,6 +1013,15 @@ function wbRouteAccountEnabled(routing, id) {
   return !opt || opt.enabled !== false
 }
 
+// Account-level chat availability; model-specific permissions/quotas are still
+// checked by the candidate loop. Task/media authorization stays independent.
+function wbAccountChatAvailable(account, routing, blocks = []) {
+  return wbChatCanAuthorize(account) && !wbAuthPaused(account) && wbRouteAccountEnabled(routing, account.id) &&
+    !(Number.isFinite(account.credits?.total) && account.credits.total < WB_BALANCE_RESERVE) &&
+    !blocks.some(block => !block.model && !block.kind) &&
+    (routing?.mode !== 'manual' || routing.manual?.[account.site] === account.id)
+}
+
 /** Whether a model id looks like a chat model rather than a media/speech/embedding service name. */
 function wbChatModelLike(model) {
   const m = String(model || '')
@@ -1021,7 +1030,8 @@ function wbChatModelLike(model) {
   return true
 }
 
-function wbRouteDefaultSite(all, p) {
+function wbRouteDefaultSite(all, p, chat = false) {
+  if (chat) all = all.filter(wbChatCanAuthorize)
   if (p.mode === 'manual') {
     const site = WB_SITE_IDS.find(id => all.some(a => a.site === id && a.id === p.manual[id] && wbCanAuthorize(a) && wbRouteAccountEnabled(p, a.id)))
     if (site) return site
@@ -1079,7 +1089,7 @@ async function wbRouteSelect(body, path, tried, turnKey, options = {}) {
         const pinned = all.find(a => a.id === owner.id)
         if (pinned) await wbCatalogOwner(pinned)
       }
-      const site = picked.siteId || owner?.site || ticket?.site || wbRouteDefaultSite(all, p)
+      const site = picked.siteId || owner?.site || ticket?.site || wbRouteDefaultSite(all, p, options.chat)
       const model = picked.model
       const order = wbRouteOrder(p, options.keyId)
       const adjustable = options.chat && !owner && p.mode !== 'manual' && !tried.size && wbRouteConcreteModel(model)
@@ -1145,6 +1155,7 @@ async function wbRoutePool(ctx, site, model) {
     const balance = a.credits && Number.isFinite(a.credits.total) ? a.credits.total : null
     let reason = ''
     if (!wbCanAuthorize(a)) reason = 'expired'
+    else if (options.chat && wbCatalogAuthBlocked(a)) reason = 'authentication'
     else if (wbAuthPaused(a)) reason = 'authentication'
     else if (!opt.enabled) reason = 'disabled'
     else if (!synthetic && (!wbChatModelLike(model.toLowerCase()) || !wbChatModelId(model) || model.includes('*') ||
