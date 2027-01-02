@@ -1,4 +1,4 @@
-# WorkBuddy · kettu-workbuddy 0.5.32
+# WorkBuddy · kettu-workbuddy 0.5.33
 
 在 Kettu 中使用 WorkBuddy 国内版和 WorkBuddy AI。**每个账号在浏览器完成一次 WorkBuddy 官方授权，模型和任务共用该授权。** 插件按账号续期，不需要再绑定其他产品、填写客户端标识或导入登录文件。这是社区插件，未获腾讯官方背书。
 
@@ -90,7 +90,9 @@ Chat、Responses 和转成 Chat 的 Messages 可以按各自接口的格式指�
 
 DeepSeek 已选用有效推理档位且没有指定思考开关时，Chat 请求会补充 `thinking.type=enabled`。显式关闭时不会开启。续轮保留助手消息的 `reasoning_content` 和 `reasoning`，按需补齐缺少的字段。显式关闭思考且没有历史推理时不补。直连 Responses 会把 `reasoning.effort` 转成 Chat 的 `reasoning_effort`。
 
-Chat 转发时省略顶层客户端提示 `store` 和 `prompt_cache_retention`。内容数组里的空文本块用一个空格占位，普通字符串和工具参数保持原样。转换后超过 4 MiB 时返回 413，不截断历史。上述兼容处理没有解决 [Codex 开场触发的 11128](docs/http400-reference.md)。
+国内 Chat 在发出请求前，将前导 system 或 developer 指令里两种固定的 Codex CLI 自述首句统一为 `You are a helpful AI assistant.`。保留后续产品说明、安全要求和指令权限。只处理字符串或首个非空文本块的开头，不改用户正文、助手历史、工具声明与结果。Kettu 协议桥、直连 Responses 和转成 Chat 的 Messages 共用此处理。国际版和原生 Messages 保持原有行为。详见 [开场兼容范围与验证方法](docs/hub-runtime-audit.md)。
+
+Chat 转发时省略顶层客户端提示 `store` 和 `prompt_cache_retention`。内容数组里的空文本块用一个空格占位，工具参数保持原样。转换后超过 4 MiB 时返回 413，不截断历史。
 
 `/v1/models` 同时提供已知的 `context_window`、`context_length`、`maxInputTokens`、`max_output_tokens` 和 `maxOutputTokens`。这些值来自授权目录，不设置虚构的全局容量。Hermes 消息级 `token_count` 仅接受非负有限数字，校验后移除；上下文与用量继续独立计算。
 
@@ -100,7 +102,7 @@ Chat 转发时省略顶层客户端提示 `store` 和 `prompt_cache_retention`�
 
 聊天响应头共用 25 秒期限。流式或延迟交付可能先返回 200，请检查正文、流内错误和最终状态。截断、取消和发送失败不计本地成功用量。**实时** 和 **用量** 分别显示请求详情与独立账本，清空实时记录不清空用量。可信余额差标为估算。会话侧栏选择「固定到输入框下方」或「Pin under composer」，可在 `statusbar.item` 的 `credits-summary` 查看积分。
 
-账号卡及账号、状态工具分别显示目录核验与保留记录中的最近聊天结果，包括模型、HTTP 状态、工具数和时间。没有记录时不推断聊天成功；无工具短文本交付也不代表工具请求通过。HTTP 400 / `11128`（或 `11-128`）表示本次调用渠道被上游拒绝，普通响应和流内错误都停止本次请求，不自动重放、换号、改写消息或伪装客户端，也不因此撤销登录、关闭账号路由或暂停独立签到任务。目录成功不能覆盖该聊天结果。请核对上游允许的调用方式；插件不绕过渠道、设备或账号授权限制。最近结果仅覆盖仍保留的实时记录及当前登录，清空记录或重新登录后可能暂无结果。
+账号卡及账号、状态工具分别显示目录核验与保留记录中的最近聊天结果，包括模型、HTTP 状态、工具数和时间。没有记录时不推断聊天成功。无工具短文本交付也不代表工具请求通过。HTTP 400 / `11128`（或 `11-128`）表示本次调用渠道被上游拒绝。无论是普通响应还是流内错误，插件都会停止本次请求，不在拒绝后改写重试或换号，也不因此撤销登录、关闭账号路由或暂停独立签到任务。目录成功不能覆盖该聊天结果。插件遵守渠道、设备和账号授权限制。最近结果仅覆盖仍保留的实时记录及当前登录，清空记录或重新登录后可能暂无结果。
 
 ## 权限与数据
 

@@ -312,7 +312,7 @@ test('context token estimates keep the CJK 1.5 / other 4 formula', async () => {
   assert.equal(ctx.estimated, true)
 })
 
-test('client and channel text reaches WorkBuddy verbatim', async () => {
+test('assistant history preserves client and channel text verbatim', async () => {
   const account = makeAccount()
   const upstream = []
   const sseText = chunk({ id: 'c5', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }) + 'data: [DONE]' + nl + nl

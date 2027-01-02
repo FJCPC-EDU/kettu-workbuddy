@@ -6,6 +6,8 @@
 
 ## 参考与移植的开源项目
 
+0.5.33 参考 [Hub v2.9.8 的 `sanitize_messages`](https://github.com/niyouqianma/workbuddy2api-hub/blob/117e50f10bae5a0fc027c4a8312ca3015e1f3778/backend/wb_classic_content.py#L715) 与 [`CodexIntroFingerprintTests`](https://github.com/niyouqianma/workbuddy2api-hub/blob/117e50f10bae5a0fc027c4a8312ca3015e1f3778/tests/_test_sanitize_fingerprint.py#L408)（MIT，Copyright (c) 2026），在国内 Chat 适配两种固定的 Codex CLI 首句。许可全文见下。
+
 0.5.32 对照 [Hub v2.9.8](https://github.com/niyouqianma/workbuddy2api-hub/tree/117e50f10bae5a0fc027c4a8312ca3015e1f3778) 的 `build_upstream_body`、`guard_empty_text_parts`、`normalize_tool_choice`、`backfill_reasoning_content` 和 `responses_to_chat`，适配 Chat 组包、指定函数与 DeepSeek 续轮。Hub 使用 MIT 许可，Copyright (c) 2026，许可全文见下。其余四仓和隔离对照结果见 [执行路径核对](docs/hub-runtime-audit.md)。
 
 0.5.31 对照 [Hub v2.9.7](https://github.com/niyouqianma/workbuddy2api-hub/tree/680b7031442a3c7b1e5cca764486390d1fd4bf1a) 的容量字段及 Hermes 提示，参考 [WorkBuddy Plus limits.mjs](https://github.com/sabercomo/magpie-workbuddy-plus/blob/0b2479d176f153906fe51b4a22cf61550e132a6d/limits.mjs) 校验额度时间，按 [magpie-community WorkBuddy 0.2.104](https://github.com/magpie-community/plugins/blob/1a991424702d17003d7cf44b544a5bc82a1d2602/packages/workbuddy/index.mjs) 的语音协议适配 Kettu 托管 WebSocket。相关项目为 MIT，版权行与全文见下。WAV 转换限定为 16 位 PCM；不引入 Node、第三方运行依赖或客户端身份伪装。

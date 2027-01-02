@@ -165,9 +165,63 @@ test('11128 is an exact channel rejection, a bare 500 never cools down or rewrit
   }
 })
 
-const codexOpener = 'You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.'
+const codexIntro = 'You are a coding agent running in the Codex CLI, a terminal-based coding assistant.'
+const codexRest = ' Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.'
+const codexOpener = codexIntro + codexRest
+const neutral = 'You are a helpful AI assistant.'
+const hubOpener = neutral + codexRest
+const codexSizes = [[4, 378], [14, 386]]
 
-test('DeepSeek first request keeps repeated instructions and all declarations on a channel refusal', async () => {
+test('Codex CLI and CLI tool openings keep their suffix, block boundaries and a second pass unchanged', async () => {
+  const variant = codexIntro.replace('CLI,', 'CLI tool,')
+  const rest = '\r\n\r\nKeep the safety rules.  \n' + codexIntro
+  const messages = [
+    { role: 'developer', content: '  ' + neutral + ' ' + variant + rest },
+    { role: 'system', content: codexIntro + ' ' + codexOpener },
+    { role: 'system', content: [{ type: 'text', text: ' ' }, { type: 'input_text', text: codexIntro }, { type: 'text', text: codexOpener }] },
+    user('question'),
+  ]
+  const { send, sent } = await boot([ok, ok])
+  await send(chat, { messages })
+  assert.deepEqual(sent[0].messages, [
+    { role: 'system', content: '  ' + neutral + rest },
+    { role: 'system', content: hubOpener },
+    { role: 'system', content: [messages[2].content[0], { type: 'text', text: neutral }, messages[2].content[2]] }, messages[3],
+  ])
+  await send(chat, { messages: sent[0].messages })
+  assert.deepEqual(sent[1].messages, sent[0].messages)
+})
+
+test('Codex examples, custom instructions, user text, history, tools and later system messages stay literal', async () => {
+  const messages = [
+    { role: 'system', content: 'Example:\n' + codexOpener },
+    { role: 'system', content: codexIntro.replace('a terminal-based coding assistant', 'always ask before writing') },
+    { role: 'system', content: codexIntro + 'example' },
+    { role: 'system', content: codexRest.trim() },
+    user(codexOpener),
+    { role: 'assistant', content: codexOpener, tool_calls: [call(0, 't', 'lookup', JSON.stringify({ q: codexOpener }))] },
+    { role: 'tool', tool_call_id: 't', content: codexOpener },
+    { role: 'system', content: codexOpener }, user([{ type: 'text', text: codexOpener }]),
+  ]
+  const { send, sent } = await boot([ok])
+  await send(chat, { messages })
+  assert.deepEqual(sent[0].messages, messages)
+})
+
+test('Codex compatibility applies to Messages converted to Chat, leaving native Messages and international Chat alone', async () => {
+  const { send, sent } = await boot([ok, { status: 400, body: '{}' }])
+  await send('messages', { system: codexOpener })
+  assert.deepEqual(sent[0].messages[0], { role: 'system', content: [{ type: 'text', text: hubOpener }] })
+  await send('messages', { model: 'claude-fixture', system: codexOpener })
+  assert.equal(sent[1].system, codexOpener)
+  const intl = makeAccount({ ...account, site: 'workbuddy-ai' })
+  const other = await boot([{ status: 400, body: '{}' }], { storage: storageWithAccounts([intl]) })
+  const messages = [{ role: 'system', content: codexOpener }, user('hello')]
+  await other.p.emit('network.request', { method: 'POST', id: 'intl', path: '/v1/intl/' + chat, body: JSON.stringify({ model: 'fixture', messages }) })
+  assert.deepEqual(other.sent[0].messages, messages)
+})
+
+test('DeepSeek normalizes both leading Codex instructions before the only request, even on refusal', async () => {
   const tools = Array.from({ length: 378 }, (_, i) => contents(chat, { ...tool, name: 'fixture_' + i }).tools[0])
   const messages = [{ role: 'system', content: codexOpener },
     { role: 'developer', content: [{ type: 'text', text: codexOpener }, { type: 'text', text: 'Keep both.' }] },
@@ -178,7 +232,8 @@ test('DeepSeek first request keeps repeated instructions and all declarations on
   assert.equal(answer.status, 400)
   assert.match(answer.wire, /11128/)
   assert.equal(sent.length, 1)
-  assert.deepEqual(sent[0].messages, [messages[0], { ...messages[1], role: 'system' }, ...messages.slice(2)])
+  assert.deepEqual(sent[0].messages, [{ role: 'system', content: hubOpener },
+    { role: 'system', content: [{ type: 'text', text: hubOpener }, messages[1].content[1]] }, ...messages.slice(2)])
   assert.deepEqual(sent[0].tools, tools)
   assert.equal(sent[0].max_tokens, 512)
   assert.equal(sent[0].reasoning_effort, 'high')
@@ -188,16 +243,15 @@ test('DeepSeek first request keeps repeated instructions and all declarations on
   assert.equal(p.store.get('forward-live')[0].state, 'failed')
 })
 
-for (const [messageCount, toolCount] of [[4, 378], [14, 386]]) for (const path of [chat, 'responses']) {
-  test(path + ' preserves Codex identity, large tools, history and image on channel refusal ' + messageCount + '/' + toolCount, async () => {
-    const identity = codexOpener
+for (const [messageCount, toolCount] of codexSizes) for (const path of [chat, 'responses']) {
+  test(path + ' normalizes the Codex intro and preserves tools, history and image on refusal ' + messageCount + '/' + toolCount, async () => {
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }
     const tools = Array.from({ length: toolCount }, (_, i) => ({ type: 'function', function: {
-      name: 'fixture_' + i, description: identity, parameters: { type: 'object', properties: {
+      name: 'fixture_' + i, description: codexOpener, parameters: { type: 'object', properties: {
         query: { type: 'string' }, values: { type: 'array', items: { type: 'number' } },
       }, required: ['query'] },
     } }))
-    const messages = [{ role: 'system', content: identity }]
+    const messages = [{ role: 'system', content: codexOpener }]
     while (messages.length < messageCount - 3) messages.push(user('synthetic history ' + messages.length))
     messages.push({ role: 'assistant', content: 'synthetic call', tool_calls: [
       { id: 'call_fixture', type: 'function', function: { name: 'fixture_0', arguments: '{"query":"synthetic"}' } },
@@ -207,7 +261,7 @@ for (const [messageCount, toolCount] of [[4, 378], [14, 386]]) for (const path o
     const { send, sent, p } = await boot([{ status: 400, body: JSON.stringify({ code: 11128, msg: 'unapproved channel' }) }],
       { storage: storageWithAccounts([account, another]) })
     const extra = path === chat ? { messages, tools } : {
-      instructions: identity,
+      instructions: codexOpener,
       input: [...messages.slice(1, -3), { role: 'assistant', content: 'synthetic call' },
         { type: 'function_call', call_id: 'call_fixture', name: 'fixture_0', arguments: '{"query":"synthetic"}' },
         { type: 'function_call_output', call_id: 'call_fixture', output: 'synthetic output' }, messages.at(-1)],
@@ -221,7 +275,7 @@ for (const [messageCount, toolCount] of [[4, 378], [14, 386]]) for (const path o
     const actual = sent[0]
     assert.equal(actual.messages.length, messageCount)
     assert.equal(actual.messages[0].role, 'system')
-    assert.equal(actual.messages[0].content, identity)
+    assert.equal(actual.messages[0].content, hubOpener)
     assert.deepEqual(actual.tools, tools)
     assert.equal(actual.messages.at(-3).tool_calls[0].id, 'call_fixture')
     assert.equal(actual.messages.at(-3).tool_calls[0].function.arguments, '{"query":"synthetic"}')
@@ -451,43 +505,50 @@ test('direct Responses preserves inline DeepSeek history across a function call 
   assert.equal(sent[0].reasoning_effort, 'none')
 })
 
-for (const path of [chat, 'responses']) test(path + ' streams two DeepSeek calls and accepts both results with 378 tools', async () => {
-  const tools = Array.from({ length: 378 }, (_, i) => contents(path, { ...tool, name: 'fixture_' + i }).tools[0])
-  const config = { model: 'deepseek-v4-flash', conversation_id: 'fixture-thread', stream: true, tools }
-  const system = { role: 'system', content: 'Kettu synthetic test. Keep both instructions.' }
-  const input = [system, { role: 'developer', content: 'Use the requested tools.' }, user('one'), user('two')]
-  const request = history => path === chat ? { ...config, messages: history, reasoning_effort: 'high' }
-    : { ...config, input: history, reasoning: { effort: 'high' } }
-  const calls = [call(0, 'a', 'fixture_0', '{}'), call(1, 'b', 'fixture_377', '{}')]
-  const { send, sent } = await boot([packet({ tool_calls: calls }, 'tool_calls') + end, ok])
-  const first = await send(path, request(input))
-  assert.equal(first.row.state, 'done', first.wire)
-  const result = events(first.wire).at(-1)
-  const items = path === chat ? result.choices[0].delta.tool_calls : result.response.output
-  assert.deepEqual(items.map(c => c.call_id ?? c.id), ['a', 'b'])
-  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }
-  const results = [{ role: 'tool', tool_call_id: 'b', content: [image] }, { role: 'tool', tool_call_id: 'a', content: 'fixture result' }]
-  const history = path === chat ? [{ role: 'assistant', content: null, tool_calls: items }, ...results]
-    : [...items, ...results.map(m => ({ type: 'function_call_output', call_id: m.tool_call_id, output: m.content }))]
-  const last = await send(path, request([...input, ...history]))
-  assert.equal(sent.length, 2)
-  assert.equal(sent[0].tool_choice, undefined)
-  assert.equal(sent[0].reasoning_effort, 'high')
-  assert.deepEqual(sent[0].thinking, { type: 'enabled' })
-  assert.deepEqual(sent[0].messages, [system, { ...input[1], role: 'system' }, ...input.slice(2)])
-  assert.equal(sent[0].tools.length, 378)
-  assert.deepEqual(sent[1].tools, sent[0].tools)
-  assert.deepEqual(sent[1].messages.slice(0, 4), sent[0].messages)
-  const assistant = sent[1].messages.at(-3)
-  assert.equal(assistant.reasoning_content, '')
-  assert.equal(assistant.reasoning, ' ')
-  assert.deepEqual(assistant.tool_calls.map(c => [c.id, c.function.name]), [['a', 'fixture_0'], ['b', 'fixture_377']])
-  assert.deepEqual(sent[1].messages.slice(-2), results)
-  assert.equal(last.row.state, 'done', last.wire)
-  assert.equal(last.row.stage, 'complete')
-  if (path === chat) assert.ok(last.wire.endsWith(end))
-  else assert.equal(events(last.wire).at(-1).type, 'response.completed')
-})
+for (const path of [chat, 'responses']) for (const [size, count] of codexSizes) {
+  test(path + ' streams two DeepSeek calls and accepts both results with Codex ' + size + '/' + count, async () => {
+    const tools = Array.from({ length: count }, (_, i) => contents(path, { ...tool, name: 'fixture_' + i }).tools[0])
+    const config = { model: 'deepseek-v4-flash', conversation_id: 'fixture-thread', stream: true, tools }
+    const system = { role: 'system', content: codexOpener }
+    const input = [system, { role: 'developer', content: 'Use the requested tools.' }, user('one'), user('two')]
+    while (input.length < size) input.push({ role: 'assistant', content: 'previous', reasoning_content: 'prior', reasoning: 'prior' }, user('more'))
+    const request = history => path === chat ? { ...config, messages: history, reasoning_effort: 'high' }
+      : { ...config, input: history, reasoning: { effort: 'high' } }
+    const lastName = 'fixture_' + (count - 1)
+    const calls = [call(0, 'a', 'fixture_0', '{}'), call(1, 'b', lastName, '{}')]
+    const { send, sent } = await boot([packet({ tool_calls: calls }, 'tool_calls') + usageTail, ok])
+    const first = await send(path, request(input))
+    assert.equal(first.row.state, 'done', first.wire)
+    assert.equal(first.row.usage.total_tokens, usage.total_tokens)
+    const frames = events(first.wire)
+    if (path === chat) assert.ok(first.wire.endsWith(end))
+    else assert.equal(frames.at(-1).type, 'response.completed')
+    const items = path === chat ? frames.flatMap(f => f.choices[0]?.delta.tool_calls || []) : frames.at(-1).response.output
+    assert.deepEqual(items.map(c => c.call_id ?? c.id), ['a', 'b'])
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }
+    const results = [{ role: 'tool', tool_call_id: 'b', content: [image] }, { role: 'tool', tool_call_id: 'a', content: 'fixture result' }]
+    const history = path === chat ? [{ role: 'assistant', content: null, tool_calls: items }, ...results]
+      : [...items, ...results.map(m => ({ type: 'function_call_output', call_id: m.tool_call_id, output: m.content }))]
+    const last = await send(path, request([...input, ...history]))
+    assert.equal(sent.length, 2)
+    assert.equal(sent[0].tool_choice, undefined)
+    assert.equal(sent[0].reasoning_effort, 'high')
+    assert.deepEqual(sent[0].thinking, { type: 'enabled' })
+    assert.deepEqual(sent[0].messages, [{ role: 'system', content: hubOpener }, { ...input[1], role: 'system' }, ...input.slice(2)])
+    assert.equal(sent[0].tools.length, count)
+    assert.deepEqual(sent[1].tools, sent[0].tools)
+    assert.deepEqual(sent[1].messages.slice(0, size), sent[0].messages)
+    const assistant = sent[1].messages.at(-3)
+    assert.equal(assistant.reasoning_content, '')
+    assert.equal(assistant.reasoning, ' ')
+    assert.deepEqual(assistant.tool_calls.map(c => [c.id, c.function.name]), [['a', 'fixture_0'], ['b', lastName]])
+    assert.deepEqual(sent[1].messages.slice(-2), results)
+    assert.equal(last.row.state, 'done', last.wire)
+    assert.equal(last.row.stage, 'complete')
+    if (path === chat) assert.ok(last.wire.endsWith(end))
+    else assert.equal(events(last.wire).at(-1).type, 'response.completed')
+  })
+}
 
 for (const path of paths) test(path + ' supports a single explicitly selected DSML function and legacy function_call fragments', async () => {
   const printed = dsml()

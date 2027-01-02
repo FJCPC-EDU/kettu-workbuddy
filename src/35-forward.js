@@ -1,6 +1,6 @@
 // kettu-workbuddy — the WorkBuddy request pipeline, ported from
 // magpie-community/plugins packages/workbuddy/index.mjs (MIT).
-// The relay preserves caller text, declared tools, inline images and account-
+// The relay preserves user text, declared tools, inline images and account-
 // scoped conversation IDs. Channel and device refusals are final.
 
 'use strict'
@@ -713,6 +713,22 @@ async function wbSystemOn(b) {
   if (b.messages[0] && b.messages[0].role === 'system') return changed
   b.messages.unshift({ role: 'system', content: WB_DEFAULT_SYSTEM })
   return true
+}
+
+// Hub v2.9.8 CodexIntroFingerprintTests. Only the fixed opening of leading
+// instructions qualifies, including developer messages already mapped to system.
+/** @param {{role: string, content: string | {type: string, text?: string}[] | null}[]} messages */
+function wbNormalizeCodexIntro(messages) {
+  const intro = /^(\s*)(?:You are a helpful AI assistant\.\s+)?(?:You are a coding agent running in the Codex CLI(?: tool)?, a terminal-based coding assistant\.(\s+|$))+/
+  for (const m of messages) {
+    if (m.role !== 'system') break
+    const part = Array.isArray(m.content) && m.content.find(p => p.type === 'text' && typeof p.text === 'string' && p.text.trim())
+    const text = part ? part.text : m.content
+    if (typeof text !== 'string') continue
+    const normalized = text.replace(intro, '$1You are a helpful AI assistant.$2')
+    if (part) part.text = normalized
+    else m.content = normalized
+  }
 }
 
 // ---- tool schema fitting (fitSchema / fitShape / objectRoot / typeUnions / fitTools) ----
@@ -1669,6 +1685,7 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   chat.stream_options = { ...chat.stream_options, include_usage: true }
 
   await wbSystemOn(chat)
+  if (!site.ai) wbNormalizeCodexIntro(chat.messages)
   wbAfterToolsBoundary(chat, target.account, false)
   // Fit function names consistently in declarations, choices and history.
   const toolNames = wbFitTools(chat).names
