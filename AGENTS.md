@@ -2,6 +2,20 @@
 
 先读 [README.md](README.md) 和 [Kettu 插件 API 文档](https://www.kettu.sh/docs/plugins/llms-full.txt)。本仓库是带 Go 原生伴随程序的 Kettu 插件。只提交源码和经合成数据生成的展示图；不提交 `sh.kettu/main.js`、`sh.kettu/bin/`、个人资料或诊断产物。
 
+## 上游参考约定
+
+所有 WorkBuddy 需求和修复都优先参考以下五仓的实际实现。以第一仓 niyouqianma/workbuddy2api-hub 为主要参考，逐函数核对实际执行路径。另四仓交叉对照，不另设排名。
+
+1. [workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)
+2. [workbuddy-gateway](https://github.com/CangShui/workbuddy-gateway)
+3. [workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel)
+4. [magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)
+5. [magpie-community WorkBuddy](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)
+
+- 核对五仓相关源码、默认分支、tag、commit 和许可证，区分默认路径与可选配置，记录已有、缺失、可采用及不适用项。依据用户要求、协议证据和本插件架构取舍，不扩张无关功能。
+- 普通协议规范化及兼容转换应保留指令语义、角色权限、工具、历史、图片和明确的客户端身份。逐项判断适用性，不因一处身份处理排除整个仓库。不冒用官方客户端凭据或设备标识，不改写身份、降低系统指令权限、换号重放或绕过访问控制。
+- 优先复用历史证据。实质修正先用离线回归复现，再做最少必要的授权合成验证，不执行模型返回的函数。原接口、模型、多工具调用、结果续轮与流式终态均须验收，目录、最小请求或离线成功不能替代。没有新机制不重复上游探测。调用契约未明时不推断官方授权结论。见 [HTTP 400 证据](docs/http400-reference.md) 和 [Hub 执行路径核对](docs/hub-runtime-audit.md)。仅文档变更不升修复版本。
+
 ## 构建与测试
 
 - 依次执行 `npm run build:native`、`npm run build`、`npm test`、`npm run validate`，再在 `native/` 中执行 `go test -count=1 ./...`、`go vet ./...` 和 `gofmt -l .`。Go 源码使用 LF。

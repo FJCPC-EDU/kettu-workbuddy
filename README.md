@@ -1,4 +1,4 @@
-# WorkBuddy · kettu-workbuddy 0.5.31
+# WorkBuddy · kettu-workbuddy 0.5.32
 
 在 Kettu 中使用 WorkBuddy 国内版和 WorkBuddy AI。**每个账号在浏览器完成一次 WorkBuddy 官方授权，模型和任务共用该授权。** 插件按账号续期，不需要再绑定其他产品、填写客户端标识或导入登录文件。这是社区插件，未获腾讯官方背书。
 
@@ -86,6 +86,10 @@ Kettu 状态页显示原生伴随程序的连接状态和握手版本。**设置
 
 聊天请求最多 4 MiB UTF-8，默认 JSON，显式 `stream: true` 启用 SSE。提供完整历史和稳定的 `conversation_id`，工具由调用方执行，逐一回传匹配的调用 ID 和结果。图片理解支持内联 PNG、JPEG、GIF、WebP。模型可用性取决于上游真实目录和授权。生成图片要求转为 Base64 时只会从声明的模型服务域下载，其他来源保留结果 URL。
 
+Chat、Responses 和转成 Chat 的 Messages 可以按各自接口的格式指定函数。插件保留整套声明，向 WorkBuddy 发送映射后的函数名，只接受所选工具的调用并还原名称。`auto`、`none` 和 `required` 的含义不变。原生 Messages 沿用自己的工具格式。
+
+DeepSeek 续轮保留助手消息的 `reasoning_content` 和 `reasoning`，按需补齐缺少的字段。显式关闭思考且没有历史推理时不补。直连 Responses 会把 `reasoning.effort` 转成 Chat 的 `reasoning_effort`。转换后的 Chat 请求超过 4 MiB 时返回 413，不截断历史。上述兼容处理不改变 [Codex 开场触发 11128 的实测结论](docs/http400-reference.md)。
+
 `/v1/models` 同时提供已知的 `context_window`、`context_length`、`maxInputTokens`、`max_output_tokens` 和 `maxOutputTokens`。这些值来自授权目录，不设置虚构的全局容量。Hermes 消息级 `token_count` 仅接受非负有限数字，校验后移除；上下文与用量继续独立计算。
 
 **国际版语音转写** 通过 `/v1/audio/transcriptions` 接收 JSON Base64 或原始 WAV，使用 WebSocket 提交到 WorkBuddy AI。支持 16 位 PCM WAV、单/双声道、4–192 kHz，最多 1 MB 和 60 秒。本地转为 16 kHz 单声道并按节奏发送；其他编码需先由调用方转为 WAV。四个并发转写为上限，整体等待最多 50 秒。国内版沿用原上传方式。断线、取消和未完整交付不计成功，不重发音频；真实可用性仍取决于上游授权。重置时间只读取紧邻日期的有效 UTC/GMT 时区，非法日期不自动进位。详见 [0.5.31 五仓库调研](docs/upstream-0.5.31.md)。
@@ -121,4 +125,4 @@ gofmt -l .
 
 构建后运行 `npm run preview -- --fixture --tasks`，访问 `http://127.0.0.1:4183/?fixture=1`，使用内存假宿主走实际面板协议。Alpha 可模拟重登，Beta 已签到且成长列表读取失败，Gamma 是国际版，Delta 正在限流。一键执行期间假宿主还会触发一次自动唤醒。重启预览可重置数据。
 
-[维护说明](AGENTS.md) · [Kettu 插件 API](https://www.kettu.sh/docs/plugins/llms-full.txt) · [更新日志](CHANGELOG.md) · [MIT 许可](LICENSE) · [第三方许可和商标声明](THIRD_PARTY_NOTICES.md)
+[维护说明](AGENTS.md) · [Hub 执行路径与 HTTP 400 证据](docs/hub-runtime-audit.md) · [Kettu 插件 API](https://www.kettu.sh/docs/plugins/llms-full.txt) · [更新日志](CHANGELOG.md) · [MIT 许可](LICENSE) · [第三方许可和商标声明](THIRD_PARTY_NOTICES.md)

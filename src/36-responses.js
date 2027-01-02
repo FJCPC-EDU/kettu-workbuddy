@@ -15,6 +15,12 @@ function wbResponsesContent(value, allowImages) {
   return parts.every(p => p.type === 'text') ? parts.map(p => p.text).join('') : parts
 }
 
+/** @param {Record<string, any>} message @param {unknown} text */
+function wbResponsesTrace(message, text) {
+  if (typeof text !== 'string' || !text) return
+  message.reasoning_content = message.reasoning_content ? message.reasoning_content + '\n' + text : text
+}
+
 function wbResponsesToChat(body) {
   const invalid = (message) => { throw wbErr(message, { status: 400 }) }
   if (!body || typeof body.model !== 'string' || !body.model.trim()) invalid('model is required')
@@ -43,6 +49,7 @@ function wbResponsesToChat(body) {
       seen.add(item.call_id)
       pending.add(item.call_id)
       calls.push({ id: item.call_id, type: 'function', function: { name: item.name, arguments: item.arguments } })
+      wbResponsesTrace(messages[messages.length - 1], item.reasoning_content)
       continue
     }
     if (type === 'function_call_output') {
@@ -64,9 +71,14 @@ function wbResponsesToChat(body) {
       calls = null
       messages.push({ role, content })
     }
+    if (role === 'assistant') wbResponsesTrace(messages[messages.length - 1], item.reasoning_content)
   }
   if (pending.size) invalid('Provide function_call_output for every pending call_id')
   const chat = { model: body.model, messages, stream: body.stream === true, conversation_id: body.conversation_id, reasoning: body.reasoning }
+  if (typeof body.reasoning?.effort === 'string') {
+    const { effort, ...options } = body.reasoning
+    Object.assign(chat, { reasoning_effort: effort, reasoning: Object.keys(options).length ? options : undefined })
+  }
   for (const [key, dst] of [['max_output_tokens', 'max_tokens'], ['temperature', 'temperature'], ['top_p', 'top_p']]) if (typeof body[key] === 'number') chat[dst] = body[key]
   if (body.tools !== undefined && body.tools !== null) {
     if (!Array.isArray(body.tools)) invalid('tools must be an array')

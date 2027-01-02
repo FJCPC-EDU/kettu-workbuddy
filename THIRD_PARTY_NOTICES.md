@@ -6,6 +6,8 @@
 
 ## 参考与移植的开源项目
 
+0.5.32 对照 [Hub v2.9.8](https://github.com/niyouqianma/workbuddy2api-hub/tree/117e50f10bae5a0fc027c4a8312ca3015e1f3778) 的 `normalize_tool_choice`、`backfill_reasoning_content` 和 `responses_to_chat` 实现指定函数与 DeepSeek 续轮适配。Hub 使用 MIT 许可，Copyright (c) 2026，许可全文见下。其余四仓及宿主协议转换的对照见 [执行路径核对](docs/hub-runtime-audit.md)。
+
 0.5.31 对照 [Hub v2.9.7](https://github.com/niyouqianma/workbuddy2api-hub/tree/680b7031442a3c7b1e5cca764486390d1fd4bf1a) 的容量字段及 Hermes 提示，参考 [WorkBuddy Plus limits.mjs](https://github.com/sabercomo/magpie-workbuddy-plus/blob/0b2479d176f153906fe51b4a22cf61550e132a6d/limits.mjs) 校验额度时间，按 [magpie-community WorkBuddy 0.2.104](https://github.com/magpie-community/plugins/blob/1a991424702d17003d7cf44b544a5bc82a1d2602/packages/workbuddy/index.mjs) 的语音协议适配 Kettu 托管 WebSocket。相关项目为 MIT，版权行与全文见下。WAV 转换限定为 16 位 PCM；不引入 Node、第三方运行依赖或客户端身份伪装。
 
 0.5.26 参考 [Hub v2.9.7 的密钥范围与 Codex 目录](https://github.com/niyouqianma/workbuddy2api-hub/blob/680b7031442a3c7b1e5cca764486390d1fd4bf1a/backend/wb_http_models.py)（MIT，Copyright (c) 2026），在本机单密钥架构下实现能力限制。其他三个仓库近期变化与采用范围见 [调研文档](docs/upstream-0.5.26.md)。

@@ -116,7 +116,7 @@ for (const stream of [false, true]) test('caller function aliases, indexed argum
   assert.deepEqual(p.sent[0].body.messages.at(-1), first[0])
   const sentName = p.sent[0].body.tools[0].function.name
   assert.notEqual(sentName, tool.function.name)
-  assert.equal(p.sent[0].body.tool_choice.function.name, sentName)
+  assert.equal(p.sent[0].body.tool_choice, sentName)
   let calls
   if (stream) {
     const packets = answer.split('\n\n').filter(x => x.startsWith('data: {')).map(x => JSON.parse(x.slice(6)))
@@ -230,6 +230,7 @@ for (const stream of [false, true]) {
         tools: [{ name: 'read', input_schema: { type: 'object' } }], tool_choice: { type: 'tool', name: 'read' } })
       assert.equal(result.status, 200)
       const answer = await delivered(p, 'native')
+      assert.deepEqual(p.sent[0].body.tool_choice, { type: 'tool', name: 'read' })
       const row = p.store.get('forward-live')[0]
       assert.equal(row.state, ok ? 'done' : 'failed')
       assert.equal(row.status, 200)

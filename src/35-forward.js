@@ -614,17 +614,30 @@ function wbReasoningOf(m) {
   return ''
 }
 
-function wbAsReasoning(messages) {
-  let changed = false
+/** @param {Record<string, any>} chat */
+function wbThinkingDisabled(chat) {
+  return chat.reasoning_effort === 'none' || chat.reasoning?.effort === 'none' || chat.enable_thinking === false || chat.thinking?.type === 'disabled'
+}
+
+/** @param {{model: string, messages: Record<string, any>[]}} chat */
+function wbAsReasoning(chat) {
+  const { messages } = chat
+  // Hub's DeepSeek history rule (11155) also applies to traces from earlier turns.
+  const backfill = /^deepseek/i.test(chat.model) && (!wbThinkingDisabled(chat) || messages.some(m =>
+    m.role === 'assistant' && (m.reasoning_content !== undefined || (typeof m.reasoning === 'string' && m.reasoning) || wbReasoningOf(m))))
   for (const m of messages) {
-    if (!m || m.role !== 'assistant' || (m.reasoning_content === undefined && m.reasoning_details === undefined)) continue
+    if (m.role !== 'assistant') continue
     const text = wbReasoningOf(m)
-    if (text && !(typeof m.reasoning === 'string' && m.reasoning)) m.reasoning = text
-    delete m.reasoning_content
+    const legacy = typeof m.reasoning === 'string' ? m.reasoning : ''
+    if (backfill) {
+      if (typeof m.reasoning_content !== 'string') m.reasoning_content = text || legacy
+      if (!legacy) m.reasoning = text || ' '
+    } else {
+      if (text && !legacy) m.reasoning = text
+      delete m.reasoning_content
+    }
     delete m.reasoning_details
-    changed = true
   }
-  return changed
 }
 
 function wbCallTextModel(id) {
@@ -682,7 +695,6 @@ async function wbSystemOn(b) {
       changed = true
     }
   }
-  if (wbAsReasoning(b.messages)) changed = true
   if (wbCallText(b)) changed = true
   if (b.messages[0] && b.messages[0].role === 'system') return changed
   b.messages.unshift({ role: 'system', content: WB_DEFAULT_SYSTEM })
@@ -1012,11 +1024,14 @@ function wbFitTools(b) {
     if (typeof n === 'string' && WB_NAME_OK.test(n)) taken.set(n, 1)
   }
   const theirs = new Map()
+  const choice = b.tool_choice?.function
   let budget
   for (const t of b.tools) {
     const fn = t && (t.type === 'function' || t.function) ? t.function : null
     if (!fn || typeof fn !== 'object') continue
-    if (typeof fn.name === 'string' && !WB_NAME_OK.test(fn.name)) {
+    // A named choice must stay distinct from the three string modes on the wire.
+    const reserved = fn.name === choice?.name && /^(auto|none|required)$/i.test(fn.name)
+    if (typeof fn.name === 'string' && (reserved || !WB_NAME_OK.test(fn.name))) {
       const safe = wbSafeName(fn.name, taken)
       names.set(safe, fn.name)
       theirs.set(fn.name, safe)
@@ -1046,7 +1061,6 @@ function wbFitTools(b) {
       if (m.role === 'tool' && theirs.has(m.name)) m.name = theirs.get(m.name)
     }
   }
-  const choice = b.tool_choice && b.tool_choice.function
   if (choice && theirs.has(choice.name)) choice.name = theirs.get(choice.name)
   return { changed: changed, names: names }
 }
@@ -1063,7 +1077,7 @@ const WB_SMALL_BUDGET = 1024
 
 function wbWithDefaultEffort(chat, catalog) {
   if (!catalog || !Array.isArray(catalog) || !chat || typeof chat.model !== 'string') return false
-  if (wbNamesEffort(chat)) return false
+  if (wbNamesEffort(chat) || wbThinkingDisabled(chat)) return false
   const limit = chat.max_tokens !== undefined ? chat.max_tokens : chat.max_completion_tokens
   if (typeof limit === 'number' && limit > 0 && limit <= WB_SMALL_BUDGET) return false
   const item = catalog.find((m) => m && m.id === chat.model)
@@ -1657,7 +1671,11 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
     // A catalogue can be unavailable while chat is still authorized.
   }
   wbForwardCheck(control)
-  if (!wbNamesEffort(chat)) wbWithDefaultEffort(chat, catalog)
+  wbWithDefaultEffort(chat, catalog)
+  wbAsReasoning(chat)
+  // WorkBuddy takes a string (11101). Keep the structured choice for reply validation.
+  const payload = JSON.stringify({ ...chat, tool_choice: chat.tool_choice?.function?.name ?? chat.tool_choice })
+  if (wbTextOverLimit(payload, WB_FORWARD_MAX_BODY)) return wbErrorResponse(413, '转换后的聊天请求超过 4 MiB')
   // tPreparedMs: routing + body preparation finished, elapsed ms from startedAt.
   wbLiveUpdate(control.live, { tPreparedMs: wbLiveElapsedMs(control.live) }, target.account)
 
@@ -1675,7 +1693,6 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   wbForwardCheck(control)
   const ids = await wbChatIds(account, route)
   const headers = await wbForwardChatHeaders(site, account, ids, chat.model)
-  const payload = JSON.stringify(chat)
   try { await wbClaimChat(control.live, account) }
   catch (e) { return wbErrorResponse(e.status || 503, 'WorkBuddy 登录或路由已变化，请刷新后重试') }
   try {
