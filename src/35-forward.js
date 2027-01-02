@@ -552,14 +552,22 @@ async function wbNormalizeParts(messages) {
         break
       }
     }
-    if (!here) continue
-    const out = []
-    for (const p of m.content) {
-      const n = await wbNormalizePartAsync(p)
-      if (n) out.push(n)
+    if (here) {
+      const out = []
+      for (const p of m.content) {
+        const n = await wbNormalizePartAsync(p)
+        if (n) out.push(n)
+      }
+      m.content = out.length ? out : [{ type: 'text', text: ' ' }]
+      changed = true
     }
-    m.content = out.length ? out : [{ type: 'text', text: '' }]
-    changed = true
+    // WorkBuddy rejects empty text blocks (11151). Literal strings remain caller data.
+    for (const p of m.content) {
+      if (p.type === 'text' && (p.text == null || p.text === '')) {
+        p.text = ' '
+        changed = true
+      }
+    }
   }
   return changed
 }
@@ -619,11 +627,17 @@ function wbThinkingDisabled(chat) {
   return chat.reasoning_effort === 'none' || chat.reasoning?.effort === 'none' || chat.enable_thinking === false || chat.thinking?.type === 'disabled'
 }
 
-/** @param {{model: string, messages: Record<string, any>[]}} chat */
+/** @param {{model: string, messages: Record<string, any>[]} & Record<string, any>} chat */
 function wbAsReasoning(chat) {
   const { messages } = chat
+  const deepseek = /^deepseek/i.test(chat.model)
+  const disabled = wbThinkingDisabled(chat)
+  // Pair a known, active effort with its switch. Never invent a reasoning level.
+  if (deepseek && !disabled && chat.thinking === undefined && WB_EFFORT_ORDER.includes(chat.reasoning_effort ?? chat.reasoning?.effort)) {
+    chat.thinking = { type: 'enabled' }
+  }
   // Hub's DeepSeek history rule (11155) also applies to traces from earlier turns.
-  const backfill = /^deepseek/i.test(chat.model) && (!wbThinkingDisabled(chat) || messages.some(m =>
+  const backfill = deepseek && (!disabled || messages.some(m =>
     m.role === 'assistant' && (m.reasoning_content !== undefined || (typeof m.reasoning === 'string' && m.reasoning) || wbReasoningOf(m))))
   for (const m of messages) {
     if (m.role !== 'assistant') continue
@@ -1644,9 +1658,11 @@ async function wbForwardChatAttempt(event, body, control, target, route) {
   const context = route.context
   wbLiveUpdate(control.live, { requestedModel: String(body.model || ''), model: target.model, site: site.id, accountName: target.account.name || target.account.id, uidTail: String(target.account.uid || '').slice(-6), messages: body.messages.length, tools: Array.isArray(body.tools) ? body.tools.length : 0, stream: body.stream === true, maxTokens: Number(body.max_tokens || body.max_completion_tokens) || 0, stage: 'route', ...(context ? { context: context } : {}) }, target.account)
   const chat = JSON.parse(JSON.stringify(body))
-  // Do not forward upstream-private extensions supplied by callers.
+  // Omit client-only hints and private extensions from the outgoing Chat copy.
   delete chat.extra_vars
   delete chat.conversation_id
+  delete chat.store
+  delete chat.prompt_cache_retention
   chat.model = target.model
   chat.stream = true // WorkBuddy only serves streamed chats
   // Request actual usage for the ledger even if the client opts out of the frame.

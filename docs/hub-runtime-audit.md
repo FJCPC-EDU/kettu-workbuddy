@@ -1,10 +1,10 @@
 # Hub 执行路径与 WorkBuddy 0.5.32 聊天兼容性
 
-2027-01-02 核对。**原 Codex 多工具请求的 HTTP 400 / 11128 仍未通过实测。** 本版解决了指定函数和 DeepSeek 历史字段两处独立的协议差异。[原始对照记录](http400-reference.md)保留了当时的模型、请求规模和终态。
+2027-01-02 核对。**原 Codex 多工具请求的 HTTP 400 / 11128 仍未通过实测。** 本版修正了指定函数、DeepSeek 思考设置和历史字段、空文本块及客户端提示的转发。下文的隔离对照只验证请求构建。[原始对照记录](http400-reference.md)保留了真实请求的模型、规模和终态。
 
 ## 原链路与适用条件
 
-`src/60-provider.js` 的 `wbSyncProviders` 把国内供应商注册为 `chat`。Codex 发出 `/responses` 后，[Kettu 协议桥 0.1.2](https://github.com/KettuAI/Kettu/blob/e7581846de48f4ff2115d0a0b046841d55588bbf/native/bridge/server.go#L249-L272) 先用 [CLIProxyAPI v8.1.32](https://github.com/router-for-me/CLIProxyAPI/blob/bdfbde680ea9ab11d8d8565cf4dc451234caea05/internal/translator/openai/openai/responses/openai_openai-responses_request.go#L528-L555) 转换。原请求进入插件 `/v1/cn/chat/completions`。只有直接访问插件的 Responses 接口才走 `src/36-responses.js` 的 `wbResponsesToChat`。两路在 `wbForwardChat` 汇合。
+`src/60-provider.js` 的 `wbSyncProviders` 把国内供应商注册为 `chat`。上轮本机协议桥验证已确认，Codex 发出的 `/responses` 先由宿主转换，原请求进入插件 `/v1/cn/chat/completions`。只有直接访问插件的 Responses 接口才走 `src/36-responses.js` 的 `wbResponsesToChat`。两路在 `wbForwardChat` 汇合。
 
 | 现象 | 触发条件与证据 | 判断 |
 | --- | --- | --- |
@@ -40,10 +40,29 @@ Hub 默认分支 `main` 和最新标签 [v2.9.8](https://github.com/niyouqianma/
 | [WorkBuddy Plus 0b2479d](https://github.com/sabercomo/magpie-workbuddy-plus/tree/0b2479d176f153906fe51b4a22cf61550e132a6d) · v0.8.64 · MIT | `client.mjs` 的 `request`、`headers`、`isRestricted` 涉及授权和限制分类，没有该 Codex 请求的替代转换路径。插件仍按本次请求隔离 11128。 |
 | [社区 WorkBuddy 0.2.105](https://github.com/magpie-community/plugins/tree/01937e82c5508516a252ece6056ec474a0f6c683/packages/workbuddy) · 仓库 f165732，包提交 01937e8 · 未列出 tag · MIT | 在原 0.2.104 快照上核对 `index.mjs` 的新增 `heldConversation` 逻辑，处理连续吊销。`prepared` 仍在 `fitTools` 后调用 `toolChoiceOn`，`asReasoning` 删除一侧推理字段。采用名称映射顺序，DeepSeek 历史遵循 Hub。 |
 
+## 首轮组包的隔离对照
+
+复用上表固定快照及随仓测试。用两次提交的增量还原 Hub v2.9.8 的 Python 后端，核对 Git 文件哈希。所有执行进程都只接收合成输入，没有真实登录、外部网络、磁盘写入或模型调用。Hub 在临时空配置下运行 Python `Handler.do_POST`，用合成账号池和 `X-Realm: cn` 固定国内场景。空配置的全局站点是 `intl`，新账号产品默认为 `workbuddy`。在 `wb_go_outbound.urlopen` 取得编码完毕的请求即停止。插件分别用 `4bfc9ee` 和修正后的脚本，在假宿主 `network.open` 取得请求并返回模拟 400/11128，逐次核对只提交一次和失败终态。
+
+同一批 UTF-8 Chat 输入分别为 4 消息/378 工具、14 消息/386 工具。短样本包含 system、developer 和两条 user。长样本另含助手历史、两条函数调用、逆序结果及内联图。基础参数是 `deepseek-v4-flash`、流式、`max_tokens=512`、`reasoning_effort=high`。每种规模各 13 组，覆盖普通与公开 Codex 开场、两种重复开场、数组与字符串形式、两种客户端提示、两种空文本、关闭思考、缺省档位及复合 schema。工具只用合成声明，无历史私密内容。
+
+| 比较项 | 观察与处理 |
+| --- | --- |
+| 地址及最终编码 | Hub 国内默认分支与插件均向 `copilot.tencent.com/v2/chat/completions` 组装普通 JSON，流式开启并请求用量。Hub 的桌面兼容开关、提示缓存键开关均关闭。 |
+| 指令与角色 | 两边都将 developer 转成 system，保留消息顺序。修正后两种规模的普通开场样本中，整组消息与 Hub 相等。换成公开 Codex 开场，只剩第 1 条消息正文有差异。重复该开场时，差异出现在第 1、2 条。重复普通指令时，两份原文都保留。 |
+| 默认与可选 | Hub 处于 `passthrough` 时仍执行 `wb_workers.prepare` 中的 `sanitize_messages`。跟踪函数返回值确认，公开开场在这里已发生改写，未进入拒绝后的补救逻辑。另开 `WB_PRESERVE_REQUEST_CONTRACT` 重跑全部 26 组，消息与默认分支逐组相同。插件保留所有开场及其原有权限。 |
+| 工具与上下文 | 两种规模均核对名称、顺序、调用 ID、参数、结果及图片。Hub 和插件保留了全部声明，基础样本的工具对象逐项相等。Gateway、Panel 和社区插件也保留了这些样本的调用、结果和图片。 |
+| 同一批次的修正 | `4bfc9ee` 在高档位下缺少 `thinking.type`，透传了客户端的顶层 `store`、`prompt_cache_retention`，且会发出空 text 段。对照 Hub 的 `_test_reasoning_backfill.py`、`_test_payload_compat_additions.py`、`_test_upstream_repairs.py` 和 Panel 的对应测试，按已有有效档位补开关，省略两个提示，给实际数组里的空文本段补单个空格。空段与 11151 有关，没有证据将其归入 11128。 |
+| 仍有的差异 | Hub 还补入缓存保留时长、推理摘要和客户端私有元数据。插件不改变保留期限、不额外请求摘要、不伪造元数据。没有有效用户档位或目录默认值时不强制 high。本地 `conversation_id` 仍只用于会话归属。工具返回的 JSON 字符串按用户原文保留。 |
+
+交叉验证中，Gateway 和 Panel 的 Go 组包函数运行于无网络、无预开目录的 WASI 环境。Gateway 按随仓初始配置调用 `prepareUpstreamChatRequest` 和 `encodeModelRequest`，合并前导纯文本系统消息，数量变成 3 和 13。Panel 用服务端默认配置执行 `Client.prepareBody` 与压缩函数，国内默认主机为 `www.workbuddy.cn`。社区插件经 `WorkBuddyAuthPlugin` 的 loader 到模拟 fetch。三者都压缩了这批请求，也都改变了公开开场。域名、压缩或合并消息的差异不能证明原场景获准使用，插件没有切换这些路径。Plus 只核对 `WorkBuddyClient.request` 的通用序列化和 `isRestricted`，它没有等价的 Chat 转换器。
+
+另将两种规模转成 Responses 直连输入验证。Hub 与插件都转回 Chat 并保留工具数。Hub 用换行连接多个纯文本片段，插件沿用直接拼接。该差异不经过原宿主的 Chat 入口，未用于解释或处理 11128。
+
 ## 验收范围
 
 `test/hub-protocol.test.mjs` 保留 4/378 与 14/386 的拒绝回归。新增合成用例核对指定函数、错选拒绝、历史双字段、两次工具调用、逆序结果、内联图片和流式终态。`test/forward-lifecycle.test.mjs` 覆盖历史展开后的大小限制。
 
 另用本机 Kettu 协议桥 0.1.2 的独立进程连接假宿主，输入合成 `/responses` 请求，比较 0.5.31 与候选脚本。4/378 用自动选择，14/386 用指定函数。两种规模均完成两次调用、两份合成结果及续轮 `response.completed`。旧脚本丢失桥传入的历史字段，新版保留。两组模拟 400/11128 均只提交一次，最终记录为失败。没有真实账号请求、真实工具执行或原会话内容。
 
-真实验收仍缺保持原身份与授权且能通过首轮的调用契约。找到新证据后，仍须在原账号、模型、宿主入口和等价工具规模下确认多工具调用、结果续轮、流式终态与最终用量记录。
+五仓中尚未找到保留真实身份和完整指令且能解决首轮 11128 的正常调用路径。本次没有重放真实被拒请求。真实验收仍须在原账号、模型、宿主入口和等价工具规模下确认首轮多工具调用、结果续轮、流式终态与最终用量记录。

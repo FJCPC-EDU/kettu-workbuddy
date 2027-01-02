@@ -165,9 +165,32 @@ test('11128 is an exact channel rejection, a bare 500 never cools down or rewrit
   }
 })
 
+const codexOpener = 'You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.'
+
+test('DeepSeek first request keeps repeated instructions and all declarations on a channel refusal', async () => {
+  const tools = Array.from({ length: 378 }, (_, i) => contents(chat, { ...tool, name: 'fixture_' + i }).tools[0])
+  const messages = [{ role: 'system', content: codexOpener },
+    { role: 'developer', content: [{ type: 'text', text: codexOpener }, { type: 'text', text: 'Keep both.' }] },
+    user([{ type: 'text', text: 'First.' }, { type: 'text', text: 'Second.' }]), user('End.')]
+  const { p, send, sent } = await boot([{ status: 400, body: JSON.stringify({ code: 11128 }) }])
+  const answer = await send(chat, { model: 'deepseek-v4-flash', messages, tools, stream: true, max_tokens: 512, reasoning_effort: 'high' })
+  await p.settle()
+  assert.equal(answer.status, 400)
+  assert.match(answer.wire, /11128/)
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0].messages, [messages[0], { ...messages[1], role: 'system' }, ...messages.slice(2)])
+  assert.deepEqual(sent[0].tools, tools)
+  assert.equal(sent[0].max_tokens, 512)
+  assert.equal(sent[0].reasoning_effort, 'high')
+  assert.deepEqual(sent[0].thinking, { type: 'enabled' })
+  assert.equal(sent[0].extra_vars, undefined)
+  assert.equal(sent[0].cache_retention, undefined)
+  assert.equal(p.store.get('forward-live')[0].state, 'failed')
+})
+
 for (const [messageCount, toolCount] of [[4, 378], [14, 386]]) for (const path of [chat, 'responses']) {
   test(path + ' preserves Codex identity, large tools, history and image on channel refusal ' + messageCount + '/' + toolCount, async () => {
-    const identity = 'You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.'
+    const identity = codexOpener
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } }
     const tools = Array.from({ length: toolCount }, (_, i) => ({ type: 'function', function: {
       name: 'fixture_' + i, description: identity, parameters: { type: 'object', properties: {
@@ -260,6 +283,47 @@ test('11153 learns only a matching tool-to-user boundary on the same login and m
 })
 
 const ok = packet({ content: 'ok' }, 'stop') + end
+
+test('Chat omits only client storage hints and leaves identical schema keys and tool output intact', async () => {
+  const { send, sent } = await boot([ok, ok])
+  const hints = { store: false, prompt_cache_retention: '24h' }
+  const fn = { name: 'lookup', parameters: { type: 'object', properties: { store: { type: 'boolean' }, prompt_cache_retention: { type: 'string' } } } }
+  const tools = contents(chat, fn).tools
+  const messages = [user('ask'), { role: 'assistant', content: null, tool_calls: [call(0, 'c', 'lookup', JSON.stringify(hints))] },
+    { role: 'tool', tool_call_id: 'c', content: JSON.stringify(hints) }]
+  for (const store of [false, true]) {
+    await send(chat, { ...hints, store, tools, messages, tool_choice: 'auto', parallel_tool_calls: false })
+    const actual = sent.at(-1)
+    assert.equal('store' in actual, false)
+    assert.equal('prompt_cache_retention' in actual, false)
+    assert.equal(actual.parallel_tool_calls, false)
+    assert.equal(actual.tool_choice, 'auto')
+    assert.deepEqual(actual.tools, tools)
+    assert.deepEqual(actual.messages.slice(1), messages)
+  }
+})
+
+test('Chat fills only empty text blocks after normalization, preserving images, whitespace and literal JSON', async () => {
+  const { send, sent } = await boot([ok])
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=', detail: 'low' } }
+  const literal = '[{"type":"text","text":""}]'
+  const empty = { type: 'text', text: ' ' }
+  const messages = [user([{ type: 'text', text: '' }, { type: 'text', text: null }, { type: 'text' }, { type: 'text', text: '  ' }, image]),
+    user([{ type: 'input_text', text: '' }, '', { type: 'text', text: 'value' }]), user(literal)]
+  await send(chat, { messages })
+  assert.deepEqual(sent[0].messages.slice(1), [user([empty, empty, empty, { type: 'text', text: '  ' }, image]),
+    user([empty, empty, { type: 'text', text: 'value' }]), user(literal)])
+})
+
+test('DeepSeek respects explicit thinking controls and leaves unconfigured short requests alone', async () => {
+  const { send, sent } = await boot(Array(5).fill(ok))
+  for (const options of [{ reasoning_effort: 'none' }, { reasoning_effort: 'high', enable_thinking: false },
+    { reasoning_effort: 'high', thinking: { type: 'disabled' } }, { max_tokens: 128 }, { model: 'fixture', reasoning_effort: 'high' }]) {
+    await send(chat, { model: 'deepseek-v4-flash', ...options })
+    assert.deepEqual(sent.at(-1).thinking, options.thinking)
+    assert.equal(sent.at(-1).reasoning_effort, options.reasoning_effort)
+  }
+})
 for (const path of paths) test(path + ' expands local schemas without interpreting examples or losing regex literals', async () => {
   const sample = { $ref: '#/$defs/other', pattern: '(?!literal)', items: ['x'], type: 'str' }
   const fn = { name: 'lookup', parameters: { type: 'object', $defs: { 'q/~': { type: 'str', minLength: '4', pattern: '^\\uD83D\\uDE00$' } },
@@ -409,6 +473,7 @@ for (const path of [chat, 'responses']) test(path + ' streams two DeepSeek calls
   assert.equal(sent.length, 2)
   assert.equal(sent[0].tool_choice, undefined)
   assert.equal(sent[0].reasoning_effort, 'high')
+  assert.deepEqual(sent[0].thinking, { type: 'enabled' })
   assert.deepEqual(sent[0].messages, [system, { ...input[1], role: 'system' }, ...input.slice(2)])
   assert.equal(sent[0].tools.length, 378)
   assert.deepEqual(sent[1].tools, sent[0].tools)

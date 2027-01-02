@@ -1,10 +1,10 @@
 # AGENTS.md — kettu-workbuddy 维护指南
 
-先读 [README.md](README.md) 和 [Kettu 插件 API 文档](https://www.kettu.sh/docs/plugins/llms-full.txt)。本仓库是带 Go 原生伴随程序的 Kettu 插件。只提交源码和经合成数据生成的展示图；不提交 `sh.kettu/main.js`、`sh.kettu/bin/`、个人资料或诊断产物。
+先读 [README.md](README.md)。涉及 Kettu 宿主接口时查阅 [Kettu 插件 API 文档](https://www.kettu.sh/docs/plugins/llms-full.txt)。本仓库是带 Go 原生伴随程序的 Kettu 插件。只提交源码和经合成数据生成的展示图，不提交 `sh.kettu/main.js`、`sh.kettu/bin/`、个人资料或诊断产物。
 
 ## 上游参考约定
 
-所有 WorkBuddy 需求和修复都优先参考以下五仓的实际实现。以第一仓 niyouqianma/workbuddy2api-hub 为主要参考，逐函数核对实际执行路径。另四仓交叉对照，不另设排名。
+所有 WorkBuddy 需求和修复涉及的业务实现，外部参考仅限以下五仓的实际源码和随仓测试。不查官方做法或其他仓库，不把查找官方说明作为开工条件。以第一仓 niyouqianma/workbuddy2api-hub 为主要参考，逐函数核对实际执行路径。另四仓交叉对照，不另设排名。
 
 1. [workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)
 2. [workbuddy-gateway](https://github.com/CangShui/workbuddy-gateway)

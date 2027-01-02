@@ -88,7 +88,9 @@ Kettu 状态页显示原生伴随程序的连接状态和握手版本。**设置
 
 Chat、Responses 和转成 Chat 的 Messages 可以按各自接口的格式指定函数。插件保留整套声明，向 WorkBuddy 发送映射后的函数名，只接受所选工具的调用并还原名称。`auto`、`none` 和 `required` 的含义不变。原生 Messages 沿用自己的工具格式。
 
-DeepSeek 续轮保留助手消息的 `reasoning_content` 和 `reasoning`，按需补齐缺少的字段。显式关闭思考且没有历史推理时不补。直连 Responses 会把 `reasoning.effort` 转成 Chat 的 `reasoning_effort`。转换后的 Chat 请求超过 4 MiB 时返回 413，不截断历史。上述兼容处理不改变 [Codex 开场触发 11128 的实测结论](docs/http400-reference.md)。
+DeepSeek 已选用有效推理档位且没有指定思考开关时，Chat 请求会补充 `thinking.type=enabled`。显式关闭时不会开启。续轮保留助手消息的 `reasoning_content` 和 `reasoning`，按需补齐缺少的字段。显式关闭思考且没有历史推理时不补。直连 Responses 会把 `reasoning.effort` 转成 Chat 的 `reasoning_effort`。
+
+Chat 转发时省略顶层客户端提示 `store` 和 `prompt_cache_retention`。内容数组里的空文本块用一个空格占位，普通字符串和工具参数保持原样。转换后超过 4 MiB 时返回 413，不截断历史。上述兼容处理没有解决 [Codex 开场触发的 11128](docs/http400-reference.md)。
 
 `/v1/models` 同时提供已知的 `context_window`、`context_length`、`maxInputTokens`、`max_output_tokens` 和 `maxOutputTokens`。这些值来自授权目录，不设置虚构的全局容量。Hermes 消息级 `token_count` 仅接受非负有限数字，校验后移除；上下文与用量继续独立计算。
 

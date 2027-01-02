@@ -269,10 +269,12 @@ test('default reasoning effort is taken from /v3/config when the client names no
   })
   await send(plugin, { model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] })
   assert.equal(upstream.reasoning_effort, 'high')
+  assert.deepEqual(upstream.thinking, { type: 'enabled' })
   await plugin.settle()
   await send(plugin, { model: 'deepseek-v4.1-flash', thinking: { type: 'disabled' },
     messages: [{ role: 'assistant', content: 'prior' }, { role: 'user', content: 'next' }] }, { id: 'no-effort' })
   assert.equal(upstream.reasoning_effort, undefined)
+  assert.deepEqual(upstream.thinking, { type: 'disabled' })
   assert.deepEqual(upstream.messages[1], { role: 'assistant', content: 'prior' })
 })
 
