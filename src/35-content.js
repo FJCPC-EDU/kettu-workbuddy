@@ -123,7 +123,7 @@ function wbReplyTools(chat, names, messageId, includeUsage) {
   return {
     names, single: chat.parallel_tool_calls === false, messageId, includeUsage,
     selected: named && chat.tools.find(t => t.function.name === named)?.function,
-    hideReasoning: chat.reasoning_effort === 'none' || chat.reasoning?.effort === 'none' || chat.enable_thinking === false || chat.thinking?.type === 'disabled',
+    hideReasoning: wbThinkingDisabled(chat),
     required: choice === 'required' || !!named,
     allowed: new Set(choice === 'none' ? [] : named ? [named] : (chat.tools || []).map(t => t.function.name)),
     ids: new Map(chat.messages.flatMap(m => (m.tool_calls || []).map(call => [call.id, -1]))),

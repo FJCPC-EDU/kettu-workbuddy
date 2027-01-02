@@ -229,7 +229,7 @@ test('fitTools: fitSchema, fitShape, objectRoot, typeUnions, tool names and tool
   const tools = upstream.tools
   assert.ok(tools.every((t) => /^[A-Za-z0-9_-]+$/.test(t.function.name)))
   const safe = tools[0].function.name
-  assert.deepEqual(upstream.tool_choice, { type: 'function', function: { name: safe } })
+  assert.equal(upstream.tool_choice, safe)
   // systemOn → callText for kimi-k3.1-pro call-only assistant turn
   assert.equal(upstream.messages[1].content, ' ')
   assert.equal(upstream.messages[1].tool_calls[0].function.name, safe)
@@ -269,6 +269,13 @@ test('default reasoning effort is taken from /v3/config when the client names no
   })
   await send(plugin, { model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] })
   assert.equal(upstream.reasoning_effort, 'high')
+  assert.deepEqual(upstream.thinking, { type: 'enabled' })
+  await plugin.settle()
+  await send(plugin, { model: 'deepseek-v4.1-flash', thinking: { type: 'disabled' },
+    messages: [{ role: 'assistant', content: 'prior' }, { role: 'user', content: 'next' }] }, { id: 'no-effort' })
+  assert.equal(upstream.reasoning_effort, undefined)
+  assert.deepEqual(upstream.thinking, { type: 'disabled' })
+  assert.deepEqual(upstream.messages[1], { role: 'assistant', content: 'prior' })
 })
 
 test('international chat drops private request extensions and sends no follow-up writes', async () => {

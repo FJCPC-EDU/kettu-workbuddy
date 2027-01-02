@@ -119,6 +119,17 @@ test('oversized Unicode requests are refused with 413 for both body paths', asyn
   }
 })
 
+test('DeepSeek history that expands past 4 MiB fails before the chat upload', async () => {
+  const plugin = await boot()
+  const body = JSON.stringify({ model: 'deepseek-v4-flash', reasoning_effort: 'high', messages: [
+    { role: 'assistant', content: 'earlier', reasoning_content: '中'.repeat(710000) }, { role: 'user', content: 'next' },
+  ] })
+  assert.ok(Buffer.byteLength(body) < 4 * 1024 * 1024)
+  const [answer] = await plugin.emit('network.request', request('expanded-history', { body }))
+  assert.equal(answer.status, 413)
+  assert.equal(plugin.requests.filter(r => r.url.endsWith('/v2/chat/completions')).length, 0)
+})
+
 test('SSE validation handles split events, empty polls, reasoning, and tool-call completion', async () => {
   const text='data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'call_1',type:'function',function:{name:'probe',arguments:'{}'}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n'
   const chunks=[{data:text.slice(0,17),done:false},{data:'',done:false},{data:text.slice(17),done:true}]
